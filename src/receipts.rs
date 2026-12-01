@@ -30,6 +30,18 @@ const VIEW_LEDGER: Access = Access {
 const PERSON_PAYER: &str = "person";
 const CARRIER_PAYER: &str = "carrier";
 pub(crate) const OFFICE_CHART_ROLE: &str = "office";
+pub(crate) const MERGED_CHART_ROLE: &str = "merged";
+
+fn canonical_person_expr(column: &str) -> String {
+    format!(
+        "COALESCE(\
+            (SELECT target_p.person_id \
+             FROM patient src_p \
+             JOIN patient target_p ON target_p.id = src_p.merged_into_patient_id \
+             WHERE src_p.person_id = {column}), \
+            {column})"
+    )
+}
 pub(crate) const ACCOUNTS_RECEIVABLE: &str = "accounts_receivable";
 const UNDEPOSITED_FUNDS: &str = "undeposited_funds";
 const PATIENT_CREDIT: &str = "patient_credit";
@@ -511,18 +523,24 @@ pub fn family_balances(
 }
 
 fn balances_by_family(db: &Db, practice_id: &str) -> rusqlite::Result<Vec<FamilyBalance>> {
-    let mut statement = db.conn().prepare(
-        "SELECT line.responsible_person_id, SUM(line.debit_cents) - SUM(line.credit_cents) \
+    let person = canonical_person_expr("line.responsible_person_id");
+    let mut statement = db.conn().prepare(&format!(
+        "SELECT {person}, SUM(line.debit_cents) - SUM(line.credit_cents) \
          FROM journal_line line \
          JOIN account ON account.id = line.account_id \
                      AND account.role = ?1 AND account.practice_id = ?2 \
-         JOIN chart ON chart.id = line.chart_id AND chart.role = ?3 \
-         GROUP BY line.responsible_person_id \
-         ORDER BY line.responsible_person_id",
-    )?;
+         JOIN chart ON chart.id = line.chart_id AND chart.role IN (?3, ?4) \
+         GROUP BY {person} \
+         ORDER BY {person}"
+    ))?;
     statement
         .query_map(
-            params![ACCOUNTS_RECEIVABLE, practice_id, OFFICE_CHART_ROLE],
+            params![
+                ACCOUNTS_RECEIVABLE,
+                practice_id,
+                OFFICE_CHART_ROLE,
+                MERGED_CHART_ROLE,
+            ],
             |row| {
                 Ok(FamilyBalance {
                     responsible_person_id: row.get(0)?,
@@ -1272,7 +1290,7 @@ pub(crate) fn posted_charge(db: &Db, procedure_id: &str) -> Result<PostedCharge,
         )
         .optional()?
         .ok_or(ReceiptError::UnknownCharge)?;
-    if chart_role != OFFICE_CHART_ROLE {
+    if chart_role != OFFICE_CHART_ROLE && chart_role != MERGED_CHART_ROLE {
         return Err(ReceiptError::ImportedChartPostsNoMoney);
     }
     let (office_id, responsible_person_id): (String, String) = db
@@ -1776,7 +1794,7 @@ fn charged_procedures_oldest_first(db: &Db, patient_id: &str) -> rusqlite::Resul
          JOIN journal_entry entry ON entry.id = line.entry_id \
          JOIN procedure ON procedure.id = line.procedure_id \
          JOIN chart ON chart.id = procedure.chart_id \
-                   AND chart.patient_id = ?1 AND chart.role = '{OFFICE_CHART_ROLE}' \
+                   AND chart.patient_id = ?1 AND chart.role IN ('{OFFICE_CHART_ROLE}', '{MERGED_CHART_ROLE}') \
          WHERE line.debit_cents > 0 AND entry.state = '{STANDING}' AND entry.reverses_id IS NULL \
          GROUP BY line.procedure_id \
          ORDER BY MIN(entry.occurred_on), MIN(line.id)",
@@ -2470,13 +2488,14 @@ pub(crate) fn balance_cents_by_patient(
         .map(|index| format!("?{index}"))
         .collect::<Vec<_>>()
         .join(", ");
+    let person = canonical_person_expr("line.responsible_person_id");
     let mut statement = db.conn().prepare(&format!(
         "SELECT patient.id, CAST(COALESCE(( \
             SELECT SUM(line.debit_cents) - SUM(line.credit_cents) \
             FROM journal_line line \
             JOIN account ON account.id = line.account_id AND account.role = '{ACCOUNTS_RECEIVABLE}' \
-            JOIN chart ON chart.id = line.chart_id AND chart.role = '{OFFICE_CHART_ROLE}' \
-            WHERE line.responsible_person_id = {responsible} \
+            JOIN chart ON chart.id = line.chart_id AND chart.role IN ('{OFFICE_CHART_ROLE}', '{MERGED_CHART_ROLE}') \
+            WHERE {person} = {responsible} \
          ), 0) AS INTEGER) AS day_book_balance \
          FROM patient WHERE patient.id IN ({placeholders})",
         responsible = responsible_person_expr("patient"),
@@ -2494,12 +2513,13 @@ fn receivable_by_procedure(
     db: &Db,
     person_id: &str,
 ) -> rusqlite::Result<Vec<(Option<String>, i64)>> {
+    let person = canonical_person_expr("line.responsible_person_id");
     let mut statement = db.conn().prepare(&format!(
         "SELECT line.procedure_id, SUM(line.debit_cents) - SUM(line.credit_cents) \
          FROM journal_line line \
          JOIN account ON account.id = line.account_id AND account.role = '{ACCOUNTS_RECEIVABLE}' \
-         JOIN chart ON chart.id = line.chart_id AND chart.role = '{OFFICE_CHART_ROLE}' \
-         WHERE line.responsible_person_id = ?1 \
+         JOIN chart ON chart.id = line.chart_id AND chart.role IN ('{OFFICE_CHART_ROLE}', '{MERGED_CHART_ROLE}') \
+         WHERE {person} = ?1 \
          GROUP BY line.procedure_id"
     ))?;
     statement
@@ -2553,21 +2573,22 @@ fn raw_open_receivables(
     person_id: Option<&str>,
     through: Option<NaiveDate>,
 ) -> rusqlite::Result<Vec<RawReceivable>> {
+    let person = canonical_person_expr("line.responsible_person_id");
     let mut statement = db.conn().prepare(&format!(
-        "SELECT line.responsible_person_id, chart.patient_id, line.procedure_id, line.office_id, \
+        "SELECT {person}, chart.patient_id, line.procedure_id, line.office_id, \
                 COALESCE(procedure.service_date, MIN(entry.occurred_on)), \
                 SUM(line.debit_cents) - SUM(line.credit_cents) \
          FROM journal_line line \
          JOIN journal_entry entry ON entry.id = line.entry_id \
          JOIN account ON account.id = line.account_id AND account.role = '{ACCOUNTS_RECEIVABLE}' \
-         JOIN chart ON chart.id = line.chart_id AND chart.role = '{OFFICE_CHART_ROLE}' \
+         JOIN chart ON chart.id = line.chart_id AND chart.role IN ('{OFFICE_CHART_ROLE}', '{MERGED_CHART_ROLE}') \
          LEFT JOIN procedure ON procedure.id = line.procedure_id \
          WHERE line.responsible_person_id IS NOT NULL \
-           AND (?1 IS NULL OR line.responsible_person_id = ?1) \
+           AND (?1 IS NULL OR {person} = ?1) \
            AND (?2 IS NULL OR entry.occurred_on <= ?2) \
-         GROUP BY line.responsible_person_id, chart.patient_id, line.procedure_id, line.office_id \
+         GROUP BY {person}, chart.patient_id, line.procedure_id, line.office_id \
          HAVING SUM(line.debit_cents) - SUM(line.credit_cents) <> 0 \
-         ORDER BY line.responsible_person_id, chart.patient_id, line.procedure_id, line.office_id"
+         ORDER BY {person}, chart.patient_id, line.procedure_id, line.office_id"
     ))?;
     statement
         .query_map(params![person_id, through.map(SqlDate)], |row| {
@@ -2924,17 +2945,27 @@ fn patient_credit_cents(db: &Db, person_id: &str) -> rusqlite::Result<i64> {
     patient_credit_cents_through(db, person_id, None)
 }
 
+pub(crate) fn patient_credit_for_patient(db: &Db, patient_id: &str) -> rusqlite::Result<i64> {
+    let Some(person_id) = responsible_person(db, patient_id)? else {
+        return Ok(0);
+    };
+    patient_credit_cents_through(db, &person_id, None)
+}
+
 fn patient_credit_cents_through(
     db: &Db,
     person_id: &str,
     through: Option<NaiveDate>,
 ) -> rusqlite::Result<i64> {
+    let person = canonical_person_expr("line.responsible_person_id");
     db.conn().query_row(
-        "SELECT COALESCE(SUM(line.credit_cents) - SUM(line.debit_cents), 0) FROM journal_line line \
-         JOIN journal_entry entry ON entry.id = line.entry_id \
-         JOIN account ON account.id = line.account_id AND account.role = ?1 \
-         WHERE line.responsible_person_id = ?2 \
-           AND (?3 IS NULL OR entry.occurred_on <= ?3)",
+        &format!(
+            "SELECT COALESCE(SUM(line.credit_cents) - SUM(line.debit_cents), 0) FROM journal_line line \
+             JOIN journal_entry entry ON entry.id = line.entry_id \
+             JOIN account ON account.id = line.account_id AND account.role = ?1 \
+             WHERE {person} = ?2 \
+               AND (?3 IS NULL OR entry.occurred_on <= ?3)"
+        ),
         params![PATIENT_CREDIT, person_id, through.map(SqlDate)],
         |row| row.get(0),
     )
@@ -2945,6 +2976,7 @@ pub(crate) fn paid_by_person_since_cents(
     person_id: &str,
     since: NaiveDate,
 ) -> rusqlite::Result<i64> {
+    let payer = canonical_person_expr("receipt.payer_person_id");
     db.conn().query_row(
         &format!(
             "SELECT COALESCE(SUM( \
@@ -2954,7 +2986,7 @@ pub(crate) fn paid_by_person_since_cents(
              FROM receipt \
              JOIN journal_entry entry ON entry.command_id = receipt.command_id \
              WHERE receipt.payer_kind = '{PERSON_PAYER}' \
-               AND receipt.payer_person_id = ?1 \
+               AND {payer} = ?1 \
                AND entry.state = '{STANDING}' \
                AND entry.occurred_on >= ?2",
             STANDING = EntryState::Standing.as_str(),
@@ -2992,7 +3024,7 @@ fn uncharged_procedures(db: &Db, patient_id: &str) -> rusqlite::Result<Vec<Uncha
     let mut statement = db.conn().prepare(&format!(
         "SELECT procedure.id, procedure.fee_cents FROM procedure \
          JOIN chart ON chart.id = procedure.chart_id \
-                   AND chart.patient_id = ?1 AND chart.role = '{OFFICE_CHART_ROLE}' \
+                   AND chart.patient_id = ?1 AND chart.role IN ('{OFFICE_CHART_ROLE}', '{MERGED_CHART_ROLE}') \
          WHERE procedure.status = ?2 \
          ORDER BY procedure.service_date, procedure.id"
     ))?;
@@ -3029,18 +3061,21 @@ fn ledger_rows_through(
     through: Option<NaiveDate>,
 ) -> Result<Vec<LedgerRow>, ReceiptError> {
     let entry_line = "(SELECT MIN(id) FROM journal_line WHERE entry_id = entry.id)";
+    let charged_person = canonical_person_expr("charged.responsible_person_id");
+    let line_person = canonical_person_expr("line.responsible_person_id");
+    let payer_person = canonical_person_expr("receipt.payer_person_id");
     let charged_to_person = format!(
         "EXISTS (SELECT 1 FROM journal_line charged \
            JOIN account receivable ON receivable.id = charged.account_id \
                                   AND receivable.role = '{ACCOUNTS_RECEIVABLE}' \
-           WHERE charged.entry_id = entry.id AND charged.responsible_person_id = ?1)"
+           WHERE charged.entry_id = entry.id AND {charged_person} = ?1)"
     );
     let procedure_charged_to_person = format!(
         "EXISTS (SELECT 1 FROM journal_line charged \
            JOIN account receivable ON receivable.id = charged.account_id \
                                   AND receivable.role = '{ACCOUNTS_RECEIVABLE}' \
            WHERE charged.procedure_id = allocation.procedure_id \
-             AND charged.responsible_person_id = ?1)"
+             AND {charged_person} = ?1)"
     );
     let standing = EntryState::Standing.as_str();
     let queries = [
@@ -3065,7 +3100,7 @@ fn ledger_rows_through(
                         NULL, NULL, NULL, MAX(SUM(line.debit_cents), SUM(line.credit_cents)) \
                  FROM journal_entry entry \
                  JOIN journal_line line ON line.entry_id = entry.id \
-                                       AND line.responsible_person_id = ?1 \
+                                       AND {line_person} = ?1 \
                  WHERE entry.reverses_id IS NOT NULL \
                  GROUP BY entry.id"
             ),
@@ -3077,7 +3112,7 @@ fn ledger_rows_through(
                         receipt.method, receipt.amount_cents \
                  FROM receipt \
                  JOIN journal_entry entry ON entry.command_id = receipt.command_id \
-                 WHERE receipt.payer_person_id = ?1"
+                 WHERE {payer_person} = ?1"
             ),
         ),
         (
@@ -3086,7 +3121,7 @@ fn ledger_rows_through(
                 "SELECT entry.id, entry.occurred_on, {entry_line}, allocation.procedure_id, \
                         receipt.id, allocation.id, receipt.method, allocation.amount_cents \
                  FROM allocation \
-                 JOIN receipt ON receipt.id = allocation.receipt_id AND receipt.payer_person_id = ?1 \
+                 JOIN receipt ON receipt.id = allocation.receipt_id AND {payer_person} = ?1 \
                  JOIN journal_entry entry ON entry.command_id = allocation.command_id \
                  WHERE allocation.reversed_by_command_id IS NULL \
                  ORDER BY allocation.position"
@@ -3098,7 +3133,7 @@ fn ledger_rows_through(
                 "SELECT entry.id, entry.occurred_on, {entry_line}, allocation.procedure_id, \
                         receipt.id, allocation.id, receipt.method, allocation.amount_cents \
                  FROM allocation \
-                 JOIN receipt ON receipt.id = allocation.receipt_id AND receipt.payer_person_id = ?1 \
+                 JOIN receipt ON receipt.id = allocation.receipt_id AND {payer_person} = ?1 \
                  JOIN journal_entry entry ON entry.command_id = allocation.reversed_by_command_id \
                  ORDER BY allocation.position"
             ),
@@ -3109,7 +3144,7 @@ fn ledger_rows_through(
                 "SELECT entry.id, entry.occurred_on, {entry_line}, NULL, refund.receipt_id, NULL, \
                         refund.method, refund.amount_cents \
                  FROM refund \
-                 JOIN receipt ON receipt.id = refund.receipt_id AND receipt.payer_person_id = ?1 \
+                 JOIN receipt ON receipt.id = refund.receipt_id AND {payer_person} = ?1 \
                  JOIN journal_entry entry ON entry.command_id = refund.command_id"
             ),
         ),
@@ -3330,11 +3365,14 @@ fn ledger_row(
         [&raw.entry_id],
         |row| row.get(0),
     )?;
+    let line_person = canonical_person_expr("line.responsible_person_id");
     let entry_total_cents: i64 = db.conn().query_row(
-        "SELECT ABS(COALESCE(SUM(line.debit_cents - line.credit_cents), 0)) \
-         FROM journal_line line JOIN account ON account.id = line.account_id \
-         WHERE line.entry_id = ?1 AND line.responsible_person_id = ?2 \
-           AND account.role IN (?3, ?4)",
+        &format!(
+            "SELECT ABS(COALESCE(SUM(line.debit_cents - line.credit_cents), 0)) \
+             FROM journal_line line JOIN account ON account.id = line.account_id \
+             WHERE line.entry_id = ?1 AND {line_person} = ?2 \
+               AND account.role IN (?3, ?4)"
+        ),
         params![raw.entry_id, person_id, ACCOUNTS_RECEIVABLE, PATIENT_CREDIT],
         |row| row.get(0),
     )?;

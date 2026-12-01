@@ -712,6 +712,8 @@ async fn get_registration_returns_the_card_and_404_for_an_unknown_patient() {
             "outreach_stop": Value::Null,
             "communication_preference": Value::Null,
             "marketing_consent": Value::Null,
+            "allowed_actions": [],
+            "merged_into": Value::Null,
         })
     );
     let missing = desk

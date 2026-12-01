@@ -1387,6 +1387,10 @@ fn read_calls() -> Vec<(&'static str, ReadCall)> {
         ("patient_by_id", |books, reader| {
             patients::patient_by_id(&books.db, reader, &books.patient_id).map(drop)
         }),
+        ("preview_patient_merge", |books, reader| {
+            patients::preview_patient_merge(&books.db, reader, &books.patient_id, &books.patient_id)
+                .map(drop)
+        }),
         ("person_contact_points", |books, reader| {
             patients::person_contact_points(&books.db, reader, &books.person_id).map(drop)
         }),

@@ -80,9 +80,10 @@ pub const READER: Reader<'static> = Reader {
 const PRAKARI_ACTOR_ROLE: &str = "test-role-prakari-actor";
 pub const ROLE_EFFECTIVE_FROM: &str = "2020-01-01";
 
-pub const PRAKARI_ACTOR_PERMISSIONS: [Permission; 28] = [
+pub const PRAKARI_ACTOR_PERMISSIONS: [Permission; 29] = [
     Permission::PatientView,
     Permission::PatientEdit,
+    Permission::PatientMerge,
     Permission::ScheduleView,
     Permission::ScheduleBook,
     Permission::ChartView,

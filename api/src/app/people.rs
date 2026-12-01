@@ -8,7 +8,10 @@ use prakari::dates::{date_text, parse_date};
 use prakari::local_time::ZoneError;
 use prakari::messaging::MessagingError;
 use prakari::outreach::{self, ContactPurpose};
-use prakari::patients::{self, NewPerson, PeopleTextQuery, PersonDetails, PersonError, RecallPlan};
+use prakari::patients::{
+    self, NewPerson, PatientMergeError, PatientRecordRefusal, PeopleTextQuery, PersonDetails,
+    PersonError, RecallPlan,
+};
 use prakari::referral_sources::{self, ReferralSourceInput};
 use prakari::registration::{self, NewRegistration, Registrant, RegistrationError};
 use prakari::schedule::{self};
@@ -34,12 +37,15 @@ use crate::payload::{
     SetReferralSourceRequest,
 };
 use crate::payload::{
+    MergePatientsRequest, PatientMergePreviewPayload, PatientMergeResultPayload, PatientPayload,
+    PeopleMatchPayload, PreviewPatientMergeRequest,
+};
+use crate::payload::{
     OfficeProviderPayload, PersonDetailsSetPayload, ProviderOfRecordSetPayload,
     RecallPlanSetPayload, SetPersonDetailsRequest, SetProviderOfRecordRequest,
     SetRecallPlanRequest, SetTreatmentFollowUpOwnerRequest, StaffPayload,
     TreatmentFollowUpOwnerSetPayload,
 };
-use crate::payload::{PatientPayload, PeopleMatchPayload};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -121,6 +127,122 @@ pub(super) async fn read_patient(
     patient
         .map(|patient| Json(PatientPayload::from(patient)))
         .ok_or(ApiError::NotFound)
+}
+
+fn patient_merge_failure(failure: CommandError) -> ApiError {
+    match failure {
+        CommandError::SystemUser | CommandError::UnknownUser | CommandError::Deactivated => {
+            ApiError::Unauthenticated
+        }
+        CommandError::Forbidden { .. } => ApiError::Forbidden,
+        CommandError::IdempotencyKeyReused { .. } => ApiError::Conflict("idempotency_key_reused"),
+        CommandError::OfflineClockSkewExceeded {
+            office_pc_id,
+            skew_ms,
+            limit_ms,
+        } => ApiError::offline_clock_skew_exceeded(office_pc_id, skew_ms, limit_ms),
+        CommandError::PatientMerge(failure) => patient_merge_refusal(failure),
+        other => ApiError::internal(other),
+    }
+}
+
+fn patient_merge_refusal(failure: PatientMergeError) -> ApiError {
+    match failure {
+        PatientMergeError::ReasonRequired => refusal(
+            "reason_required",
+            "Enter a reason for merging these patients.",
+        ),
+        PatientMergeError::UnknownPatient => ApiError::NotFound,
+        PatientMergeError::Lifecycle(PatientRecordRefusal::CannotMergeIntoSelf) => refusal(
+            "cannot_merge_into_self",
+            "Pick two different patients to merge.",
+        ),
+        PatientMergeError::Lifecycle(PatientRecordRefusal::SourceAlreadyMerged) => refusal(
+            "source_already_merged",
+            "The source patient has already been merged.",
+        ),
+        PatientMergeError::Lifecycle(PatientRecordRefusal::SourceNotActive) => refusal(
+            "source_not_active",
+            "The source patient record is not active.",
+        ),
+        PatientMergeError::Lifecycle(PatientRecordRefusal::TargetAlreadyMerged) => refusal(
+            "target_already_merged",
+            "The target patient has already been merged.",
+        ),
+        PatientMergeError::Lifecycle(PatientRecordRefusal::TargetNotActive) => refusal(
+            "target_not_active",
+            "The target patient record is not active.",
+        ),
+        PatientMergeError::OverlappingAppointments => refusal(
+            "overlapping_appointments",
+            "Both patients have overlapping upcoming appointments. Reschedule or cancel one before merging.",
+        ),
+        PatientMergeError::FutureLabCaseAppointment => refusal(
+            "future_lab_case_appointment",
+            "The source patient has an upcoming appointment linked to a lab case. Complete or unlink it before merging.",
+        ),
+        PatientMergeError::Zone(zone) => zone_failure(zone),
+        PatientMergeError::Database(error) => ApiError::internal(error),
+    }
+}
+
+pub(super) async fn post_patient_merge_preview(
+    State(app): State<AppState>,
+    caller: Authenticated,
+    body: Result<Json<PreviewPatientMergeRequest>, JsonRejection>,
+) -> Result<Json<PatientMergePreviewPayload>, ApiError> {
+    let Json(body) = body.map_err(|_| ApiError::MalformedBody)?;
+    let user_id = caller.user_id;
+    let preview = app
+        .store
+        .call(move |db| {
+            let reader = Reader { user_id: &user_id };
+            patients::preview_patient_merge(
+                db,
+                &reader,
+                &body.source_patient_id,
+                &body.target_patient_id,
+            )
+            .map(PatientMergePreviewPayload::from)
+            .map_err(patient_merge_failure)
+        })
+        .await
+        .map_err(ApiError::internal)??;
+    Ok(Json(preview))
+}
+
+pub(super) async fn post_patient_merge(
+    State(app): State<AppState>,
+    caller: Authenticated,
+    body: Result<Json<MergePatientsRequest>, JsonRejection>,
+) -> Result<Json<PatientMergeResultPayload>, ApiError> {
+    let Json(body) = body.map_err(|_| ApiError::MalformedBody)?;
+    if body.idempotency_key.is_empty() {
+        return Err(ApiError::EmptyIdempotencyKey);
+    }
+    let user_id = caller.user_id;
+    let merged = app
+        .store
+        .call(move |db| {
+            let request_hash = payload_hash(&body)?;
+            let request = CommandRequest {
+                user_id: &user_id,
+                idempotency_key: &body.idempotency_key,
+                request_hash: &request_hash,
+            };
+            patients::merge_patients(
+                db,
+                &request,
+                &body.source_patient_id,
+                &body.target_patient_id,
+                &body.reason,
+            )
+            .map(PatientMergeResultPayload::from)
+            .map_err(patient_merge_failure)
+        })
+        .await
+        .map_err(ApiError::internal)??;
+    Ok(Json(merged))
 }
 
 pub(super) fn registration_failure(failure: CommandError) -> ApiError {

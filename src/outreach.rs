@@ -358,11 +358,14 @@ pub(crate) fn last_contact(
     patient_id: &str,
     counted_from: NaiveDate,
 ) -> rusqlite::Result<Option<LastContact>> {
+    let patients = crate::patient_merge::merged_patient_ids_expr("patient_id");
     db.conn()
         .query_row(
-            "SELECT contacted_on, outcome FROM recall_contact \
-             WHERE patient_id = ?1 AND purpose = 'recall' AND contacted_on >= ?2 \
-             ORDER BY position DESC LIMIT 1",
+            &format!(
+                "SELECT contacted_on, outcome FROM recall_contact \
+                 WHERE {patients} AND purpose = 'recall' AND contacted_on >= ?2 \
+                 ORDER BY position DESC LIMIT 1"
+            ),
             params![patient_id, SqlDate(counted_from)],
             |row| {
                 Ok(LastContact {

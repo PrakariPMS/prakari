@@ -58,11 +58,12 @@ fn apply(
 }
 
 pub(crate) fn note_ids_on_chart(db: &Db, chart_id: &str) -> rusqlite::Result<Vec<String>> {
-    let mut statement = db.conn().prepare(
-        "SELECT note.id FROM note WHERE note.chart_id = ?1 ORDER BY ( \
+    let charts = crate::patient_merge::chart_with_merged_subquery("?1");
+    let mut statement = db.conn().prepare(&format!(
+        "SELECT note.id FROM note WHERE note.chart_id IN ({charts}) ORDER BY ( \
            SELECT MIN(position) FROM chart_event \
-           WHERE stream_type = ?2 AND stream_id = note.id)",
-    )?;
+           WHERE stream_type = ?2 AND stream_id = note.id)"
+    ))?;
     statement
         .query_map(params![chart_id, StreamType::Note.as_str()], |row| {
             row.get(0)

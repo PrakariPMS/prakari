@@ -17,6 +17,11 @@ use crate::ids::new_ulid;
 use crate::lists::{self, NextVisit, RecallKind, ScheduleSight};
 use crate::local_time;
 use crate::outreach::OutreachReason;
+pub use crate::patient_merge::{
+    MERGE_PATIENTS, PREVIEW_PATIENT_MERGE, PatientMergeConflict, PatientMergeError,
+    PatientMergePreview, PatientMergeRedirect, PatientMergeResult, PatientMergeSide,
+    merge_patients, preview_patient_merge,
+};
 use crate::permissions::{Access, Permission};
 
 pub const PEOPLE_SEARCH_DEFAULT_LIMIT: u32 = 20;
@@ -410,6 +415,8 @@ pub struct PatientView {
     pub chart_number: Option<String>,
     pub home_office_id: String,
     pub chart_id: Option<String>,
+    pub merged_into_patient_id: Option<String>,
+    pub merged_into_display_name: Option<String>,
 }
 
 pub fn people_search_limit(requested: Option<u32>) -> u32 {
@@ -922,28 +929,41 @@ fn active_patient_view(db: &Db, patient_id: &str) -> rusqlite::Result<Option<Pat
     let named = db
         .conn()
         .query_row(
-            "SELECT person.first_name, person.last_name, patient.home_office_id \
+            "SELECT person.first_name, person.last_name, patient.home_office_id, patient.record_state \
              FROM patient JOIN person ON person.id = patient.person_id \
-             WHERE patient.id = ?1 AND patient.record_state = ?2 \
+             WHERE patient.id = ?1 AND patient.record_state IN (?2, ?3) \
                AND person.record_state = ?2",
-            params![patient_id, ACTIVE_RECORD_STATE],
+            params![patient_id, ACTIVE_RECORD_STATE, MERGED_RECORD_STATE],
             |row| {
                 Ok((
                     display_name(&row.get::<_, String>(0)?, &row.get::<_, String>(1)?),
                     row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
                 ))
             },
         )
         .optional()?;
-    let Some((display_name, home_office_id)) = named else {
+    let Some((display_name, home_office_id, record_state)) = named else {
         return Ok(None);
+    };
+    let redirect = if record_state == MERGED_RECORD_STATE {
+        crate::patient_merge::merged_redirect_for(db, patient_id)?
+    } else {
+        None
+    };
+    let chart_id = if record_state == ACTIVE_RECORD_STATE {
+        lists::office_chart_id(db, patient_id)?
+    } else {
+        None
     };
     Ok(Some(PatientView {
         patient_id: patient_id.to_string(),
         display_name,
         chart_number: first_chart_number(db, patient_id)?,
         home_office_id,
-        chart_id: lists::office_chart_id(db, patient_id)?,
+        chart_id,
+        merged_into_patient_id: redirect.as_ref().map(|item| item.patient_id.clone()),
+        merged_into_display_name: redirect.map(|item| item.display_name),
     }))
 }
 

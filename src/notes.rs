@@ -302,11 +302,16 @@ pub(crate) fn notes_on_chart(db: &Db, chart_id: &str) -> Result<Vec<ChartNote>, 
     let note_ids = chart_events::note::note_ids_on_chart(db, chart_id)?;
     note_ids
         .iter()
-        .map(|note_id| chart_note(db, note_id, correctable))
+        .map(|note_id| chart_note(db, note_id, chart_id, correctable))
         .collect()
 }
 
-fn chart_note(db: &Db, note_id: &str, correctable: bool) -> Result<ChartNote, ClinicalError> {
+fn chart_note(
+    db: &Db,
+    note_id: &str,
+    requested_chart_id: &str,
+    correctable: bool,
+) -> Result<ChartNote, ClinicalError> {
     let note = existing_note(db, note_id)?;
     let signing = signing_state(db, &note, &note.revision_event_id)?;
     let revisions = chart_events::note::revisions(db, note_id)?;
@@ -318,13 +323,16 @@ fn chart_note(db: &Db, note_id: &str, correctable: bool) -> Result<ChartNote, Cl
     let (revision_hash, appointment_id) =
         chart_events::note::revision_hash_and_visit(db, &note.revision_event_id)?;
     let mut allowed_actions = Vec::new();
-    if matches!(
-        signing,
-        NoteSigning::Unsigned | NoteSigning::CorrectedUnsigned
-    ) {
+    let on_requested_chart = note.chart_id == requested_chart_id;
+    if on_requested_chart
+        && matches!(
+            signing,
+            NoteSigning::Unsigned | NoteSigning::CorrectedUnsigned
+        )
+    {
         allowed_actions.push(NoteAction::Sign);
     }
-    if correctable {
+    if correctable && on_requested_chart {
         allowed_actions.push(NoteAction::Correct);
     }
     Ok(ChartNote {

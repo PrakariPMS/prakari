@@ -560,25 +560,28 @@ fn appointment_items(db: &Db, appointment_id: &str) -> rusqlite::Result<Vec<Shor
 
 fn candidates(db: &Db, only_chart: Option<&str>) -> rusqlite::Result<Vec<Candidate>> {
     let mut statement = db.conn().prepare(
-        "SELECT chart.id, patient.id, person.first_name || ' ' || person.last_name, \
+        "SELECT office_chart.id, patient.id, person.first_name || ' ' || person.last_name, \
                 patient.home_office_id, \
                 COALESCE(patient.recall_interval_months, recall_setting.interval_months), \
                 MAX(procedure.service_date), patient.recall_from, patient.recall_kind, \
                 patient.outreach_stop IS NOT NULL, person.deceased_on IS NOT NULL \
-         FROM chart \
-         JOIN patient ON patient.id = chart.patient_id \
+         FROM chart office_chart \
+         JOIN patient ON patient.id = office_chart.patient_id \
          JOIN person ON person.id = patient.person_id \
          LEFT JOIN recall_setting ON recall_setting.practice_id = patient.practice_id \
          JOIN procedurecode ON procedurecode.practice_id = patient.practice_id \
          JOIN recall_trigger_code ON recall_trigger_code.procedure_code_id = procedurecode.id \
-         JOIN procedure ON procedure.chart_id = chart.id \
+         JOIN chart src_chart ON src_chart.patient_id = patient.id \
+                             AND src_chart.role IN ('office', 'merged') \
+                             AND src_chart.record_state = ?3 \
+         JOIN procedure ON procedure.chart_id = src_chart.id \
                        AND procedure.procedure_code_id = procedurecode.id \
-         WHERE chart.role = 'office' \
-           AND chart.record_state = ?3 \
+         WHERE office_chart.role = 'office' \
+           AND office_chart.record_state = ?3 \
            AND patient.record_state = ?3 \
            AND procedure.status = ?1 \
-           AND (?2 IS NULL OR chart.id = ?2) \
-         GROUP BY chart.id",
+           AND (?2 IS NULL OR office_chart.id = ?2) \
+         GROUP BY office_chart.id",
     )?;
     statement
         .query_map(
@@ -677,10 +680,11 @@ pub(crate) fn office_chart_id(db: &Db, patient_id: &str) -> rusqlite::Result<Opt
 }
 
 fn chart_visits(db: &Db, chart_id: &str) -> rusqlite::Result<Vec<ChartVisit>> {
-    let mut statement = db.conn().prepare(
+    let charts = crate::patient_merge::chart_with_merged_subquery("?1");
+    let mut statement = db.conn().prepare(&format!(
         "SELECT id, office_id, starts_local, starts_local || start_utc_offset, status \
-         FROM appointment WHERE chart_id = ?1",
-    )?;
+         FROM appointment WHERE chart_id IN ({charts})"
+    ))?;
     statement
         .query_map([chart_id], |row| {
             Ok(ChartVisit {

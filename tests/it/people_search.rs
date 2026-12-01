@@ -383,6 +383,8 @@ fn patient_by_id_returns_that_patients_name_chart_number_home_office_and_chart()
             chart_number: Some("ZX-9".to_string()),
             home_office_id: PRAKARI_OFFICE.to_string(),
             chart_id: Some(office_chart(&books.db, &patient_id)),
+            merged_into_patient_id: None,
+            merged_into_display_name: None,
         })
     );
 }

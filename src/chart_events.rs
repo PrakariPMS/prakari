@@ -286,10 +286,11 @@ pub(crate) fn created_positions(
     stream_type: &str,
     created_type: &str,
 ) -> rusqlite::Result<Vec<(String, i64)>> {
-    let mut statement = db.conn().prepare(
+    let charts = crate::patient_merge::chart_with_merged_subquery("?1");
+    let mut statement = db.conn().prepare(&format!(
         "SELECT stream_id, position FROM chart_event \
-         WHERE chart_id = ?1 AND stream_type = ?2 AND type = ?3",
-    )?;
+         WHERE chart_id IN ({charts}) AND stream_type = ?2 AND type = ?3"
+    ))?;
     statement
         .query_map(params![chart_id, stream_type, created_type], |row| {
             Ok((row.get(0)?, row.get(1)?))

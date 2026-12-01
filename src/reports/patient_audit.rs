@@ -239,7 +239,8 @@ fn event_entries(
     patient_id: &str,
     user_id: Option<&str>,
 ) -> Result<Vec<Entry>, ReportError> {
-    let mut statement = db.conn().prepare(
+    let patients = crate::patient_merge::merged_patient_ids_expr("audit_event.patient_id");
+    let mut statement = db.conn().prepare(&format!(
         "SELECT audit_event.id, audit_event.occurred_at, user.name, audit_event.action, \
                 audit_event.target_table, audit_event.outcome, audit_event.permission, \
                 audit_change.position, audit_change.field, audit_change.prior_value, \
@@ -247,10 +248,10 @@ fn event_entries(
          FROM audit_event \
          JOIN user ON user.id = audit_event.user_id \
          LEFT JOIN audit_change ON audit_change.command_id = audit_event.command_id \
-         WHERE audit_event.patient_id = ?1 \
+         WHERE {patients} \
            AND (?2 IS NULL OR audit_event.user_id = ?2) \
-         ORDER BY audit_event.position DESC, audit_change.position",
-    )?;
+         ORDER BY audit_event.position DESC, audit_change.position"
+    ))?;
     let rows = statement.query_map(params![patient_id, user_id], |row| {
         let id: String = row.get(0)?;
         let change_position: Option<i64> = row.get(7)?;
@@ -279,17 +280,18 @@ fn export_entries(
     patient_id: &str,
     user_id: Option<&str>,
 ) -> Result<Vec<Entry>, ReportError> {
-    let mut statement = db.conn().prepare(
+    let patients = crate::patient_merge::merged_patient_ids_expr("report_export.patient_id");
+    let mut statement = db.conn().prepare(&format!(
         "SELECT report_export.id, report_export.occurred_at, user.name, report_export.report, \
                 report_export.row_count, \
                 (SELECT group_concat(value, ', ') \
                  FROM (SELECT value FROM json_each(report_export.columns) ORDER BY key)) \
          FROM report_export \
          JOIN user ON user.id = report_export.user_id \
-         WHERE report_export.patient_id = ?1 \
+         WHERE {patients} \
            AND (?2 IS NULL OR report_export.user_id = ?2) \
-         ORDER BY report_export.position DESC",
-    )?;
+         ORDER BY report_export.position DESC"
+    ))?;
     let rows = statement.query_map(params![patient_id, user_id], |row| {
         let row_count: i64 = row.get(4)?;
         Ok(Entry {

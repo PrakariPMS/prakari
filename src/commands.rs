@@ -32,6 +32,7 @@ use crate::messaging::MessagingError;
 use crate::offline_clock::{self, OfflineClockError};
 use crate::online_intake::OnlineIntakeError;
 use crate::organization::SetupError;
+use crate::patient_merge::PatientMergeError;
 use crate::patients::PersonError;
 use crate::payment_plans::PaymentPlanError;
 use crate::perio::PerioError;
@@ -207,6 +208,7 @@ pub enum CommandError {
     Clinical(ClinicalError),
     Charge(ChargeError),
     Adjustment(AdjustmentError),
+    PatientMerge(PatientMergeError),
     Journal(JournalError),
     Receipt(ReceiptError),
     RecordBundle(RecordBundleError),
@@ -1178,6 +1180,7 @@ fn audit_failure(
         | CommandError::Adjustment(_)
         | CommandError::WebStaging(_)
         | CommandError::RecallType(_)
+        | CommandError::PatientMerge(_)
         | CommandError::Database(_) => FailureOutcome::Failed,
     };
     let target_command_id = match &failure {

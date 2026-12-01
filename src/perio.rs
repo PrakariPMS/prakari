@@ -2698,13 +2698,14 @@ fn exam_summaries(
     chart_id: &str,
     on: NaiveDate,
 ) -> Result<Vec<PerioExamSummary>, ClinicalError> {
+    let charts = crate::patient_merge::chart_with_merged_subquery("?1");
     let mut statement = db.conn().prepare(&format!(
         "SELECT exam.id, exam.exam_on, exam.status, \
                 (SELECT COUNT(*) FROM perio_site WHERE perio_exam_id = exam.id), \
                 (SELECT COUNT(*) FROM perio_site WHERE perio_exam_id = exam.id AND {assessed}) \
          FROM perio_exam exam \
          {created} \
-         WHERE exam.chart_id = ?1 \
+         WHERE exam.chart_id IN ({charts}) \
          ORDER BY exam.exam_on DESC, created.position DESC",
         created = chart_events::creating_event_join("created", StreamType::PerioExam, "exam.id"),
         assessed = ASSESSED_SITE,

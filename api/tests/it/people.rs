@@ -611,6 +611,8 @@ async fn patient_route_reads_a_patient_by_id_for_a_user_without_chart_view() {
             "chart_number": "ZX-9",
             "home_office_id": OFFICE,
             "chart_id": chart_id,
+            "merged_into_patient_id": serde_json::Value::Null,
+            "merged_into_display_name": serde_json::Value::Null,
         })
     );
 }
@@ -1070,4 +1072,300 @@ async fn patient_route_signed_out_is_unauthenticated() {
     let reply = send(&office.app, get(&patient_path(&patient_id), None)).await;
     assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
     assert_eq!(reply.json()["error"], "unauthenticated");
+}
+
+fn post_json(path: &str, cookie: Option<&str>, body: Value) -> Request<Body> {
+    let mut builder = Request::builder()
+        .method(Method::POST)
+        .uri(path)
+        .header(header::CONTENT_TYPE, "application/json");
+    if let Some(cookie) = cookie {
+        builder = builder.header(header::COOKIE, cookie);
+    }
+    builder
+        .body(Body::from(serde_json::to_vec(&body).unwrap()))
+        .unwrap()
+}
+
+#[tokio::test]
+async fn patient_merge_routes_preview_merge_replay_redirect_enforce_permissions_and_offline_skew() {
+    let office = office().await;
+    let (source_id, _) = add_patient(&office.store, "dup-src", "Nadia", "Kerr", None).await;
+    let (target_id, _) = add_patient(&office.store, "dup-tgt", "Nadia", "Kerr", None).await;
+
+    let manager_id = "01JA0000000000000000000088";
+    office
+        .store
+        .call(move |db| {
+            let role_id: String = db
+                .conn()
+                .query_row("SELECT id FROM role WHERE template_key = 'om'", [], |row| {
+                    row.get(0)
+                })
+                .unwrap();
+            db.conn()
+                .execute(
+                    "INSERT INTO user (id, name) VALUES (?1, 'Manager Merge')",
+                    [manager_id],
+                )
+                .unwrap();
+            db.conn()
+                .execute(
+                    "INSERT INTO user_role (id, user_id, role_id, office_id, effective_from) \
+                     VALUES ('01JMERGEOM0000000000000001', ?1, ?2, NULL, '2026-01-01')",
+                    [manager_id, role_id.as_str()],
+                )
+                .unwrap();
+        })
+        .await
+        .unwrap();
+
+    let front_desk = cookie(&office.app, DESK).await;
+    let manager = cookie(&office.app, manager_id).await;
+
+    let fd_reg = send(
+        &office.app,
+        get(
+            &format!("/api/patients/{source_id}/registration"),
+            Some(&front_desk),
+        ),
+    )
+    .await;
+    assert_eq!(fd_reg.status, StatusCode::OK);
+    assert_eq!(fd_reg.json()["allowed_actions"], serde_json::json!([]));
+
+    let om_reg = send(
+        &office.app,
+        get(
+            &format!("/api/patients/{source_id}/registration"),
+            Some(&manager),
+        ),
+    )
+    .await;
+    assert_eq!(om_reg.status, StatusCode::OK);
+    assert_eq!(
+        om_reg.json()["allowed_actions"],
+        serde_json::json!(["merge"])
+    );
+
+    let unknown_id = "01JA00000000000000000099ZZ";
+    let malformed_id = "not-a-ulid";
+    let mut denied_preview_bodies = Vec::new();
+    let mut denied_merge_bodies = Vec::new();
+    for (src, tgt) in [
+        (source_id.as_str(), target_id.as_str()),
+        (unknown_id, target_id.as_str()),
+        (malformed_id, malformed_id),
+    ] {
+        let prev = send(
+            &office.app,
+            post_json(
+                "/api/patients/merge/preview",
+                Some(&front_desk),
+                serde_json::json!({
+                    "source_patient_id": src,
+                    "target_patient_id": tgt,
+                }),
+            ),
+        )
+        .await;
+        assert_eq!(prev.status, StatusCode::FORBIDDEN);
+        denied_preview_bodies.push(prev.json());
+
+        let exec = send(
+            &office.app,
+            post_json(
+                "/api/patients/merge",
+                Some(&front_desk),
+                serde_json::json!({
+                    "idempotency_key": format!("fd-{src}-{tgt}"),
+                    "source_patient_id": src,
+                    "target_patient_id": tgt,
+                    "reason": "Unauthorized merge attempt",
+                }),
+            ),
+        )
+        .await;
+        assert_eq!(exec.status, StatusCode::FORBIDDEN);
+        denied_merge_bodies.push(exec.json());
+    }
+    assert_eq!(denied_preview_bodies[0], denied_preview_bodies[1]);
+    assert_eq!(denied_preview_bodies[1], denied_preview_bodies[2]);
+    assert_eq!(denied_merge_bodies[0], denied_merge_bodies[1]);
+    assert_eq!(denied_merge_bodies[1], denied_merge_bodies[2]);
+
+    let bad_preview = send(
+        &office.app,
+        post_json(
+            "/api/patients/merge/preview",
+            Some(&manager),
+            serde_json::json!({
+                "source_patient_id": source_id,
+                "target_patient_id": target_id,
+                "extra_field": true,
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(bad_preview.status, StatusCode::BAD_REQUEST);
+
+    let bad_merge = send(
+        &office.app,
+        post_json(
+            "/api/patients/merge",
+            Some(&manager),
+            serde_json::json!({
+                "idempotency_key": "bad-field",
+                "source_patient_id": source_id,
+                "target_patient_id": target_id,
+                "reason": "Extra field",
+                "extra_field": 1,
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(bad_merge.status, StatusCode::BAD_REQUEST);
+
+    let preview = send(
+        &office.app,
+        post_json(
+            "/api/patients/merge/preview",
+            Some(&manager),
+            serde_json::json!({
+                "source_patient_id": source_id,
+                "target_patient_id": target_id,
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(preview.status, StatusCode::OK);
+    assert_eq!(preview.json()["can_merge"], true);
+    assert_eq!(preview.json()["source"]["patient_id"], source_id);
+    assert_eq!(preview.json()["target"]["patient_id"], target_id);
+
+    let blank_reason = send(
+        &office.app,
+        post_json(
+            "/api/patients/merge",
+            Some(&manager),
+            serde_json::json!({
+                "idempotency_key": "m-blank",
+                "source_patient_id": source_id,
+                "target_patient_id": target_id,
+                "reason": "   ",
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(blank_reason.status, StatusCode::CONFLICT);
+    assert_eq!(blank_reason.json()["error"], "reason_required");
+
+    let self_merge = send(
+        &office.app,
+        post_json(
+            "/api/patients/merge",
+            Some(&manager),
+            serde_json::json!({
+                "idempotency_key": "m-self",
+                "source_patient_id": source_id,
+                "target_patient_id": source_id,
+                "reason": "Self merge",
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(self_merge.status, StatusCode::CONFLICT);
+    assert_eq!(self_merge.json()["error"], "cannot_merge_into_self");
+
+    office
+        .store
+        .call(|db| {
+            db.set_offline_mode(Some(prakari::db::OfflineMode {
+                office_pc_id: "front-desk-pc-1".to_string(),
+                skew_ms: 185_000,
+                limit_ms: 120_000,
+            }));
+        })
+        .await
+        .unwrap();
+    let skewed = send(
+        &office.app,
+        post_json(
+            "/api/patients/merge",
+            Some(&manager),
+            serde_json::json!({
+                "idempotency_key": "m-skew",
+                "source_patient_id": source_id,
+                "target_patient_id": target_id,
+                "reason": "Duplicate record",
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(skewed.status, StatusCode::CONFLICT);
+    assert_eq!(skewed.json()["error"], "offline_clock_skew_exceeded");
+    office
+        .store
+        .call(|db| db.set_offline_mode(None))
+        .await
+        .unwrap();
+
+    let merge_body = serde_json::json!({
+        "idempotency_key": "m-ok-1",
+        "source_patient_id": source_id,
+        "target_patient_id": target_id,
+        "reason": "Confirmed duplicate registration",
+    });
+    let merged = send(
+        &office.app,
+        post_json("/api/patients/merge", Some(&manager), merge_body.clone()),
+    )
+    .await;
+    assert_eq!(merged.status, StatusCode::OK);
+    assert_eq!(merged.json()["target_patient_id"], target_id);
+
+    let replayed = send(
+        &office.app,
+        post_json("/api/patients/merge", Some(&manager), merge_body),
+    )
+    .await;
+    assert_eq!(replayed.status, StatusCode::OK);
+    assert_eq!(replayed.json(), merged.json());
+
+    let already = send(
+        &office.app,
+        post_json(
+            "/api/patients/merge",
+            Some(&manager),
+            serde_json::json!({
+                "idempotency_key": "m-again",
+                "source_patient_id": source_id,
+                "target_patient_id": target_id,
+                "reason": "Second merge",
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(already.status, StatusCode::CONFLICT);
+    assert_eq!(already.json()["error"], "source_already_merged");
+
+    let source_patient = send(&office.app, get(&patient_path(&source_id), Some(&manager))).await;
+    assert_eq!(source_patient.status, StatusCode::OK);
+    assert_eq!(source_patient.json()["merged_into_patient_id"], target_id);
+    assert_eq!(
+        source_patient.json()["merged_into_display_name"],
+        "Nadia Kerr"
+    );
+
+    let source_reg = send(
+        &office.app,
+        get(
+            &format!("/api/patients/{source_id}/registration"),
+            Some(&manager),
+        ),
+    )
+    .await;
+    assert_eq!(source_reg.status, StatusCode::OK);
+    assert_eq!(source_reg.json()["merged_into"]["patient_id"], target_id);
+    assert_eq!(source_reg.json()["allowed_actions"], serde_json::json!([]));
 }

@@ -132,11 +132,11 @@ use self::online_intake::{
 };
 use self::people::{
     list_office_providers, post_communication_preference, post_marketing_consent,
-    post_marketing_message, post_outreach_stop, post_patient, post_patient_referral, post_person,
-    post_person_details, post_provider_of_record, post_recall_contact, post_recall_plan,
-    post_referral_source, post_treatment_follow_up_owner, read_campaign_recipients, read_patient,
-    read_referral_sources, read_registration, read_reminder_target, read_staff, search_people,
-    search_persons,
+    post_marketing_message, post_outreach_stop, post_patient, post_patient_merge,
+    post_patient_merge_preview, post_patient_referral, post_person, post_person_details,
+    post_provider_of_record, post_recall_contact, post_recall_plan, post_referral_source,
+    post_treatment_follow_up_owner, read_campaign_recipients, read_patient, read_referral_sources,
+    read_registration, read_reminder_target, read_staff, search_people, search_persons,
 };
 pub use self::perio::perio_exam_payload;
 use self::perio::{
@@ -366,6 +366,8 @@ pub fn router(state: AppState, ui_directory: Option<PathBuf>) -> Router {
             get(read_referral_providers).post(post_referral_provider),
         )
         .route("/patients", post(post_patient))
+        .route("/patients/merge/preview", post(post_patient_merge_preview))
+        .route("/patients/merge", post(post_patient_merge))
         .route("/patients/{patient_id}", get(read_patient))
         .route("/patients/{patient_id}/coverage", post(post_coverage))
         .route(

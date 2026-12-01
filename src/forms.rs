@@ -340,13 +340,16 @@ pub fn signed_form_file(
 }
 
 pub(crate) fn missing_forms_count(db: &Db, patient_id: &str) -> rusqlite::Result<u8> {
+    let patients = crate::patient_merge::merged_patient_ids_expr("form_signature.patient_id");
     let satisfied: i64 = db.conn().query_row(
-        "SELECT COUNT(DISTINCT form_signature.form_type) \
-         FROM form_signature \
-         LEFT JOIN document ON document.id = form_signature.document_id \
-         WHERE form_signature.patient_id = ?1 \
-           AND (form_signature.status = ?2 \
-                OR (form_signature.status = ?3 AND document.status = ?4))",
+        &format!(
+            "SELECT COUNT(DISTINCT form_signature.form_type) \
+             FROM form_signature \
+             LEFT JOIN document ON document.id = form_signature.document_id \
+             WHERE {patients} \
+               AND (form_signature.status = ?2 \
+                    OR (form_signature.status = ?3 AND document.status = ?4))"
+        ),
         params![
             patient_id,
             DECLINED_STATUS,
@@ -600,7 +603,8 @@ fn write_hipaa_refusal(
 
 fn load_patient_forms(db: &Db, patient_id: &str) -> Result<PatientForms, FormError> {
     require_patient_exists(db, patient_id)?;
-    let mut statement = db.conn().prepare(
+    let patients = crate::patient_merge::merged_patient_ids_expr("form_signature.patient_id");
+    let mut statement = db.conn().prepare(&format!(
         "SELECT form_signature.id, form_signature.form_type, form_signature.status, \
                 form_signature.document_id, form_signature.signer_name, \
                 form_signature.signer_person_id, form_signature.refusal_reason, \
@@ -609,11 +613,11 @@ fn load_patient_forms(db: &Db, patient_id: &str) -> Result<PatientForms, FormErr
          FROM form_signature \
          JOIN user author ON author.id = form_signature.filed_by \
          LEFT JOIN document ON document.id = form_signature.document_id \
-         WHERE form_signature.patient_id = ?1 \
+         WHERE {patients} \
            AND (form_signature.status = ?2 \
                 OR (form_signature.status = ?3 AND document.status = ?4)) \
-         ORDER BY form_signature.filed_at DESC, form_signature.position DESC",
-    )?;
+         ORDER BY form_signature.filed_at DESC, form_signature.position DESC"
+    ))?;
     let rows = statement
         .query_map(
             params![

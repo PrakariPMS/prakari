@@ -110,7 +110,21 @@ export type RecallContactRecordedPayload = { contact_id: string, };
 
 export type PeopleMatchPayload = { person_id: string, patient_id: string, chart_id: string | null, display_name: string, chart_number: string | null, birth_date: string | null, next_visit: NextVisitPayload | null, next_visit_withheld: boolean, };
 
-export type PatientPayload = { patient_id: string, display_name: string, chart_number: string | null, home_office_id: string, chart_id: string | null, };
+export type PatientPayload = { patient_id: string, display_name: string, chart_number: string | null, home_office_id: string, chart_id: string | null, merged_into_patient_id: string | null, merged_into_display_name: string | null, };
+
+export type PreviewPatientMergeRequest = { source_patient_id: string, target_patient_id: string, };
+
+export type MergePatientsRequest = { idempotency_key: string, source_patient_id: string, target_patient_id: string, reason: string, };
+
+export type PatientMergeRedirectPayload = { patient_id: string, display_name: string, merged_at: string, reason: string, };
+
+export type PatientMergeSidePayload = { patient_id: string, person_id: string, display_name: string, birth_date: string | null, mobile_phone: string | null, email: string | null, chart_number: string | null, home_office_id: string, record_state: string, merged_into_patient_id: string | null, balance_cents: number, credit_cents: number, active_coverages: Array<string>, future_appointments_count: number, charts_count: number, documents_count: number, open_claims_count: number, open_lab_cases_count: number, };
+
+export type PatientMergeConflictPayload = { code: string, message: string, };
+
+export type PatientMergePreviewPayload = { source: PatientMergeSidePayload, target: PatientMergeSidePayload, can_merge: boolean, blocking_conflicts: Array<PatientMergeConflictPayload>, };
+
+export type PatientMergeResultPayload = { merge_id: string, source_patient_id: string, target_patient_id: string, target_display_name: string, reason: string, merged_at: string, rehomed_appointments: number, rehomed_waitlist_entries: number, rehomed_patient_recalls: number, rehomed_responsible_links: number, rehomed_external_identifiers: number, linked_charts: number, };
 
 export type RegisterPersonPayload = { first_name: string, last_name: string, birth_date: string, mobile_phone?: string | null, email?: string | null, };
 
@@ -202,7 +216,7 @@ export type CoveragePayload = { coverage_id: string, insurance_plan_id: string, 
 
 export type RecallPlanPayload = { interval_months: number | null, kind: RecallKindPayload, from: string | null, };
 
-export type RegistrationPayload = { patient_id: string, person_id: string, display_name: string, birth_date: string | null, mobile_phone: string | null, email: string | null, chart_number: string | null, home_office_id: string, preferred_name: string | null, sex: string | null, language: string | null, interpreter_needed: boolean, provider_of_record: ProviderOfRecordPayload | null, responsible_party: ResponsiblePartyPayload | null, coverage: Array<CoveragePayload>, recall_plan: RecallPlanPayload, referral: PatientReferralPayload | null, incoming_referrals: Array<IncomingReferralPayload>, outreach_stop: OutreachStopPayload | null, communication_preference: CommunicationPreferencePayload | null, marketing_consent: MarketingConsentPayload | null, };
+export type RegistrationPayload = { patient_id: string, person_id: string, display_name: string, birth_date: string | null, mobile_phone: string | null, email: string | null, chart_number: string | null, home_office_id: string, preferred_name: string | null, sex: string | null, language: string | null, interpreter_needed: boolean, provider_of_record: ProviderOfRecordPayload | null, responsible_party: ResponsiblePartyPayload | null, coverage: Array<CoveragePayload>, recall_plan: RecallPlanPayload, referral: PatientReferralPayload | null, incoming_referrals: Array<IncomingReferralPayload>, outreach_stop: OutreachStopPayload | null, communication_preference: CommunicationPreferencePayload | null, marketing_consent: MarketingConsentPayload | null, allowed_actions: Array<string>, merged_into: PatientMergeRedirectPayload | null, };
 
 export type PatientReferralPayload = { source_id: string, source: string, note: string | null, };
 

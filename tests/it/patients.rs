@@ -1935,6 +1935,8 @@ fn registration_view_shows_demographics_self_as_responsible_party_and_one_read_a
             outreach_stop: None,
             communication_preference: None,
             marketing_consent: None,
+            allowed_actions: vec![patients::PatientRecordAction::Merge],
+            merged_into: None,
         }
     );
     let audit: (String, String, Option<String>) = db
@@ -3364,4 +3366,698 @@ fn patient_merge_schema_enforces_constraints_triggers_immutability_and_fk_indexe
         )
         .unwrap();
     assert_eq!(flattened, pat_c);
+}
+
+#[test]
+fn merging_two_patients_preserves_clinical_financial_recall_audit_and_balances_to_the_cent() {
+    use prakari::charges;
+    use prakari::chart_state;
+    use prakari::clinical::{self, CompletedProcedure};
+    use prakari::communication;
+    use prakari::local_time::LocalRange;
+    use prakari::notes::{self, NewRevision, RevisionDetails};
+    use prakari::outreach::{self, ContactOutcome, ContactPurpose};
+    use prakari::perio::{self, NewPerioExam, PerioEntry, PerioSite, ToothRange};
+    use prakari::receipts::{self, NewAllocation, NewReceipt};
+    use prakari::schedule::{self, NewAppointment, ResourceSegment};
+
+    let books = books();
+    let db = &books.db;
+    insert_prakari_operatory(db, PRAKARI_OPERATORY, PRAKARI_OFFICE);
+    execute(
+        db,
+        "INSERT INTO provider_office (provider_id, office_id, effective_from) VALUES (?1, ?2, '2026-01-01')",
+        rusqlite::params![PRAKARI_PROVIDER, PRAKARI_OFFICE],
+    );
+    for (provider_id, operatory_id) in [
+        (None, None),
+        (None, Some(PRAKARI_OPERATORY)),
+        (Some(PRAKARI_PROVIDER), None),
+    ] {
+        insert_prakari_availability_rule(
+            db,
+            &WeeklyRule {
+                office_id: PRAKARI_OFFICE,
+                provider_id,
+                operatory_id,
+                weekday: 2,
+                start_time: "08:00",
+                end_time: "17:00",
+                effective_from: "2026-01-01",
+                effective_to: None,
+            },
+        );
+    }
+    let code_a = "01JMERGECODE00000000000001";
+    let code_b = "01JMERGECODE00000000000002";
+    insert_code(db, code_a, "X9101");
+    insert_code(db, code_b, "X9202");
+    insert_fee(db, PRACTICE_SCHEDULE, code_a, Some(33_333));
+    insert_fee(db, PRACTICE_SCHEDULE, code_b, Some(14_550));
+
+    let dentist_user = "01JA0000000000000000000081";
+    insert_user_with_template(db, dentist_user, "Dr. Merge", "dds");
+    let fd_user = "01JA0000000000000000000082";
+    insert_user_with_template(db, fd_user, "Front Desk Merge", "fd");
+
+    let dds_req = |key| CommandRequest {
+        user_id: dentist_user,
+        idempotency_key: key,
+        request_hash: key,
+    };
+    let fd_req = |key| CommandRequest {
+        user_id: fd_user,
+        idempotency_key: key,
+        request_hash: key,
+    };
+
+    let source = registration::register_patient(
+        db,
+        &fd_req("reg-src"),
+        &NewRegistration {
+            registrant: Registrant::New(NewPerson {
+                first_name: "Elena",
+                last_name: "Voss",
+                birth_date: NaiveDate::from_ymd_opt(1988, 5, 14),
+                mobile_phone: Some("5550199001"),
+                email: Some("elena.dup@example.test"),
+            }),
+            home_office_id: PRAKARI_OFFICE,
+            responsible_person_id: None,
+            duplicate_override: None,
+            referral_source_id: None,
+            referral_note: None,
+            referring_provider_id: None,
+            incoming_referral_reason: None,
+        },
+    )
+    .unwrap();
+    let target = registration::register_patient(
+        db,
+        &fd_req("reg-tgt"),
+        &NewRegistration {
+            registrant: Registrant::New(NewPerson {
+                first_name: "Elena",
+                last_name: "Voss",
+                birth_date: NaiveDate::from_ymd_opt(1988, 5, 14),
+                mobile_phone: Some("5550199002"),
+                email: Some("elena@example.test"),
+            }),
+            home_office_id: PRAKARI_OFFICE,
+            responsible_person_id: None,
+            duplicate_override: Some("entered before duplicate review"),
+            referral_source_id: None,
+            referral_note: None,
+            referring_provider_id: None,
+            incoming_referral_reason: None,
+        },
+    )
+    .unwrap();
+    let child = registration::register_patient(
+        db,
+        &fd_req("reg-child"),
+        &NewRegistration {
+            registrant: Registrant::New(NewPerson {
+                first_name: "Leo",
+                last_name: "Voss",
+                birth_date: NaiveDate::from_ymd_opt(2016, 4, 10),
+                mobile_phone: None,
+                email: None,
+            }),
+            home_office_id: PRAKARI_OFFICE,
+            responsible_person_id: Some(&source.person_id),
+            duplicate_override: None,
+            referral_source_id: None,
+            referral_note: None,
+            referring_provider_id: None,
+            incoming_referral_reason: None,
+        },
+    )
+    .unwrap();
+
+    execute(
+        db,
+        "INSERT INTO external_identifier (source, entity_type, raw_value, target_id) \
+         VALUES ('legacy', 'chart_number', 'CH-DUP-77', ?1)",
+        rusqlite::params![&source.patient_id],
+    );
+    execute(
+        db,
+        "INSERT INTO external_identifier (source, entity_type, raw_value, target_id) \
+         VALUES ('legacy', 'chart_number', 'CH-MAIN-11', ?1)",
+        rusqlite::params![&target.patient_id],
+    );
+
+    let proc_src = clinical::complete_procedure(
+        db,
+        &dds_req("comp-src"),
+        &CompletedProcedure {
+            chart_id: &source.chart_id,
+            procedure_code_id: code_a,
+            service_date: date(2026, 11, 3),
+            provider_id: PRAKARI_PROVIDER,
+            office_id: PRAKARI_OFFICE,
+            target: whole_mouth(),
+            plan_item_id: None,
+            material: None,
+            alloy: None,
+            missing_tooth_override: None,
+            appointment_id: None,
+        },
+    )
+    .unwrap();
+    charges::post_charge(db, &fd_req("chg-src"), &proc_src.procedure_id).unwrap();
+
+    let proc_tgt = clinical::complete_procedure(
+        db,
+        &dds_req("comp-tgt"),
+        &CompletedProcedure {
+            chart_id: &target.chart_id,
+            procedure_code_id: code_b,
+            service_date: date(2026, 11, 3),
+            provider_id: PRAKARI_PROVIDER,
+            office_id: PRAKARI_OFFICE,
+            target: whole_mouth(),
+            plan_item_id: None,
+            material: None,
+            alloy: None,
+            missing_tooth_override: None,
+            appointment_id: None,
+        },
+    )
+    .unwrap();
+    charges::post_charge(db, &fd_req("chg-tgt"), &proc_tgt.procedure_id).unwrap();
+
+    receipts::post_receipt(
+        db,
+        &fd_req("rcpt-src"),
+        &NewReceipt {
+            office_id: PRAKARI_OFFICE,
+            payer_person_id: &source.person_id,
+            method: "card",
+            source: None,
+            amount_cents: 10_000,
+            allocations: &[NewAllocation {
+                procedure_id: &proc_src.procedure_id,
+                amount_cents: 10_000,
+            }],
+        },
+    )
+    .unwrap();
+
+    notes::add_note_revision(
+        db,
+        &dds_req("note-src"),
+        &NewRevision::First {
+            chart_id: &source.chart_id,
+            body: "Source duplicate clinical note",
+        },
+        &RevisionDetails::default(),
+    )
+    .unwrap();
+
+    perio::record_perio_exam(
+        db,
+        &dds_req("perio-src"),
+        &NewPerioExam {
+            chart_id: &source.chart_id,
+            exam_on: date(2026, 11, 3),
+            entries: &[PerioEntry {
+                teeth: ToothRange {
+                    first: 14,
+                    last: 14,
+                },
+                sites: &[PerioSite::ALL[0]],
+                depth_mm: Some(3),
+                under_threshold: false,
+                bleeding: None,
+                suppuration: None,
+                recession_mm: None,
+                fill_empty_only: false,
+                mobility: None,
+                furcation: None,
+                mgj_mm: None,
+                mucogingival_defect: None,
+            }],
+        },
+    )
+    .unwrap();
+
+    outreach::record_recall_contact(
+        db,
+        &fd_req("rc-src"),
+        &source.patient_id,
+        ContactPurpose::Recall,
+        ContactOutcome::LeftMessage,
+    )
+    .unwrap();
+
+    communication::set_marketing_opt_out(db, &fd_req("mkt-src"), &source.patient_id, true).unwrap();
+
+    let visit_range = LocalRange {
+        starts_local: Some("2026-11-10T10:00:00"),
+        ends_local: Some("2026-11-10T10:30:00"),
+        start_utc_offset: None,
+        end_utc_offset: None,
+    };
+    let future_appt = schedule::book_appointment(
+        db,
+        &fd_req("appt-src"),
+        &NewAppointment {
+            patient_id: &source.patient_id,
+            office_id: PRAKARI_OFFICE,
+            visit: visit_range,
+            operatory: Some(ResourceSegment {
+                resource_id: PRAKARI_OPERATORY,
+                range: visit_range,
+            }),
+            dentist: Some(ResourceSegment {
+                resource_id: PRAKARI_PROVIDER,
+                range: visit_range,
+            }),
+            hygienist: None,
+            appointment_type_id: None,
+        },
+    )
+    .unwrap();
+
+    let pre_balances_total: i64 = receipts::family_balances(db, &READER, PRAKARI_PRACTICE)
+        .unwrap()
+        .iter()
+        .map(|row| row.balance_cents)
+        .sum();
+    assert_eq!(pre_balances_total, (33_333 - 10_000) + 14_550);
+
+    let preview =
+        patients::preview_patient_merge(db, &READER, &source.patient_id, &target.patient_id)
+            .unwrap();
+    assert!(preview.can_merge);
+    assert!(preview.blocking_conflicts.is_empty());
+    assert_eq!(preview.source.balance_cents, 23_333);
+    assert_eq!(preview.target.balance_cents, 14_550);
+    assert_eq!(preview.source.future_appointments_count, 1);
+    assert_eq!(preview.source.charts_count, 1);
+
+    let merged = patients::merge_patients(
+        db,
+        &request("merge-1", "h-merge-1"),
+        &source.patient_id,
+        &target.patient_id,
+        "Duplicate created during intake",
+    )
+    .unwrap();
+    assert_eq!(merged.source_patient_id, source.patient_id);
+    assert_eq!(merged.target_patient_id, target.patient_id);
+    assert_eq!(merged.rehomed_appointments, 1);
+    assert_eq!(merged.rehomed_responsible_links, 1);
+    assert_eq!(merged.linked_charts, 1);
+    assert!(merged.rehomed_external_identifiers >= 1);
+
+    let post_balances = receipts::family_balances(db, &READER, PRAKARI_PRACTICE).unwrap();
+    let post_balances_total: i64 = post_balances.iter().map(|row| row.balance_cents).sum();
+    assert_eq!(post_balances_total, pre_balances_total);
+    assert_eq!(post_balances.len(), 1);
+    assert_eq!(post_balances[0].responsible_person_id, target.person_id);
+    assert_eq!(post_balances[0].balance_cents, 37_883);
+
+    let target_ledger = receipts::patient_ledger(db, &READER, &target.patient_id).unwrap();
+    assert_eq!(target_ledger.balance_cents, 37_883);
+
+    let entries = chart_state::chart_entries(db, &READER, &target.chart_id).unwrap();
+    assert_eq!(entries.len(), 2);
+
+    let target_notes = notes::chart_notes(db, &READER, &target.chart_id).unwrap();
+    assert_eq!(target_notes.len(), 1);
+    assert_eq!(target_notes[0].body, "Source duplicate clinical note");
+    assert!(target_notes[0].allowed_actions.is_empty());
+
+    let exams = perio::list_perio_exams(db, &READER, &target.chart_id, date(2026, 11, 3)).unwrap();
+    assert_eq!(exams.len(), 1);
+
+    let search_hits = patients::search_matching_people(
+        db,
+        &READER,
+        &PeopleTextQuery {
+            text: "Elena",
+            limit: 10,
+        },
+    )
+    .unwrap();
+    assert_eq!(search_hits.len(), 1);
+    assert_eq!(search_hits[0].patient_id, target.patient_id);
+
+    let by_legacy_chart = patients::search_matching_people(
+        db,
+        &READER,
+        &PeopleTextQuery {
+            text: "CH-DUP-77",
+            limit: 10,
+        },
+    )
+    .unwrap();
+    assert_eq!(by_legacy_chart.len(), 1);
+    assert_eq!(by_legacy_chart[0].patient_id, target.patient_id);
+
+    let source_view = patients::patient_by_id(db, &READER, &source.patient_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        source_view.merged_into_patient_id.as_deref(),
+        Some(target.patient_id.as_str())
+    );
+    assert_eq!(
+        source_view.merged_into_display_name.as_deref(),
+        Some("Elena Voss")
+    );
+
+    let source_reg = registration::registration_view(db, &READER, &source.patient_id)
+        .unwrap()
+        .unwrap();
+    let redirect = source_reg.merged_into.unwrap();
+    assert_eq!(redirect.patient_id, target.patient_id);
+    assert_eq!(redirect.reason, "Duplicate created during intake");
+    assert!(source_reg.allowed_actions.is_empty());
+
+    let target_reg = registration::registration_view(db, &READER, &target.patient_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        target_reg.marketing_consent.map(|m| m.opted_out),
+        Some(true)
+    );
+
+    let child_reg = registration::registration_view(db, &READER, &child.patient_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        child_reg.responsible_party.unwrap().person_id,
+        target.person_id
+    );
+
+    let appt_chart: String = db
+        .conn()
+        .query_row(
+            "SELECT chart_id FROM appointment WHERE id = ?1",
+            [&future_appt.appointment_id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(appt_chart, target.chart_id);
+
+    let merge_audits: Vec<(String, Option<String>)> = db
+        .conn()
+        .prepare(
+            "SELECT action, patient_id FROM audit_event \
+             WHERE action IN ('merge_patients', 'patient_merged_into') \
+             ORDER BY position",
+        )
+        .unwrap()
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert_eq!(
+        merge_audits,
+        vec![
+            ("merge_patients".to_string(), Some(source.patient_id)),
+            ("patient_merged_into".to_string(), Some(target.patient_id)),
+        ]
+    );
+}
+
+#[test]
+fn merge_patients_replays_idempotently_flattens_chains_and_refuses_conflicts() {
+    use prakari::local_time::LocalRange;
+    use prakari::patients::{PatientMergeError, PatientRecordRefusal};
+    use prakari::schedule::{self, NewAppointment, ResourceSegment};
+
+    let db = patient_db();
+    practice_provider(&db);
+    insert_prakari_operatory(&db, PRAKARI_OPERATORY, PRAKARI_OFFICE);
+    let op2 = "01JA0000000000000000000098";
+    insert_prakari_operatory(&db, op2, PRAKARI_OFFICE);
+    let prov2 = "01JA0000000000000000000099";
+    execute(
+        &db,
+        "INSERT INTO provider (id, practice_id, name, provider_role) VALUES (?1, ?2, 'Dr. Two', 'dentist')",
+        rusqlite::params![prov2, PRAKARI_PRACTICE],
+    );
+    execute(
+        &db,
+        "INSERT INTO provider_office (provider_id, office_id, effective_from) VALUES (?1, ?2, '2026-01-01')",
+        rusqlite::params![PRAKARI_PROVIDER, PRAKARI_OFFICE],
+    );
+    execute(
+        &db,
+        "INSERT INTO provider_office (provider_id, office_id, effective_from) VALUES (?1, ?2, '2026-01-01')",
+        rusqlite::params![prov2, PRAKARI_OFFICE],
+    );
+    for (provider_id, operatory_id) in [
+        (None, None),
+        (None, Some(PRAKARI_OPERATORY)),
+        (None, Some(op2)),
+        (Some(PRAKARI_PROVIDER), None),
+        (Some(prov2), None),
+    ] {
+        insert_prakari_availability_rule(
+            &db,
+            &WeeklyRule {
+                office_id: PRAKARI_OFFICE,
+                provider_id,
+                operatory_id,
+                weekday: 4,
+                start_time: "08:00",
+                end_time: "17:00",
+                effective_from: "2026-01-01",
+                effective_to: None,
+            },
+        );
+    }
+    let fd_user = "01JA0000000000000000000083";
+    insert_user_with_template(&db, fd_user, "Front Desk Two", "fd");
+    let fd_req = |key| CommandRequest {
+        user_id: fd_user,
+        idempotency_key: key,
+        request_hash: key,
+    };
+
+    let pat_a = registration::register_patient(
+        &db,
+        &fd_req("c-a"),
+        &NewRegistration {
+            registrant: Registrant::New(NewPerson {
+                first_name: "Sam",
+                last_name: "Reed",
+                birth_date: NaiveDate::from_ymd_opt(1991, 1, 1),
+                mobile_phone: Some("5550111001"),
+                email: None,
+            }),
+            home_office_id: PRAKARI_OFFICE,
+            responsible_person_id: None,
+            duplicate_override: None,
+            referral_source_id: None,
+            referral_note: None,
+            referring_provider_id: None,
+            incoming_referral_reason: None,
+        },
+    )
+    .unwrap();
+    let pat_b = registration::register_patient(
+        &db,
+        &fd_req("c-b"),
+        &NewRegistration {
+            registrant: Registrant::New(NewPerson {
+                first_name: "Sam",
+                last_name: "Reed",
+                birth_date: NaiveDate::from_ymd_opt(1991, 1, 1),
+                mobile_phone: Some("5550111002"),
+                email: None,
+            }),
+            home_office_id: PRAKARI_OFFICE,
+            responsible_person_id: None,
+            duplicate_override: Some("dup b"),
+            referral_source_id: None,
+            referral_note: None,
+            referring_provider_id: None,
+            incoming_referral_reason: None,
+        },
+    )
+    .unwrap();
+    let pat_c = registration::register_patient(
+        &db,
+        &fd_req("c-c"),
+        &NewRegistration {
+            registrant: Registrant::New(NewPerson {
+                first_name: "Sam",
+                last_name: "Reed",
+                birth_date: NaiveDate::from_ymd_opt(1991, 1, 1),
+                mobile_phone: Some("5550111003"),
+                email: None,
+            }),
+            home_office_id: PRAKARI_OFFICE,
+            responsible_person_id: None,
+            duplicate_override: Some("dup c"),
+            referral_source_id: None,
+            referral_note: None,
+            referring_provider_id: None,
+            incoming_referral_reason: None,
+        },
+    )
+    .unwrap();
+
+    assert!(matches!(
+        patients::merge_patients(
+            &db,
+            &request("blank", "h-blank"),
+            &pat_a.patient_id,
+            &pat_b.patient_id,
+            "   "
+        ),
+        Err(CommandError::PatientMerge(
+            PatientMergeError::ReasonRequired
+        ))
+    ));
+    assert!(matches!(
+        patients::merge_patients(
+            &db,
+            &request("self", "h-self"),
+            &pat_a.patient_id,
+            &pat_a.patient_id,
+            "same"
+        ),
+        Err(CommandError::PatientMerge(PatientMergeError::Lifecycle(
+            PatientRecordRefusal::CannotMergeIntoSelf
+        )))
+    ));
+
+    let first = patients::merge_patients(
+        &db,
+        &request("m-ab", "h-ab"),
+        &pat_a.patient_id,
+        &pat_b.patient_id,
+        "Merge A into B",
+    )
+    .unwrap();
+    let replayed = patients::merge_patients(
+        &db,
+        &request("m-ab", "h-ab"),
+        &pat_a.patient_id,
+        &pat_b.patient_id,
+        "Merge A into B",
+    )
+    .unwrap();
+    assert_eq!(replayed, first);
+    assert_eq!(rows(&db, "patient_merge"), 1);
+
+    assert!(matches!(
+        patients::merge_patients(
+            &db,
+            &request("m-ac-again", "h-ac-again"),
+            &pat_a.patient_id,
+            &pat_c.patient_id,
+            "Already merged"
+        ),
+        Err(CommandError::PatientMerge(PatientMergeError::Lifecycle(
+            PatientRecordRefusal::SourceAlreadyMerged
+        )))
+    ));
+    assert!(matches!(
+        patients::merge_patients(
+            &db,
+            &request("m-ca", "h-ca"),
+            &pat_c.patient_id,
+            &pat_a.patient_id,
+            "Into merged"
+        ),
+        Err(CommandError::PatientMerge(PatientMergeError::Lifecycle(
+            PatientRecordRefusal::TargetAlreadyMerged
+        )))
+    ));
+
+    let overlap_range = LocalRange {
+        starts_local: Some("2026-11-12T09:00:00"),
+        ends_local: Some("2026-11-12T09:30:00"),
+        start_utc_offset: None,
+        end_utc_offset: None,
+    };
+    schedule::book_appointment(
+        &db,
+        &fd_req("ov-b"),
+        &NewAppointment {
+            patient_id: &pat_b.patient_id,
+            office_id: PRAKARI_OFFICE,
+            visit: overlap_range,
+            operatory: Some(ResourceSegment {
+                resource_id: PRAKARI_OPERATORY,
+                range: overlap_range,
+            }),
+            dentist: Some(ResourceSegment {
+                resource_id: PRAKARI_PROVIDER,
+                range: overlap_range,
+            }),
+            hygienist: None,
+            appointment_type_id: None,
+        },
+    )
+    .unwrap();
+    let appt_c = schedule::book_appointment(
+        &db,
+        &fd_req("ov-c"),
+        &NewAppointment {
+            patient_id: &pat_c.patient_id,
+            office_id: PRAKARI_OFFICE,
+            visit: overlap_range,
+            operatory: Some(ResourceSegment {
+                resource_id: op2,
+                range: overlap_range,
+            }),
+            dentist: Some(ResourceSegment {
+                resource_id: prov2,
+                range: overlap_range,
+            }),
+            hygienist: None,
+            appointment_type_id: None,
+        },
+    )
+    .unwrap();
+
+    let preview_conflict =
+        patients::preview_patient_merge(&db, &READER, &pat_b.patient_id, &pat_c.patient_id)
+            .unwrap();
+    assert!(!preview_conflict.can_merge);
+    assert_eq!(
+        preview_conflict.blocking_conflicts[0].code,
+        "overlapping_appointments"
+    );
+    assert!(matches!(
+        patients::merge_patients(
+            &db,
+            &request("m-bc-ov", "h-bc-ov"),
+            &pat_b.patient_id,
+            &pat_c.patient_id,
+            "Overlap blocked"
+        ),
+        Err(CommandError::PatientMerge(
+            PatientMergeError::OverlappingAppointments
+        ))
+    ));
+
+    schedule::cancel_appointment(&db, &fd_req("cancel-c"), &appt_c.appointment_id).unwrap();
+    patients::merge_patients(
+        &db,
+        &request("m-bc", "h-bc"),
+        &pat_b.patient_id,
+        &pat_c.patient_id,
+        "Merge B into C",
+    )
+    .unwrap();
+    assert_eq!(rows(&db, "patient_merge"), 2);
+
+    let a_redirect = patients::patient_by_id(&db, &READER, &pat_a.patient_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        a_redirect.merged_into_patient_id.as_deref(),
+        Some(pat_c.patient_id.as_str())
+    );
 }

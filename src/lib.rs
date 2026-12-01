@@ -53,6 +53,7 @@ pub mod offline_clock;
 pub mod online_intake;
 pub mod organization;
 pub mod outreach;
+pub mod patient_merge;
 pub mod patients;
 pub mod payloads;
 pub mod payment_plans;

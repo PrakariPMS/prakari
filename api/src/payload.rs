@@ -7,6 +7,7 @@ mod ledger;
 mod membership;
 mod offline_clock;
 mod online_intake;
+mod patient_merge;
 mod practice_export;
 mod practice_preferences;
 mod prescriptions;
@@ -26,6 +27,7 @@ pub use ledger::*;
 pub use membership::*;
 pub use offline_clock::*;
 pub use online_intake::*;
+pub use patient_merge::*;
 pub use practice_export::*;
 pub use practice_preferences::*;
 pub use prescriptions::*;
@@ -997,6 +999,8 @@ pub struct PatientPayload {
     pub chart_number: Option<String>,
     pub home_office_id: String,
     pub chart_id: Option<String>,
+    pub merged_into_patient_id: Option<String>,
+    pub merged_into_display_name: Option<String>,
 }
 
 impl From<PatientView> for PatientPayload {
@@ -1007,6 +1011,8 @@ impl From<PatientView> for PatientPayload {
             chart_number: patient.chart_number,
             home_office_id: patient.home_office_id,
             chart_id: patient.chart_id,
+            merged_into_patient_id: patient.merged_into_patient_id,
+            merged_into_display_name: patient.merged_into_display_name,
         }
     }
 }
@@ -4959,6 +4965,8 @@ pub struct RegistrationPayload {
     pub outreach_stop: Option<OutreachStopPayload>,
     pub communication_preference: Option<CommunicationPreferencePayload>,
     pub marketing_consent: Option<MarketingConsentPayload>,
+    pub allowed_actions: Vec<String>,
+    pub merged_into: Option<PatientMergeRedirectPayload>,
 }
 
 impl From<RegistrationView> for RegistrationPayload {
@@ -4989,6 +4997,12 @@ impl From<RegistrationView> for RegistrationPayload {
             outreach_stop: view.outreach_stop.map(Into::into),
             communication_preference: view.communication_preference.map(Into::into),
             marketing_consent: view.marketing_consent.map(Into::into),
+            allowed_actions: view
+                .allowed_actions
+                .into_iter()
+                .map(|action| action.as_str().to_string())
+                .collect(),
+            merged_into: view.merged_into.map(Into::into),
         }
     }
 }

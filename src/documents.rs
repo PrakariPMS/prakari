@@ -215,12 +215,13 @@ pub fn chart_documents(
 fn listed_documents(db: &Db, chart_id: &str) -> Result<Vec<ListedDocument>, DocumentError> {
     folder_of_chart(db, chart_id)?;
     let created = chart_events::creating_event_join("created", StreamType::Document, "document.id");
+    let charts = crate::patient_merge::chart_with_merged_subquery("?1");
     let mut statement = db.conn().prepare(&format!(
         "SELECT document.id, document.kind, document.media_type, document.status, document.teeth, \
                 document.procedure_id, provider.name, document.acquired_on, created.recorded_at \
          FROM document {created} \
          LEFT JOIN provider ON provider.id = document.provider_id \
-         WHERE document.chart_id = ?1 \
+         WHERE document.chart_id IN ({charts}) \
          ORDER BY created.position DESC"
     ))?;
     let rows = statement

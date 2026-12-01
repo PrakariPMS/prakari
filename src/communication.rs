@@ -678,12 +678,15 @@ pub(crate) fn marketing_consent_of(
     db: &Db,
     patient_id: &str,
 ) -> rusqlite::Result<Option<MarketingConsent>> {
+    let patients = crate::patient_merge::merged_patient_ids_expr("patient_id");
     db.conn()
         .query_row(
-            "SELECT opted_out, occurred_at \
-             FROM patient_marketing_consent_event \
-             WHERE patient_id = ?1 \
-             ORDER BY position DESC LIMIT 1",
+            &format!(
+                "SELECT opted_out, occurred_at \
+                 FROM patient_marketing_consent_event \
+                 WHERE {patients} \
+                 ORDER BY position DESC LIMIT 1"
+            ),
             [patient_id],
             |row| {
                 Ok(MarketingConsent {

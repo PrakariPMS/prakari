@@ -1,7 +1,9 @@
 use chrono::{Months, NaiveDate};
 pub use prakari_rules::coverage_order::Reason as CoverageOrderReason;
 use prakari_rules::coverage_order::{self, Candidate, Primary};
-use prakari_rules::patient_record_lifecycle::ACTIVE_RECORD_STATE;
+use prakari_rules::patient_record_lifecycle::{
+    ACTIVE_RECORD_STATE, MERGED_RECORD_STATE, PatientRecordAction, PatientRecordState,
+};
 use rusqlite::{OptionalExtension, params};
 
 use crate::commands::{
@@ -16,10 +18,10 @@ use crate::lists;
 use crate::local_time::{self, ZoneError};
 use crate::outreach::{self, OutreachStop};
 use crate::patients::{
-    self, NewPatient, NewPerson, PatientRecallPlan, ProviderOfRecord, display_name,
-    first_chart_number,
+    self, NewPatient, NewPerson, PatientMergeRedirect, PatientRecallPlan, ProviderOfRecord,
+    display_name, first_chart_number,
 };
-use crate::permissions::{Access, Permission};
+use crate::permissions::{self, Access, Permission};
 use crate::referral_sources::{self, PatientReferral};
 use crate::referrals::{self, IncomingReferralView, ReferralError};
 use crate::verifications::{self, VerificationView};
@@ -297,6 +299,8 @@ pub struct RegistrationView {
     pub outreach_stop: Option<OutreachStop>,
     pub communication_preference: Option<CommunicationPreference>,
     pub marketing_consent: Option<MarketingConsent>,
+    pub allowed_actions: Vec<PatientRecordAction>,
+    pub merged_into: Option<PatientMergeRedirect>,
 }
 
 #[derive(Debug)]
@@ -1347,7 +1351,7 @@ pub fn registration_view(
         },
     )?;
     Ok(db.in_transaction(|db| {
-        let found = stored_registration(db, patient_id)?;
+        let found = stored_registration(db, reader.user_id, patient_id)?;
         if found.is_some() {
             commands::audit_read(
                 db,
@@ -1365,6 +1369,7 @@ pub fn registration_view(
 
 fn stored_registration(
     db: &Db,
+    user_id: &str,
     patient_id: &str,
 ) -> Result<Option<RegistrationView>, RegistrationError> {
     let stored = db
@@ -1372,48 +1377,61 @@ fn stored_registration(
         .query_row(
             "SELECT person.id, person.first_name, person.last_name, person.birth_date, \
                     person.mobile_phone, person.email, patient.home_office_id, \
-                    patient.recall_interval_months, patient.recall_kind, patient.recall_from \
+                    patient.recall_interval_months, patient.recall_kind, patient.recall_from, \
+                    patient.record_state \
              FROM patient JOIN person ON person.id = patient.person_id \
-             WHERE patient.id = ?1 AND patient.record_state = ?2 \
+             WHERE patient.id = ?1 AND patient.record_state IN (?2, ?3) \
                AND person.record_state = ?2",
-            params![patient_id, ACTIVE_RECORD_STATE],
+            params![patient_id, ACTIVE_RECORD_STATE, MERGED_RECORD_STATE],
             |row| {
-                Ok(RegistrationView {
-                    patient_id: patient_id.to_string(),
-                    person_id: row.get(0)?,
-                    display_name: display_name(
-                        &row.get::<_, String>(1)?,
-                        &row.get::<_, String>(2)?,
-                    ),
-                    birth_date: row.get::<_, Option<SqlDate>>(3)?.map(|date| date.0),
-                    mobile_phone: row.get(4)?,
-                    email: row.get(5)?,
-                    chart_number: None,
-                    home_office_id: row.get(6)?,
-                    preferred_name: None,
-                    sex: None,
-                    language: None,
-                    interpreter_needed: false,
-                    provider_of_record: None,
-                    responsible_party: None,
-                    coverage: Vec::new(),
-                    recall_plan: PatientRecallPlan {
-                        interval_months: row.get(7)?,
-                        kind: row.get(8)?,
-                        from: row.get::<_, Option<SqlDate>>(9)?.map(|date| date.0),
+                let record_state: String = row.get(10)?;
+                Ok((
+                    RegistrationView {
+                        patient_id: patient_id.to_string(),
+                        person_id: row.get(0)?,
+                        display_name: display_name(
+                            &row.get::<_, String>(1)?,
+                            &row.get::<_, String>(2)?,
+                        ),
+                        birth_date: row.get::<_, Option<SqlDate>>(3)?.map(|date| date.0),
+                        mobile_phone: row.get(4)?,
+                        email: row.get(5)?,
+                        chart_number: None,
+                        home_office_id: row.get(6)?,
+                        preferred_name: None,
+                        sex: None,
+                        language: None,
+                        interpreter_needed: false,
+                        provider_of_record: None,
+                        responsible_party: None,
+                        coverage: Vec::new(),
+                        recall_plan: PatientRecallPlan {
+                            interval_months: row.get(7)?,
+                            kind: row.get(8)?,
+                            from: row.get::<_, Option<SqlDate>>(9)?.map(|date| date.0),
+                        },
+                        referral: None,
+                        incoming_referrals: Vec::new(),
+                        outreach_stop: None,
+                        communication_preference: None,
+                        marketing_consent: None,
+                        allowed_actions: Vec::new(),
+                        merged_into: None,
                     },
-                    referral: None,
-                    incoming_referrals: Vec::new(),
-                    outreach_stop: None,
-                    communication_preference: None,
-                    marketing_consent: None,
-                })
+                    record_state,
+                ))
             },
         )
         .optional()?;
-    let Some(mut view) = stored else {
+    let Some((mut view, record_state)) = stored else {
         return Ok(None);
     };
+    let parsed_state =
+        PatientRecordState::parse(&record_state).unwrap_or(PatientRecordState::EnteredInError);
+    if parsed_state == PatientRecordState::Merged {
+        view.merged_into = crate::patient_merge::merged_redirect_for(db, patient_id)?;
+        return Ok(Some(view));
+    }
     view.chart_number = first_chart_number(db, patient_id)?;
     let fields = patients::person_fields(db, patient_id)?;
     view.preferred_name = fields.preferred_name;
@@ -1430,6 +1448,9 @@ fn stored_registration(
     view.outreach_stop = outreach::stop_of(db, patient_id)?;
     view.communication_preference = communication::preference_of(db, patient_id)?;
     view.marketing_consent = communication::marketing_consent_of(db, patient_id)?;
+    if permissions::permits_practice_wide(db, user_id, Permission::PatientMerge)? {
+        view.allowed_actions = patients::allowed_actions(parsed_state);
+    }
     Ok(Some(view))
 }
 

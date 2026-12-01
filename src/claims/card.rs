@@ -313,13 +313,14 @@ pub(super) fn claims_of(
 }
 
 fn historical_claim_cards(db: &Db, patient_id: &str) -> rusqlite::Result<Vec<ImportedClaimCard>> {
-    let mut statement = db.conn().prepare(
+    let patients = crate::patient_merge::merged_patient_ids_expr("patient_id");
+    let mut statement = db.conn().prepare(&format!(
         "SELECT id, source_system, source_claim_id, carrier_name, service_date, submitted_on, \
                 status, billed_cents, paid_cents, patient_cents, note, imported_at \
          FROM imported_claim \
-         WHERE patient_id = ?1 \
-         ORDER BY service_date DESC, id DESC",
-    )?;
+         WHERE {patients} \
+         ORDER BY service_date DESC, id DESC"
+    ))?;
     statement
         .query_map([patient_id], |row| {
             let service_date: SqlDate = row.get(4)?;
@@ -677,12 +678,13 @@ struct ListedClaim {
 }
 
 fn claim_cards(db: &Db, user_id: &str, chart_id: &str) -> Result<Vec<ClaimCard>, ClaimError> {
-    let mut statement = db.conn().prepare(
+    let charts = crate::patient_merge::chart_with_merged_subquery("?1");
+    let mut statement = db.conn().prepare(&format!(
         "SELECT claim.id, claim.status, claim.submitted_at, claim.fee_cents, \
                 claim.follows_claim_id \
          FROM claim \
-         WHERE claim.chart_id = ?1",
-    )?;
+         WHERE claim.chart_id IN ({charts})"
+    ))?;
     let mut listed = statement
         .query_map([chart_id], |row| {
             Ok(ListedClaim {
