@@ -181,6 +181,7 @@ CREATE TABLE audit_event (
   permission    TEXT CHECK (permission IS NULL OR permission IN (
     'patient.view',
     'patient.edit',
+    'patient.merge',
     'schedule.view',
     'schedule.book',
     'schedule.flow',
@@ -304,6 +305,7 @@ CREATE TABLE role_permission (
   permission  TEXT NOT NULL CHECK (permission IN (
     'patient.view',
     'patient.edit',
+    'patient.merge',
     'schedule.view',
     'schedule.book',
     'schedule.flow',
@@ -369,6 +371,7 @@ CREATE TABLE user_override (
   permission  TEXT NOT NULL CHECK (permission IN (
     'patient.view',
     'patient.edit',
+    'patient.merge',
     'schedule.view',
     'schedule.book',
     'schedule.flow',
@@ -617,7 +620,8 @@ CREATE TABLE patient (
   duplicate_override_reason  TEXT
                   CHECK (duplicate_override_reason IS NULL OR duplicate_override_reason <> ''),
   record_state    TEXT NOT NULL DEFAULT 'active'
-                  CHECK (record_state IN ('active', 'entered_in_error')),
+                  CHECK (record_state IN ('active', 'entered_in_error', 'merged')),
+  merged_into_patient_id  TEXT REFERENCES patient (id),
   recall_interval_months INTEGER
                   CHECK (recall_interval_months IS NULL OR recall_interval_months BETWEEN 1 AND 60),
   recall_kind     TEXT NOT NULL DEFAULT 'prophy'
@@ -630,7 +634,9 @@ CREATE TABLE patient (
   outreach_stop_at  TEXT,
   treatment_follow_up_user_id  TEXT REFERENCES user (id),
   CHECK (referral_note IS NULL OR referral_source_id IS NOT NULL),
-  CHECK ((outreach_stop IS NULL) = (outreach_stop_at IS NULL))
+  CHECK ((outreach_stop IS NULL) = (outreach_stop_at IS NULL)),
+  CHECK ((record_state = 'merged') = (merged_into_patient_id IS NOT NULL)),
+  CHECK (merged_into_patient_id IS NULL OR merged_into_patient_id <> id)
 ) STRICT, WITHOUT ROWID;
 CREATE UNIQUE INDEX patient_person ON patient (person_id);
 CREATE INDEX patient_practice ON patient (practice_id);
@@ -638,6 +644,63 @@ CREATE INDEX patient_home_office ON patient (home_office_id);
 CREATE INDEX patient_provider_of_record ON patient (provider_of_record_id);
 CREATE INDEX patient_referral_source ON patient (referral_source_id);
 CREATE INDEX patient_treatment_follow_up_user ON patient (treatment_follow_up_user_id);
+CREATE INDEX patient_merged_into ON patient (merged_into_patient_id)
+  WHERE merged_into_patient_id IS NOT NULL;
+
+CREATE TRIGGER patient_merged_is_terminal
+BEFORE UPDATE ON patient
+WHEN OLD.record_state = 'merged' AND NEW.record_state <> 'merged'
+BEGIN
+  SELECT RAISE(ABORT, 'merged patient cannot change record state');
+END;
+
+CREATE TRIGGER patient_merged_target_must_be_active
+BEFORE UPDATE ON patient
+WHEN NEW.merged_into_patient_id IS NOT NULL
+  AND NOT EXISTS (
+    SELECT 1 FROM patient p
+    WHERE p.id = NEW.merged_into_patient_id AND p.record_state = 'active')
+BEGIN
+  SELECT RAISE(ABORT, 'merge target patient must be active');
+END;
+
+CREATE TABLE patient_merge (
+  id                 TEXT PRIMARY KEY,
+  position           INTEGER NOT NULL UNIQUE CHECK (position >= 1),
+  source_patient_id  TEXT NOT NULL UNIQUE REFERENCES patient (id),
+  target_patient_id  TEXT NOT NULL REFERENCES patient (id),
+  reason             TEXT NOT NULL CHECK (trim(reason) <> '' AND reason = trim(reason)),
+  merged_at          TEXT NOT NULL CHECK (merged_at <> ''),
+  command_id         TEXT NOT NULL REFERENCES command (id),
+  CHECK (source_patient_id <> target_patient_id)
+) STRICT, WITHOUT ROWID;
+CREATE INDEX patient_merge_target ON patient_merge (target_patient_id);
+CREATE INDEX patient_merge_command ON patient_merge (command_id);
+
+CREATE TRIGGER patient_merge_no_update
+BEFORE UPDATE ON patient_merge
+BEGIN
+  SELECT RAISE(ABORT, 'patient merge is immutable');
+END;
+
+CREATE TRIGGER patient_merge_no_delete
+BEFORE DELETE ON patient_merge
+BEGIN
+  SELECT RAISE(ABORT, 'patient merge is immutable');
+END;
+
+CREATE TRIGGER patient_merge_target_active
+BEFORE INSERT ON patient_merge
+BEGIN
+  SELECT RAISE(ABORT, 'merge target patient must be active')
+  WHERE NOT EXISTS (
+    SELECT 1 FROM patient p
+    WHERE p.id = NEW.target_patient_id AND p.record_state = 'active');
+  SELECT RAISE(ABORT, 'merge source patient cannot be entered in error')
+  WHERE EXISTS (
+    SELECT 1 FROM patient p
+    WHERE p.id = NEW.source_patient_id AND p.record_state = 'entered_in_error');
+END;
 
 CREATE TABLE recall_contact (
   id            TEXT PRIMARY KEY,
@@ -714,7 +777,7 @@ CREATE TABLE chart (
   id            TEXT PRIMARY KEY,
   patient_id    TEXT NOT NULL REFERENCES patient (id) ON DELETE RESTRICT,
   name          TEXT,
-  role          TEXT NOT NULL CHECK (role IN ('office', 'imported')),
+  role          TEXT NOT NULL CHECK (role IN ('office', 'imported', 'merged')),
   record_state  TEXT NOT NULL DEFAULT 'active'
                 CHECK (record_state IN ('active', 'entered_in_error')),
   document_folder  TEXT NOT NULL,

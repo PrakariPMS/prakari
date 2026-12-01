@@ -34,6 +34,7 @@ machine	web intake request	server	src/online_intake.rs	web_intake_transition	tes
 machine	web submission	server	crates/rules/src/web_staging_lifecycle.rs	transition	tests/it/web_staging.rs "every_web_submission_outcome_and_event_follows_the_transition_table"	allowed_actions	web_submission.outcome
 machine	integration	server	crates/rules/src/integration_lifecycle.rs	transition	tests/it/integrations_api.rs "every_integration_state_and_event_follows_the_transition_table"	allowed_actions	integration.status
 machine	integration sync record	server	crates/rules/src/integration_lifecycle.rs	sync_record_transition	tests/it/integrations_api.rs "every_integration_sync_record_state_and_event_follows_the_transition_table"	sync_record_allowed_actions	integration_sync_record.status
+machine	patient record	server	crates/rules/src/patient_record_lifecycle.rs	transition	tests/it/patients.rs "every_patient_record_state_and_merge_context_follows_the_transition_table"	allowed_actions	patient.record_state
 machine	probe queue	ui	ui/src/lib/chart/probeQueue.ts	transition	ui/src/lib/chart/probeQueue.test.ts "every accepted state and event pair leads to the literal target state"	allowedActions	-
 machine	card request	ui	ui/src/lib/cardRequest.ts	transition	ui/src/lib/cardRequest.test.ts "every phase and event pair has exactly the outcome in the literal table"	allowedActions	-
 machine	key owner	ui	ui/src/lib/keyOwner.ts	keyOwner	ui/src/lib/keyOwner.test.ts "every overlay and card snapshot is owned by the literal owner written out for it"	- it routes keys and offers no server action	-
@@ -45,7 +46,6 @@ machine	toast hold	ui	ui/src/lib/chart/toastHold.ts	toastHold	no-table-test	- in
 machine	tooth selection	ui	ui/src/lib/chart/selection.ts	clickTooth	no-table-test	- selection offers no server action	-
 machine	delete decision	ui	ui/src/lib/chart/deleteDecision.ts	deleteDecision	no-table-test	- it reads the server allowed_actions	-
 not-lifecycle	person.record_state	no writer: nothing in src/ writes entered_in_error; the task that adds a writer adds one shared fragment first
-not-lifecycle	patient.record_state	no writer: nothing in src/ writes entered_in_error; the task that adds a writer adds one shared fragment first
 not-lifecycle	chart.record_state	no writer: nothing in src/ writes entered_in_error; the task that adds a writer adds one shared fragment first
 not-lifecycle	claim.payer_refusal	not a lifecycle: records the kind of payer refusal (rejected or denied), set once by the claim event that refuses it; claim.status is the lifecycle
 not-lifecycle	document.status	dormant: the projector handles only registered and no command writes entered_in_error; the task that builds the command makes it a machine
@@ -83,6 +83,3 @@ status-reader	ui/src/lib/menu/labCase.ts	display pick-list filter narrower than 
 status-reader	ui/src/lib/menu/predeterminationRequest.ts	display pick-list filter narrower than the server
 status-reader	ui/src/lib/menu/ledger.ts	display a reversed row is drawn struck through; reverse, refund and unapply are read from the row's allowed_actions
 status-reader	ui/src/lib/menu/patientCard.ts	display formats the Patient card Forms block from PatientFormStatusPayload
-status-reader	src/lists.rs	pending:record_state-writer reads record_state by literal; a voided receipt comes from receipts::receipt_state
-status-reader	src/patients.rs	pending:record_state-writer
-status-reader	src/registration.rs	pending:record_state-writer

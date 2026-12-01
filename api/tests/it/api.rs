@@ -258,6 +258,7 @@ async fn every_listed_demo_user_signs_in_and_holds_its_template_plus_the_implica
                 held,
                 literal(&[
                     "patient.view",
+                    "patient.merge",
                     "schedule.view",
                     "chart.view_summary",
                     "chart.view",

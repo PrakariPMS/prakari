@@ -178,7 +178,20 @@ CREATE TABLE messaging_consent (
 
 `record_messaging_consent` (`patient.edit`) appends a new row stamped with the server UTC `recorded_at`, monotone `position`, `recorded_by_user_id = request.user_id`, and `command_id` without modifying earlier rows. `person_messaging_consent_history` (`patient.view`) returns all consent rows for a person ordered by `position ASC`; `current_messaging_consent` (`patient.view`) returns the single row with the highest `position` per `(person_id, channel, purpose)`. `messaging::check_message_allowed(db, person_id, channel, purpose)` and `messaging::queue_patient_message` (`patient.edit`, enqueuing to `outbox_message` with `destination = 'patient_messaging'`) enforce, in order: active person, `person.deceased_on IS NULL` (`MessagingError::PersonDeceased`, even when prior consent existed), latest consent row for `(person_id, channel, purpose)` present (`MessagingError::NoConsent`) and `granted` (`MessagingError::ConsentRevoked`), and for active patients the patient-level rules (`patient_marketing_consent_event` for `marketing`, `patient.outreach_stop`, and `patient_communication_preference`). `send_marketing_message` and `marketing_campaign_recipients` also check `messaging_consent` for `(person_id, channel, 'marketing')` (a `revoked` row blocks sending and excludes the patient from campaign recipients; sending without either a `granted` `messaging_consent` row or a standing `patient_marketing_consent_event` opt-in is refused with `MessagingError::NoConsent`). Waitlist offer and appointment deposit confirmation outbox writes (`waitlist_offer`, `appointment_confirmation`) check `person.deceased_on` and `messaging::check_message_allowed(..., AppointmentReminders)` before enqueuing an `outbox_message`, and waitlist offer creation and promotion skip deceased patients. Every recall, reminder, and outreach worklist (`due_recall`, `due_recall_unbooked`, `recall_due_by_type`, `short_notice`, `marketing_campaign_recipients`, `appointment_reminder_target`, `send_marketing_message`, `record_recall_contact`, `unconfirmed`, `reactivation`, `schedule_calls`, and `unscheduled_treatment`) also excludes any person with `person.deceased_on IS NOT NULL`.
 
-`patient` is a person who is a patient of a practice. It points at `person`, at a `practice_id`, and at a `home_office_id`. The home office is the default for a new appointment and for recall. It does not split the record. `provider_of_record_id` is nullable and points at a provider of the practice with no `terminated_on`; `set_provider_of_record` sets or clears it (audit target `patient`). `recall_interval_months` is NULL or 1 to 60; NULL means the practice interval applies. `recall_kind` is `prophy` or `perio_maintenance`, default `prophy`. `recall_from` is a local date or NULL; NULL means the due date counts from the last completed recall visit. `set_recall_plan` writes the interval and the kind, and sets `recall_from` to the home office's local date only when restart is true (audit target `patient`).
+`patient` is a person who is a patient of a practice. It points at `person`, at a `practice_id`, and at a `home_office_id`. The home office is the default for a new appointment and for recall. It does not split the record. `record_state` is `active`, `entered_in_error`, or `merged` (governed by `prakari_rules::patient_record_lifecycle`, [ADR 0020](adr/0020-patient-merge.md)), and `merged_into_patient_id` (nullable FK to `patient (id)`, indexed by partial index `patient_merged_into`) is non-null if and only if `record_state = 'merged'` and never equals `id`. Triggers forbid transitioning out of `merged` (`patient_merged_is_terminal`) and forbid pointing `merged_into_patient_id` at a non-active patient (`patient_merged_target_must_be_active`). Append-only `patient_merge` (`id`, `position >= 1`, `source_patient_id` UNIQUE FK to `patient`, `target_patient_id` FK to `patient`, trimmed non-empty `reason`, `merged_at`, `command_id`; `source_patient_id <> target_patient_id`; indexes `patient_merge_target` and `patient_merge_command`; `BEFORE UPDATE`/`BEFORE DELETE` immutability triggers and `BEFORE INSERT` active-target check) permanently records every merge lineage. `provider_of_record_id` is nullable and points at a provider of the practice with no `terminated_on`; `set_provider_of_record` sets or clears it (audit target `patient`). `recall_interval_months` is NULL or 1 to 60; NULL means the practice interval applies. `recall_kind` is `prophy` or `perio_maintenance`, default `prophy`. `recall_from` is a local date or NULL; NULL means the due date counts from the last completed recall visit. `set_recall_plan` writes the interval and the kind, and sets `recall_from` to the home office's local date only when restart is true (audit target `patient`).
+
+`patient.record_state` lifecycle (`crates/rules/src/patient_record_lifecycle.rs`):
+
+| State | Event | Context | Next state / refusal |
+|---|---|---|---|
+| `active` | `merge` | `same_patient = true` | refused `CannotMergeIntoSelf` |
+| `active` | `merge` | `same_patient = false`, `target_state = active` | `merged` |
+| `active` | `merge` | `same_patient = false`, `target_state = merged` | refused `TargetAlreadyMerged` |
+| `active` | `merge` | `same_patient = false`, `target_state = entered_in_error` | refused `TargetNotActive` |
+| `merged` | `merge` | any | refused `SourceAlreadyMerged` |
+| `entered_in_error` | `merge` | any | refused `SourceNotActive` |
+
+`allowed_actions(state)` offers `merge` only for `active` and `[]` for `entered_in_error` and `merged`.
 
 `referral_source` is the practice's list of ways a patient heard about it: `id`, `practice_id`, `name`, `position` and `retired` (0 or 1). A CHECK refuses an empty name and one with leading or trailing spaces, a unique index refuses a second name in one practice ignoring case, and `UNIQUE (practice_id, position)` with a CHECK of `position >= 1` gives the list its order. `patient.referral_source_id` is nullable and points at a source; NULL means the source was not asked. `patient.referral_note` is NULL or non-blank text, and a CHECK refuses a note on a patient with no source.
 
@@ -214,7 +227,7 @@ CREATE TABLE chart (
   id            TEXT PRIMARY KEY,
   patient_id    TEXT NOT NULL REFERENCES patient (id) ON DELETE RESTRICT,
   name          TEXT,
-  role          TEXT NOT NULL CHECK (role IN ('office', 'imported')),
+  role          TEXT NOT NULL CHECK (role IN ('office', 'imported', 'merged')),
   record_state  TEXT NOT NULL DEFAULT 'active'
                 CHECK (record_state IN ('active', 'entered_in_error')),
   document_folder  TEXT NOT NULL,
@@ -226,7 +239,7 @@ CREATE UNIQUE INDEX chart_one_office_role
   ON chart (patient_id) WHERE role = 'office';
 ```
 
-Creating a patient inserts one `office` chart in the same transaction. An `office` chart stores no name. Its title is the person's current name, read through the patient. Only an `imported` chart stores a name, taken from the incoming record. One patient has one office chart and any number of imported charts.
+Creating a patient inserts one `office` chart in the same transaction. An `office` chart stores no name. Its title is the person's current name, read through the patient. Only an `imported` chart stores a name, taken from the incoming record. When a duplicate patient is merged ([ADR 0020](adr/0020-patient-merge.md)), its `office` chart is converted to `role = 'merged'` and linked to the surviving patient with its `name` NULL and its historical events, documents, and ledger lines untouched. One patient has one office chart and any number of imported or merged charts.
 
 `show_primary_teeth` is a display setting on that chart, default false, so the drawing hides primary teeth. It is not a presence mark and not a chart event. `set_show_primary_teeth` needs `chart.record`. The command result records the previous value. `undo_show_primary_teeth` writes that value back. An imported chart stays read-only.
 
@@ -1933,6 +1946,7 @@ CREATE TABLE audit_event (
   permission    TEXT CHECK (permission IS NULL OR permission IN (
     'patient.view',
     'patient.edit',
+    'patient.merge',
     'schedule.view',
     'schedule.book',
     'schedule.flow',

@@ -415,6 +415,7 @@ async fn demo_owner_session_lists_the_twenty_owner_permissions_without_implicati
         "money.close_period",
         "money.view_ledger",
         "note.view",
+        "patient.merge",
         "patient.view",
         "phi.export",
         "phi.view_identifiers",

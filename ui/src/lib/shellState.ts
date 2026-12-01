@@ -5,6 +5,7 @@ import type { CurrentPatient } from './menu/model';
 export type DirectPermission =
   | 'patient.view'
   | 'patient.edit'
+  | 'patient.merge'
   | 'schedule.view'
   | 'schedule.book'
   | 'schedule.flow'

@@ -1,6 +1,7 @@
 use chrono::{Months, NaiveDate};
 pub use prakari_rules::coverage_order::Reason as CoverageOrderReason;
 use prakari_rules::coverage_order::{self, Candidate, Primary};
+use prakari_rules::patient_record_lifecycle::ACTIVE_RECORD_STATE;
 use rusqlite::{OptionalExtension, params};
 
 use crate::commands::{
@@ -530,8 +531,8 @@ impl Registrar<'_> {
                 let stored: Option<Option<SqlDate>> = db
                     .conn()
                     .query_row(
-                        "SELECT birth_date FROM person WHERE id = ?1 AND record_state = 'active'",
-                        [person_id],
+                        "SELECT birth_date FROM person WHERE id = ?1 AND record_state = ?2",
+                        params![person_id, ACTIVE_RECORD_STATE],
                         |row| row.get(0),
                     )
                     .optional()?;
@@ -603,8 +604,8 @@ fn practice_of_office(db: &Db, office_id: &str) -> Result<String, RegistrationEr
 
 fn require_active_person(db: &Db, person_id: &str) -> Result<(), RegistrationError> {
     let found: bool = db.conn().query_row(
-        "SELECT EXISTS(SELECT 1 FROM person WHERE id = ?1 AND record_state = 'active')",
-        [person_id],
+        "SELECT EXISTS(SELECT 1 FROM person WHERE id = ?1 AND record_state = ?2)",
+        params![person_id, ACTIVE_RECORD_STATE],
         |row| row.get(0),
     )?;
     if found {
@@ -626,14 +627,19 @@ fn duplicate_candidates(db: &Db, person: &NewPerson) -> rusqlite::Result<Vec<Dup
         "SELECT person.id, patient.id, person.first_name, person.last_name, \
                 person.birth_date, person.mobile_phone \
          FROM person LEFT JOIN patient \
-           ON patient.person_id = person.id AND patient.record_state = 'active' \
-         WHERE person.record_state = 'active' \
+           ON patient.person_id = person.id AND patient.record_state = ?4 \
+         WHERE person.record_state = ?4 \
            AND ((person.last_name = ?1 COLLATE NOCASE AND person.birth_date = ?2) \
                 OR (?3 IS NOT NULL AND person.mobile_phone = ?3)) \
          ORDER BY person.id, patient.id",
     )?;
     let rows = statement.query_map(
-        params![person.last_name, person.birth_date.map(SqlDate), phone],
+        params![
+            person.last_name,
+            person.birth_date.map(SqlDate),
+            phone,
+            ACTIVE_RECORD_STATE,
+        ],
         |row| {
             Ok(DuplicateCandidate {
                 person_id: row.get(0)?,
@@ -958,8 +964,8 @@ pub(crate) fn active_patient(
     db.conn()
         .query_row(
             "SELECT patient.practice_id, patient.person_id FROM patient \
-             WHERE patient.id = ?1 AND patient.record_state = 'active'",
-            [patient_id],
+             WHERE patient.id = ?1 AND patient.record_state = ?2",
+            params![patient_id, ACTIVE_RECORD_STATE],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .optional()?
@@ -1145,8 +1151,8 @@ fn active_person_birth_date(
     let stored: Option<Option<SqlDate>> = db
         .conn()
         .query_row(
-            "SELECT birth_date FROM person WHERE id = ?1 AND record_state = 'active'",
-            [person_id],
+            "SELECT birth_date FROM person WHERE id = ?1 AND record_state = ?2",
+            params![person_id, ACTIVE_RECORD_STATE],
             |row| row.get(0),
         )
         .optional()?;
@@ -1368,9 +1374,9 @@ fn stored_registration(
                     person.mobile_phone, person.email, patient.home_office_id, \
                     patient.recall_interval_months, patient.recall_kind, patient.recall_from \
              FROM patient JOIN person ON person.id = patient.person_id \
-             WHERE patient.id = ?1 AND patient.record_state = 'active' \
-               AND person.record_state = 'active'",
-            [patient_id],
+             WHERE patient.id = ?1 AND patient.record_state = ?2 \
+               AND person.record_state = ?2",
+            params![patient_id, ACTIVE_RECORD_STATE],
             |row| {
                 Ok(RegistrationView {
                     patient_id: patient_id.to_string(),

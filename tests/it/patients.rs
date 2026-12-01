@@ -2939,3 +2939,429 @@ fn registration_view_carries_the_person_fields_and_the_provider_of_record() {
         })
     );
 }
+
+#[test]
+fn every_patient_record_state_and_merge_context_follows_the_transition_table() {
+    use patients::{
+        PatientMergeCtx, PatientRecordAction, PatientRecordEvent, PatientRecordRefusal,
+        PatientRecordState, allowed_actions, transition,
+    };
+
+    type TransitionRow = (
+        PatientRecordState,
+        PatientRecordEvent,
+        bool,
+        PatientRecordState,
+        Result<PatientRecordState, PatientRecordRefusal>,
+    );
+
+    let expected: &[TransitionRow] = &[
+        (
+            PatientRecordState::Active,
+            PatientRecordEvent::Merge,
+            false,
+            PatientRecordState::Active,
+            Ok(PatientRecordState::Merged),
+        ),
+        (
+            PatientRecordState::Active,
+            PatientRecordEvent::Merge,
+            false,
+            PatientRecordState::EnteredInError,
+            Err(PatientRecordRefusal::TargetNotActive),
+        ),
+        (
+            PatientRecordState::Active,
+            PatientRecordEvent::Merge,
+            false,
+            PatientRecordState::Merged,
+            Err(PatientRecordRefusal::TargetAlreadyMerged),
+        ),
+        (
+            PatientRecordState::Active,
+            PatientRecordEvent::Merge,
+            true,
+            PatientRecordState::Active,
+            Err(PatientRecordRefusal::CannotMergeIntoSelf),
+        ),
+        (
+            PatientRecordState::Active,
+            PatientRecordEvent::Merge,
+            true,
+            PatientRecordState::EnteredInError,
+            Err(PatientRecordRefusal::CannotMergeIntoSelf),
+        ),
+        (
+            PatientRecordState::Active,
+            PatientRecordEvent::Merge,
+            true,
+            PatientRecordState::Merged,
+            Err(PatientRecordRefusal::CannotMergeIntoSelf),
+        ),
+        (
+            PatientRecordState::EnteredInError,
+            PatientRecordEvent::Merge,
+            false,
+            PatientRecordState::Active,
+            Err(PatientRecordRefusal::SourceNotActive),
+        ),
+        (
+            PatientRecordState::EnteredInError,
+            PatientRecordEvent::Merge,
+            false,
+            PatientRecordState::EnteredInError,
+            Err(PatientRecordRefusal::SourceNotActive),
+        ),
+        (
+            PatientRecordState::EnteredInError,
+            PatientRecordEvent::Merge,
+            false,
+            PatientRecordState::Merged,
+            Err(PatientRecordRefusal::SourceNotActive),
+        ),
+        (
+            PatientRecordState::EnteredInError,
+            PatientRecordEvent::Merge,
+            true,
+            PatientRecordState::Active,
+            Err(PatientRecordRefusal::SourceNotActive),
+        ),
+        (
+            PatientRecordState::EnteredInError,
+            PatientRecordEvent::Merge,
+            true,
+            PatientRecordState::EnteredInError,
+            Err(PatientRecordRefusal::SourceNotActive),
+        ),
+        (
+            PatientRecordState::EnteredInError,
+            PatientRecordEvent::Merge,
+            true,
+            PatientRecordState::Merged,
+            Err(PatientRecordRefusal::SourceNotActive),
+        ),
+        (
+            PatientRecordState::Merged,
+            PatientRecordEvent::Merge,
+            false,
+            PatientRecordState::Active,
+            Err(PatientRecordRefusal::SourceAlreadyMerged),
+        ),
+        (
+            PatientRecordState::Merged,
+            PatientRecordEvent::Merge,
+            false,
+            PatientRecordState::EnteredInError,
+            Err(PatientRecordRefusal::SourceAlreadyMerged),
+        ),
+        (
+            PatientRecordState::Merged,
+            PatientRecordEvent::Merge,
+            false,
+            PatientRecordState::Merged,
+            Err(PatientRecordRefusal::SourceAlreadyMerged),
+        ),
+        (
+            PatientRecordState::Merged,
+            PatientRecordEvent::Merge,
+            true,
+            PatientRecordState::Active,
+            Err(PatientRecordRefusal::SourceAlreadyMerged),
+        ),
+        (
+            PatientRecordState::Merged,
+            PatientRecordEvent::Merge,
+            true,
+            PatientRecordState::EnteredInError,
+            Err(PatientRecordRefusal::SourceAlreadyMerged),
+        ),
+        (
+            PatientRecordState::Merged,
+            PatientRecordEvent::Merge,
+            true,
+            PatientRecordState::Merged,
+            Err(PatientRecordRefusal::SourceAlreadyMerged),
+        ),
+    ];
+
+    assert_eq!(
+        expected.len(),
+        PatientRecordState::ALL.len()
+            * PatientRecordEvent::ALL.len()
+            * 2
+            * PatientRecordState::ALL.len()
+    );
+
+    for (source_state, event, same_patient, target_state, outcome) in expected {
+        let ctx = PatientMergeCtx {
+            same_patient: *same_patient,
+            target_state: *target_state,
+        };
+        assert_eq!(
+            transition(*source_state, *event, &ctx),
+            *outcome,
+            "source={source_state:?} event={event:?} same={same_patient} target={target_state:?}"
+        );
+    }
+
+    assert_eq!(
+        allowed_actions(PatientRecordState::Active),
+        vec![PatientRecordAction::Merge]
+    );
+    assert_eq!(allowed_actions(PatientRecordState::EnteredInError), vec![]);
+    assert_eq!(allowed_actions(PatientRecordState::Merged), vec![]);
+
+    for state in PatientRecordState::ALL {
+        assert_eq!(PatientRecordState::parse(state.as_str()), Some(state));
+        let valid_ctx = PatientMergeCtx {
+            same_patient: false,
+            target_state: PatientRecordState::Active,
+        };
+        let offered = !allowed_actions(state).is_empty();
+        assert_eq!(
+            offered,
+            transition(state, PatientRecordEvent::Merge, &valid_ctx).is_ok()
+        );
+    }
+}
+
+fn index_columns(db: &Db, index_name: &str) -> Vec<String> {
+    let mut stmt = db
+        .conn()
+        .prepare("SELECT name FROM pragma_index_info(?1) ORDER BY seqno")
+        .unwrap();
+    stmt.query_map([index_name], |row| row.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+}
+
+fn index_table(db: &Db, index_name: &str) -> Option<String> {
+    db.conn()
+        .query_row(
+            "SELECT tbl_name FROM sqlite_master WHERE type = 'index' AND name = ?1",
+            [index_name],
+            |row| row.get(0),
+        )
+        .ok()
+}
+
+#[test]
+fn patient_merge_schema_enforces_constraints_triggers_immutability_and_fk_indexes() {
+    let db = patient_db();
+    let person_a = patients::create_person(&db, &request("p-a", "h-pa"), &ada()).unwrap();
+    let person_b = patients::create_person(
+        &db,
+        &request("p-b", "h-pb"),
+        &NewPerson {
+            first_name: "Grace",
+            last_name: "Hopper",
+            birth_date: NaiveDate::from_ymd_opt(1985, 12, 9),
+            mobile_phone: Some("5550101002"),
+            email: Some("grace@example.test"),
+        },
+    )
+    .unwrap();
+    let person_c = patients::create_person(
+        &db,
+        &request("p-c", "h-pc"),
+        &NewPerson {
+            first_name: "Alan",
+            last_name: "Turing",
+            birth_date: NaiveDate::from_ymd_opt(1980, 6, 23),
+            mobile_phone: Some("5550101003"),
+            email: Some("alan@example.test"),
+        },
+    )
+    .unwrap();
+    let pat_a = patients::create_patient(
+        &db,
+        &request("pt-a", "h-pta"),
+        &NewPatient {
+            person_id: &person_a,
+            practice_id: PRAKARI_PRACTICE,
+            home_office_id: PRAKARI_OFFICE,
+        },
+    )
+    .unwrap();
+    let pat_b = patients::create_patient(
+        &db,
+        &request("pt-b", "h-ptb"),
+        &NewPatient {
+            person_id: &person_b,
+            practice_id: PRAKARI_PRACTICE,
+            home_office_id: PRAKARI_OFFICE,
+        },
+    )
+    .unwrap();
+    let pat_c = patients::create_patient(
+        &db,
+        &request("pt-c", "h-ptc"),
+        &NewPatient {
+            person_id: &person_c,
+            practice_id: PRAKARI_PRACTICE,
+            home_office_id: PRAKARI_OFFICE,
+        },
+    )
+    .unwrap();
+
+    let cmd_id: String = db
+        .conn()
+        .query_row("SELECT id FROM command LIMIT 1", [], |row| row.get(0))
+        .unwrap();
+
+    assert_eq!(
+        index_table(&db, "patient_merged_into").as_deref(),
+        Some("patient")
+    );
+    assert_eq!(
+        index_columns(&db, "patient_merged_into"),
+        vec!["merged_into_patient_id".to_string()]
+    );
+    assert_eq!(
+        index_table(&db, "patient_merge_target").as_deref(),
+        Some("patient_merge")
+    );
+    assert_eq!(
+        index_columns(&db, "patient_merge_target"),
+        vec!["target_patient_id".to_string()]
+    );
+    assert_eq!(
+        index_table(&db, "patient_merge_command").as_deref(),
+        Some("patient_merge")
+    );
+    assert_eq!(
+        index_columns(&db, "patient_merge_command"),
+        vec!["command_id".to_string()]
+    );
+
+    let merged_without_target = db.conn().execute(
+        "UPDATE patient SET record_state = 'merged' WHERE id = ?1",
+        [&pat_a],
+    );
+    assert!(constraint_message(merged_without_target).contains(CHECK_MESSAGE));
+
+    let active_with_target = db.conn().execute(
+        "UPDATE patient SET merged_into_patient_id = ?2 WHERE id = ?1",
+        rusqlite::params![&pat_a, &pat_b],
+    );
+    assert!(constraint_message(active_with_target).contains(CHECK_MESSAGE));
+
+    let self_merge_patient = db.conn().execute(
+        "UPDATE patient SET record_state = 'merged', merged_into_patient_id = ?1 WHERE id = ?1",
+        [&pat_a],
+    );
+    assert!(constraint_message(self_merge_patient).contains(CHECK_MESSAGE));
+
+    let self_merge_log = db.conn().execute(
+        "INSERT INTO patient_merge (id, position, source_patient_id, target_patient_id, reason, merged_at, command_id) \
+         VALUES ('01M10000000000000000000001', 1, ?1, ?1, 'duplicate record', '2026-11-03T12:00:00.000Z', ?2)",
+        rusqlite::params![&pat_a, &cmd_id],
+    );
+    assert!(constraint_message(self_merge_log).contains(CHECK_MESSAGE));
+
+    let blank_reason = db.conn().execute(
+        "INSERT INTO patient_merge (id, position, source_patient_id, target_patient_id, reason, merged_at, command_id) \
+         VALUES ('01M10000000000000000000002', 1, ?1, ?2, '   ', '2026-11-03T12:00:00.000Z', ?3)",
+        rusqlite::params![&pat_a, &pat_b, &cmd_id],
+    );
+    assert!(constraint_message(blank_reason).contains(CHECK_MESSAGE));
+
+    let untrimmed_reason = db.conn().execute(
+        "INSERT INTO patient_merge (id, position, source_patient_id, target_patient_id, reason, merged_at, command_id) \
+         VALUES ('01M10000000000000000000003', 1, ?1, ?2, ' dup ', '2026-11-03T12:00:00.000Z', ?3)",
+        rusqlite::params![&pat_a, &pat_b, &cmd_id],
+    );
+    assert!(constraint_message(untrimmed_reason).contains(CHECK_MESSAGE));
+
+    db.conn()
+        .execute(
+            "INSERT INTO patient_merge (id, position, source_patient_id, target_patient_id, reason, merged_at, command_id) \
+             VALUES ('01M10000000000000000000004', 1, ?1, ?2, 'Confirmed duplicate registration', '2026-11-03T12:00:00.000Z', ?3)",
+            rusqlite::params![&pat_a, &pat_b, &cmd_id],
+        )
+        .unwrap();
+    db.conn()
+        .execute(
+            "UPDATE patient SET record_state = 'merged', merged_into_patient_id = ?2 WHERE id = ?1",
+            rusqlite::params![&pat_a, &pat_b],
+        )
+        .unwrap();
+
+    let double_merge = db.conn().execute(
+        "INSERT INTO patient_merge (id, position, source_patient_id, target_patient_id, reason, merged_at, command_id) \
+         VALUES ('01M10000000000000000000005', 2, ?1, ?2, 'Second merge attempt', '2026-11-03T12:01:00.000Z', ?3)",
+        rusqlite::params![&pat_a, &pat_c, &cmd_id],
+    );
+    assert!(constraint_message(double_merge).contains("UNIQUE"));
+
+    let merge_into_merged_log = db.conn().execute(
+        "INSERT INTO patient_merge (id, position, source_patient_id, target_patient_id, reason, merged_at, command_id) \
+         VALUES ('01M10000000000000000000006', 2, ?1, ?2, 'Target is merged', '2026-11-03T12:02:00.000Z', ?3)",
+        rusqlite::params![&pat_c, &pat_a, &cmd_id],
+    );
+    assert!(
+        constraint_message(merge_into_merged_log).contains("merge target patient must be active")
+    );
+
+    let merge_into_merged_patient = db.conn().execute(
+        "UPDATE patient SET record_state = 'merged', merged_into_patient_id = ?2 WHERE id = ?1",
+        rusqlite::params![&pat_c, &pat_a],
+    );
+    assert!(
+        constraint_message(merge_into_merged_patient)
+            .contains("merge target patient must be active")
+    );
+
+    let unmerge_patient = db.conn().execute(
+        "UPDATE patient SET record_state = 'active', merged_into_patient_id = NULL WHERE id = ?1",
+        [&pat_a],
+    );
+    assert!(
+        constraint_message(unmerge_patient).contains("merged patient cannot change record state")
+    );
+
+    let update_merge = db.conn().execute(
+        "UPDATE patient_merge SET reason = 'rewritten' WHERE id = '01M10000000000000000000004'",
+        [],
+    );
+    assert!(constraint_message(update_merge).contains("patient merge is immutable"));
+
+    let delete_merge = db.conn().execute(
+        "DELETE FROM patient_merge WHERE id = '01M10000000000000000000004'",
+        [],
+    );
+    assert!(constraint_message(delete_merge).contains("patient merge is immutable"));
+
+    db.conn()
+        .execute(
+            "UPDATE chart SET role = 'merged', patient_id = ?2 WHERE patient_id = ?1 AND role = 'office'",
+            rusqlite::params![&pat_a, &pat_b],
+        )
+        .unwrap();
+    let merged_chart_count: i64 = db
+        .conn()
+        .query_row(
+            "SELECT COUNT(*) FROM chart WHERE patient_id = ?1 AND role = 'merged'",
+            [&pat_b],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(merged_chart_count, 1);
+
+    db.conn()
+        .execute(
+            "UPDATE patient SET merged_into_patient_id = ?2 WHERE merged_into_patient_id = ?1",
+            rusqlite::params![&pat_b, &pat_c],
+        )
+        .unwrap();
+    let flattened: String = db
+        .conn()
+        .query_row(
+            "SELECT merged_into_patient_id FROM patient WHERE id = ?1",
+            [&pat_a],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(flattened, pat_c);
+}

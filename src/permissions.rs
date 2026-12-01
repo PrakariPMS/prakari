@@ -21,6 +21,7 @@ pub const OWNER_TEMPLATE: &str = "own";
 pub enum Permission {
     PatientView,
     PatientEdit,
+    PatientMerge,
     ScheduleView,
     ScheduleBook,
     ChartViewSummary,
@@ -65,9 +66,10 @@ pub enum Permission {
 }
 
 impl Permission {
-    pub const ALL: [Permission; 43] = [
+    pub const ALL: [Permission; 44] = [
         Permission::PatientView,
         Permission::PatientEdit,
+        Permission::PatientMerge,
         Permission::ScheduleView,
         Permission::ScheduleBook,
         Permission::ChartViewSummary,
@@ -115,6 +117,7 @@ impl Permission {
         match self {
             Permission::PatientView => "patient.view",
             Permission::PatientEdit => "patient.edit",
+            Permission::PatientMerge => "patient.merge",
             Permission::ScheduleView => "schedule.view",
             Permission::ScheduleBook => "schedule.book",
             Permission::ScheduleFlow => "schedule.flow",
@@ -168,7 +171,8 @@ impl Permission {
     pub fn is_practice_wide(self) -> bool {
         matches!(
             self,
-            Permission::MoneyClosePeriod
+            Permission::PatientMerge
+                | Permission::MoneyClosePeriod
                 | Permission::SetupFees
                 | Permission::UsersManage
                 | Permission::SecurityAdmin
@@ -862,6 +866,7 @@ pub const ROLE_TEMPLATES: &[RoleTemplate] = &[
         hidden: false,
         permissions: &[
             Permission::PatientView,
+            Permission::PatientMerge,
             Permission::ScheduleView,
             Permission::ChartViewSummary,
             Permission::ChartView,
@@ -1054,6 +1059,7 @@ pub const ROLE_TEMPLATES: &[RoleTemplate] = &[
         permissions: &[
             Permission::PatientView,
             Permission::PatientEdit,
+            Permission::PatientMerge,
             Permission::ScheduleView,
             Permission::ScheduleBook,
             Permission::ScheduleFlow,

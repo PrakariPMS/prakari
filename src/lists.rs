@@ -1,6 +1,7 @@
 use std::collections::BTreeSet;
 
 use chrono::{DateTime, Months, NaiveDate, NaiveDateTime};
+use prakari_rules::patient_record_lifecycle::ACTIVE_RECORD_STATE;
 use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ToSql, ToSqlOutput, ValueRef};
 use rusqlite::{OptionalExtension, params};
 
@@ -573,27 +574,30 @@ fn candidates(db: &Db, only_chart: Option<&str>) -> rusqlite::Result<Vec<Candida
          JOIN procedure ON procedure.chart_id = chart.id \
                        AND procedure.procedure_code_id = procedurecode.id \
          WHERE chart.role = 'office' \
-           AND chart.record_state = 'active' \
-           AND patient.record_state = 'active' \
+           AND chart.record_state = ?3 \
+           AND patient.record_state = ?3 \
            AND procedure.status = ?1 \
            AND (?2 IS NULL OR chart.id = ?2) \
          GROUP BY chart.id",
     )?;
     statement
-        .query_map(params![COMPLETED_STATUS, only_chart], |row| {
-            Ok(Candidate {
-                chart_id: row.get(0)?,
-                patient_id: row.get(1)?,
-                patient_name: row.get(2)?,
-                home_office_id: row.get(3)?,
-                interval_months: row.get(4)?,
-                last_trigger_date: row.get::<_, SqlDate>(5)?.0,
-                recall_from: row.get::<_, Option<SqlDate>>(6)?.map(|date| date.0),
-                recall_kind: row.get(7)?,
-                outreach_stopped: row.get(8)?,
-                deceased: row.get(9)?,
-            })
-        })?
+        .query_map(
+            params![COMPLETED_STATUS, only_chart, ACTIVE_RECORD_STATE],
+            |row| {
+                Ok(Candidate {
+                    chart_id: row.get(0)?,
+                    patient_id: row.get(1)?,
+                    patient_name: row.get(2)?,
+                    home_office_id: row.get(3)?,
+                    interval_months: row.get(4)?,
+                    last_trigger_date: row.get::<_, SqlDate>(5)?.0,
+                    recall_from: row.get::<_, Option<SqlDate>>(6)?.map(|date| date.0),
+                    recall_kind: row.get(7)?,
+                    outreach_stopped: row.get(8)?,
+                    deceased: row.get(9)?,
+                })
+            },
+        )?
         .collect()
 }
 
@@ -665,8 +669,8 @@ pub(crate) fn office_chart_id(db: &Db, patient_id: &str) -> rusqlite::Result<Opt
     db.conn()
         .query_row(
             "SELECT id FROM chart \
-             WHERE patient_id = ?1 AND role = 'office' AND record_state = 'active'",
-            [patient_id],
+             WHERE patient_id = ?1 AND role = 'office' AND record_state = ?2",
+            params![patient_id, ACTIVE_RECORD_STATE],
             |row| row.get(0),
         )
         .optional()

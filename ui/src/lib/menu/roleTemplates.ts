@@ -1,6 +1,7 @@
 export const ROLE_TEMPLATE_PERMISSIONS: Readonly<Record<string, readonly string[]>> = {
   own: [
     'patient.view',
+    'patient.merge',
     'schedule.view',
     'chart.view_summary',
     'chart.view',
@@ -137,6 +138,7 @@ export const ROLE_TEMPLATE_PERMISSIONS: Readonly<Record<string, readonly string[
   om: [
     'patient.view',
     'patient.edit',
+    'patient.merge',
     'schedule.view',
     'schedule.book',
     'schedule.flow',

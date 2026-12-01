@@ -596,8 +596,8 @@ fn table_rows(section: &str, heading: &str) -> Vec<Vec<String>> {
 }
 
 #[test]
-fn the_permission_enum_matches_the_documented_list_of_forty_three() {
-    let documented: Vec<String> = table_rows("#", "### The 43 permissions")
+fn the_permission_enum_matches_the_documented_list_of_forty_four() {
+    let documented: Vec<String> = table_rows("#", "### The 44 permissions")
         .into_iter()
         .map(|cells| cells[1].clone())
         .collect();
@@ -605,7 +605,7 @@ fn the_permission_enum_matches_the_documented_list_of_forty_three() {
         .iter()
         .map(|permission| permission.as_str().to_string())
         .collect();
-    assert_eq!(documented.len(), 43);
+    assert_eq!(documented.len(), 44);
     assert_eq!(in_code, documented);
 }
 

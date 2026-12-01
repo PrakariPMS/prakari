@@ -1,4 +1,9 @@
 use chrono::NaiveDate;
+pub use prakari_rules::patient_record_lifecycle::{
+    ACTIVE_RECORD_STATE, ENTERED_IN_ERROR_RECORD_STATE, MERGE_EVENT, MERGED_RECORD_STATE,
+    PatientMergeCtx, PatientRecordAction, PatientRecordEvent, PatientRecordRefusal,
+    PatientRecordState, allowed_actions, transition,
+};
 use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ToSql, ToSqlOutput, ValueRef};
 use rusqlite::{OptionalExtension, params};
 
@@ -919,9 +924,9 @@ fn active_patient_view(db: &Db, patient_id: &str) -> rusqlite::Result<Option<Pat
         .query_row(
             "SELECT person.first_name, person.last_name, patient.home_office_id \
              FROM patient JOIN person ON person.id = patient.person_id \
-             WHERE patient.id = ?1 AND patient.record_state = 'active' \
-               AND person.record_state = 'active'",
-            [patient_id],
+             WHERE patient.id = ?1 AND patient.record_state = ?2 \
+               AND person.record_state = ?2",
+            params![patient_id, ACTIVE_RECORD_STATE],
             |row| {
                 Ok((
                     display_name(&row.get::<_, String>(0)?, &row.get::<_, String>(1)?),
@@ -1045,13 +1050,13 @@ fn listed_persons(db: &Db) -> rusqlite::Result<Vec<PersonHit>> {
     let mut statement = db.conn().prepare(
         "SELECT person.id, person.first_name, person.last_name, person.birth_date, patient.id \
          FROM person LEFT JOIN patient \
-           ON patient.person_id = person.id AND patient.record_state = 'active' \
-         WHERE person.record_state = 'active' \
+           ON patient.person_id = person.id AND patient.record_state = ?1 \
+         WHERE person.record_state = ?1 \
          ORDER BY person.last_name COLLATE NOCASE, person.first_name COLLATE NOCASE, \
                   person.id, patient.id",
     )?;
     statement
-        .query_map([], |row| {
+        .query_map([ACTIVE_RECORD_STATE], |row| {
             Ok(PersonHit {
                 person_id: row.get(0)?,
                 display_name: display_name(&row.get::<_, String>(1)?, &row.get::<_, String>(2)?),
@@ -1080,11 +1085,11 @@ fn listed_patients(db: &Db) -> rusqlite::Result<Vec<ListedPatient>> {
          LEFT JOIN external_identifier \
            ON external_identifier.target_id = patient.id \
           AND external_identifier.entity_type = 'chart_number' \
-         WHERE person.record_state = 'active' \
-           AND patient.record_state = 'active' \
+         WHERE person.record_state = ?1 \
+           AND patient.record_state = ?1 \
          ORDER BY patient.id, external_identifier.id",
     )?;
-    let rows = statement.query_map([], |row| {
+    let rows = statement.query_map([ACTIVE_RECORD_STATE], |row| {
         Ok(PatientRow {
             person_id: row.get(0)?,
             patient_id: row.get(1)?,
@@ -1160,7 +1165,7 @@ fn find_people(db: &Db, query: &PersonQuery) -> rusqlite::Result<Vec<PersonMatch
     let mut statement = db.conn().prepare(
         "SELECT person.id, person.first_name, person.last_name, person.birth_date, patient.id \
          FROM person LEFT JOIN patient ON patient.person_id = person.id \
-         WHERE person.record_state = 'active' \
+         WHERE person.record_state = ?4 \
            AND person.first_name = ?1 COLLATE NOCASE \
            AND person.last_name = ?2 COLLATE NOCASE \
            AND (?3 IS NULL OR person.birth_date = ?3) \
@@ -1171,7 +1176,8 @@ fn find_people(db: &Db, query: &PersonQuery) -> rusqlite::Result<Vec<PersonMatch
             params![
                 query.first_name,
                 query.last_name,
-                query.birth_date.map(SqlDate)
+                query.birth_date.map(SqlDate),
+                ACTIVE_RECORD_STATE,
             ],
             |row| {
                 Ok(PersonMatch {
