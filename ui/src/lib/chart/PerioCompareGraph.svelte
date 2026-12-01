@@ -1,0 +1,433 @@
+<script lang="ts">
+  import type { PerioComparisonPayload } from '../api/types';
+  import { shortDate } from '../time';
+
+  type Props = {
+    comparison: PerioComparisonPayload;
+    open: boolean;
+    onclose?: () => void;
+  };
+
+  type GraphPoint = {
+    key: string;
+    label: string;
+    previousPd: number | null;
+    currentPd: number | null;
+  };
+
+  const MAX_SITE_POINTS = 36;
+  const WIDTH = 880;
+  const HEIGHT = 210;
+  const PAD_LEFT = 56;
+  const PAD_RIGHT = 124;
+  const PAD_TOP = 18;
+  const PAD_BOTTOM = 38;
+  const PLOT_W = WIDTH - PAD_LEFT - PAD_RIGHT;
+  const PLOT_H = HEIGHT - PAD_TOP - PAD_BOTTOM;
+
+  let { comparison, open, onclose }: Props = $props();
+
+  const previousDate = $derived(comparison.previous ? shortDate(comparison.previous.exam_on) : '');
+  const currentDate = $derived(shortDate(comparison.exam_on));
+
+  const points = $derived.by((): GraphPoint[] => {
+    const measuredSites = comparison.sites.filter(
+      (site) =>
+        (site.depth_state === 'measured' && site.depth_mm !== null) ||
+        (site.previous_depth_state === 'measured' && site.previous_depth_mm !== null),
+    );
+    if (measuredSites.length <= MAX_SITE_POINTS) {
+      return measuredSites.map((site) => ({
+        key: `${site.tooth}-${site.site}`,
+        label: `${site.tooth}/${site.site}`,
+        previousPd: site.previous_depth_state === 'measured' ? site.previous_depth_mm : null,
+        currentPd: site.depth_state === 'measured' ? site.depth_mm : null,
+      }));
+    }
+    const byTooth = new Map<number, { prev: number[]; curr: number[] }>();
+    for (const site of measuredSites) {
+      const bucket = byTooth.get(site.tooth) ?? { prev: [], curr: [] };
+      if (site.previous_depth_state === 'measured' && site.previous_depth_mm !== null) {
+        bucket.prev.push(site.previous_depth_mm);
+      }
+      if (site.depth_state === 'measured' && site.depth_mm !== null) {
+        bucket.curr.push(site.depth_mm);
+      }
+      byTooth.set(site.tooth, bucket);
+    }
+    const avg = (values: number[]) =>
+      values.length === 0 ? null : Math.round((values.reduce((sum, v) => sum + v, 0) / values.length) * 10) / 10;
+    return [...byTooth.entries()]
+      .sort(([left], [right]) => left - right)
+      .map(([tooth, bucket]) => ({
+        key: `tooth-${tooth}`,
+        label: `#${tooth}`,
+        previousPd: avg(bucket.prev),
+        currentPd: avg(bucket.curr),
+      }));
+  });
+
+  const maxPd = $derived.by(() => {
+    let highest = 8;
+    for (const point of points) {
+      if (point.previousPd !== null && point.previousPd > highest) highest = Math.ceil(point.previousPd);
+      if (point.currentPd !== null && point.currentPd > highest) highest = Math.ceil(point.currentPd);
+    }
+    return Math.min(16, Math.max(8, highest + 1));
+  });
+
+  const yTicks = $derived.by(() => {
+    const step = maxPd > 10 ? 3 : 2;
+    const ticks: number[] = [];
+    for (let mm = 0; mm <= maxPd; mm += step) ticks.push(mm);
+    if (ticks[ticks.length - 1] !== maxPd) ticks.push(maxPd);
+    return ticks;
+  });
+
+  function xOf(index: number): number {
+    if (points.length <= 1) return PAD_LEFT + PLOT_W / 2;
+    return PAD_LEFT + (index / (points.length - 1)) * PLOT_W;
+  }
+
+  function yOf(mm: number): number {
+    return PAD_TOP + PLOT_H - (mm / maxPd) * PLOT_H;
+  }
+
+  function pathFor(pick: (point: GraphPoint) => number | null): string {
+    const segments: string[] = [];
+    let drawing = false;
+    points.forEach((point, index) => {
+      const value = pick(point);
+      if (value === null) {
+        drawing = false;
+        return;
+      }
+      const command = drawing ? 'L' : 'M';
+      segments.push(`${command} ${xOf(index).toFixed(1)} ${yOf(value).toFixed(1)}`);
+      drawing = true;
+    });
+    return segments.join(' ');
+  }
+
+  function diamondPoints(cx: number, cy: number, radius = 4.5): string {
+    return `${cx.toFixed(1)},${(cy - radius).toFixed(1)} ${(cx + radius).toFixed(1)},${cy.toFixed(1)} ${cx.toFixed(1)},${(cy + radius).toFixed(1)} ${(cx - radius).toFixed(1)},${cy.toFixed(1)}`;
+  }
+
+  const previousPath = $derived(pathFor((point) => point.previousPd));
+  const currentPath = $derived(pathFor((point) => point.currentPd));
+  const lastPreviousY = $derived.by(() => {
+    for (let index = points.length - 1; index >= 0; index -= 1) {
+      const value = points[index]?.previousPd;
+      if (value !== null && value !== undefined) return yOf(value);
+    }
+    return PAD_TOP + PLOT_H / 2 + 12;
+  });
+  const lastCurrentY = $derived.by(() => {
+    for (let index = points.length - 1; index >= 0; index -= 1) {
+      const value = points[index]?.currentPd;
+      if (value !== null && value !== undefined) return yOf(value);
+    }
+    return PAD_TOP + PLOT_H / 2 - 12;
+  });
+  const labelOffsets = $derived.by(() => {
+    const gap = Math.abs(lastCurrentY - lastPreviousY);
+    if (gap >= 14) return { current: lastCurrentY, previous: lastPreviousY };
+    const mid = (lastCurrentY + lastPreviousY) / 2;
+    return lastCurrentY <= lastPreviousY
+      ? { current: mid - 8, previous: mid + 8 }
+      : { current: mid + 8, previous: mid - 8 };
+  });
+  const xLabelStride = $derived(points.length <= 14 ? 1 : Math.ceil(points.length / 14));
+</script>
+
+<section
+  class="compare-graph"
+  class:open
+  data-testid="perio-compare-graph"
+  aria-label={`Probing depth comparison graph in millimeters: ${previousDate} versus ${currentDate}`}
+>
+  <div class="graph-head">
+    <h2 class="graph-title">Probing depth (PD) comparison in millimeters (mm)</h2>
+    {#if onclose}
+      <button type="button" class="graph-close" data-testid="perio-compare-graph-close" onclick={onclose}>
+        Close <kbd>Esc</kbd>
+      </button>
+    {/if}
+  </div>
+
+  <div class="graph-legend" data-testid="perio-compare-graph-legend">
+    <span class="legend-metric">Measure: <strong>PD (millimeters, mm)</strong></span>
+    <span class="legend-item" data-testid="perio-compare-legend-previous">
+      <svg class="legend-swatch" width="28" height="14" viewBox="0 0 28 14" aria-hidden="true">
+        <line x1="2" y1="7" x2="26" y2="7" class="series-previous" stroke-dasharray="6 4"></line>
+        <circle cx="14" cy="7" r="3.5" class="marker-previous"></circle>
+      </svg>
+      <span>{previousDate} (baseline · dashed, hollow circle)</span>
+    </span>
+    <span class="legend-item" data-testid="perio-compare-legend-current">
+      <svg class="legend-swatch" width="28" height="14" viewBox="0 0 28 14" aria-hidden="true">
+        <line x1="2" y1="7" x2="26" y2="7" class="series-current"></line>
+        <polygon points="14,3 18,7 14,11 10,7" class="marker-current"></polygon>
+      </svg>
+      <span>{currentDate} (current · solid, filled diamond)</span>
+    </span>
+  </div>
+
+  <svg
+    class="graph-svg"
+    viewBox={`0 0 ${WIDTH} ${HEIGHT}`}
+    role="img"
+    aria-label={`Line graph of PD in millimeters comparing ${previousDate} and ${currentDate}`}
+    data-testid="perio-compare-graph-svg"
+  >
+    <title>PD (millimeters) comparison: {previousDate} (dashed, hollow circle) vs {currentDate} (solid, filled diamond)</title>
+
+    {#each yTicks as mm (mm)}
+      {@const y = yOf(mm)}
+      <line x1={PAD_LEFT} y1={y} x2={PAD_LEFT + PLOT_W} y2={y} class="grid-line"></line>
+      <text x={PAD_LEFT - 8} y={y + 4} text-anchor="end" class="axis-tick">{mm} mm</text>
+    {/each}
+
+    <line x1={PAD_LEFT} y1={PAD_TOP} x2={PAD_LEFT} y2={PAD_TOP + PLOT_H} class="axis-line"></line>
+    <line x1={PAD_LEFT} y1={PAD_TOP + PLOT_H} x2={PAD_LEFT + PLOT_W} y2={PAD_TOP + PLOT_H} class="axis-line"></line>
+    <text x="12" y={PAD_TOP + PLOT_H / 2} transform={`rotate(-90 12 ${PAD_TOP + PLOT_H / 2})`} text-anchor="middle" class="axis-label">
+      PD (mm)
+    </text>
+
+    {#if previousPath !== ''}
+      <path
+        d={previousPath}
+        class="series-previous"
+        stroke-dasharray="6 4"
+        data-testid="perio-compare-series-previous"
+        data-exam-date={previousDate}
+      ></path>
+    {/if}
+    {#if currentPath !== ''}
+      <path
+        d={currentPath}
+        class="series-current"
+        stroke-dasharray="none"
+        data-testid="perio-compare-series-current"
+        data-exam-date={currentDate}
+      ></path>
+    {/if}
+
+    {#each points as point, index (point.key)}
+      {@const cx = xOf(index)}
+      {#if point.previousPd !== null}
+        <circle
+          {cx}
+          cy={yOf(point.previousPd)}
+          r="4"
+          class="marker-previous"
+          data-testid="perio-compare-marker-previous"
+          data-site={point.label}
+          data-pd={String(point.previousPd)}
+        ></circle>
+      {/if}
+      {#if point.currentPd !== null}
+        <polygon
+          points={diamondPoints(cx, yOf(point.currentPd))}
+          class="marker-current"
+          data-testid="perio-compare-marker-current"
+          data-site={point.label}
+          data-pd={String(point.currentPd)}
+        ></polygon>
+      {/if}
+      {#if index % xLabelStride === 0 || index === points.length - 1}
+        <text x={cx} y={PAD_TOP + PLOT_H + 16} text-anchor="middle" class="axis-tick">{point.label}</text>
+      {/if}
+    {/each}
+
+    <text
+      x={PAD_LEFT + PLOT_W + 8}
+      y={labelOffsets.previous + 4}
+      class="series-label previous-label"
+      data-testid="perio-compare-series-label-previous"
+    >
+      {previousDate}
+    </text>
+    <text
+      x={PAD_LEFT + PLOT_W + 8}
+      y={labelOffsets.current + 4}
+      class="series-label current-label"
+      data-testid="perio-compare-series-label-current"
+    >
+      {currentDate}
+    </text>
+  </svg>
+</section>
+
+<style>
+  .compare-graph {
+    display: none;
+    background: var(--surface);
+    color: var(--ink);
+    border: 1px solid var(--hairline);
+    border-radius: var(--radius-card);
+    padding: var(--space-3);
+  }
+
+  .compare-graph.open {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+    margin: var(--space-2);
+  }
+
+  .graph-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-2);
+  }
+
+  .graph-title {
+    margin: 0;
+    font-size: var(--text-base);
+    font-weight: 600;
+    color: var(--ink);
+  }
+
+  .graph-close {
+    border: 1px solid var(--hairline);
+    border-radius: var(--radius-card);
+    background: var(--ground);
+    color: var(--ink);
+    font-size: var(--text-sm);
+    padding: var(--space-1) var(--space-2);
+  }
+
+  .graph-legend {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-3);
+    font-size: var(--text-sm);
+    color: var(--secondary);
+  }
+
+  .legend-metric {
+    color: var(--ink);
+  }
+
+  .legend-item {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-1);
+  }
+
+  .legend-swatch {
+    flex: none;
+  }
+
+  .graph-svg {
+    display: block;
+    width: 100%;
+    height: auto;
+    max-height: 220px;
+  }
+
+  .grid-line {
+    stroke: var(--hairline);
+    stroke-width: 1;
+  }
+
+  .axis-line {
+    stroke: var(--muted);
+    stroke-width: 1;
+  }
+
+  .axis-tick,
+  .axis-label {
+    fill: var(--secondary);
+    font-family: var(--font-mono);
+    font-size: var(--text-sm);
+  }
+
+  .series-previous {
+    fill: none;
+    stroke: var(--secondary);
+    stroke-width: 2;
+  }
+
+  .series-current {
+    fill: none;
+    stroke: var(--accent);
+    stroke-width: 2.5;
+  }
+
+  .marker-previous {
+    fill: var(--surface);
+    stroke: var(--secondary);
+    stroke-width: 2;
+  }
+
+  .marker-current {
+    fill: var(--accent);
+    stroke: var(--surface);
+    stroke-width: 1;
+  }
+
+  .series-label {
+    font-family: var(--font-mono);
+    font-size: var(--text-sm);
+    font-weight: 600;
+  }
+
+  .previous-label {
+    fill: var(--secondary);
+  }
+
+  .current-label {
+    fill: var(--accent-ink);
+  }
+
+  @media print {
+    .compare-graph {
+      display: block;
+      margin: var(--space-2) 0 0;
+      padding: var(--space-1) 0 0;
+      border: 0;
+      border-top: 1px solid currentColor;
+      border-radius: 0;
+      background: transparent;
+      color: currentColor;
+    }
+
+    .graph-close {
+      display: none;
+    }
+
+    .graph-svg {
+      max-height: 145px;
+    }
+
+    .series-previous,
+    .series-current,
+    .axis-line {
+      stroke: currentColor;
+    }
+
+    .marker-previous {
+      fill: var(--surface);
+      stroke: currentColor;
+    }
+
+    .marker-current {
+      fill: currentColor;
+      stroke: var(--surface);
+    }
+
+    .axis-tick,
+    .axis-label,
+    .series-label,
+    .graph-title,
+    .graph-legend,
+    .legend-metric {
+      fill: currentColor;
+      color: currentColor;
+    }
+  }
+</style>

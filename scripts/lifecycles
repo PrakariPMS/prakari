@@ -1,0 +1,192 @@
+#!/usr/bin/env node
+const fs = require('node:fs');
+const path = require('node:path');
+const scenarios = require('./scenarios');
+
+const ROOT = path.resolve(__dirname, '..');
+const REGISTRY = path.join('docs', 'lifecycles.tsv');
+const SCHEMA = path.join('schema', 'prakari', 'schema.sql');
+const SERVER_DIRS = ['src', 'crates/rules/src', 'api/src'];
+const UI_DIRS = ['ui/src'];
+const KIND_CELLS = { machine: 8, 'not-lifecycle': 3, 'status-reader': 3 };
+const NO_TABLE_TEST = 'no-table-test';
+const TABLE_TEST = /^(\S+) "(.*)"$/;
+const SYMBOL = /^(\w+::)?\w+$/;
+const READER_REASON = /^(display|projector|pending:[\w.-]+)( .+)?$/;
+const STATE_COLUMN = /^(status|state|stage|flow|confirmation|\w+_state|\w+_status)$/;
+const UI_NAME = String.raw`(?:status|stage|flow|confirmation|\w+_state|\w+_status)`;
+const SQL_NAME = String.raw`(?:state|${UI_NAME})`;
+const UI_COMPARE = new RegExp(String.raw`(?<![Ee]rror\.)(?<!typeof )\b${UI_NAME}\s*[!=]==\s*(?:['"\`]|[A-Z][A-Z_]{2,}\b)`);
+const UI_LIST = /\b(?:[A-Z]+_)*(?:STATUS|STATUSES|STATES)(?:_[A-Z]+)*\b[^=\n]*=\s*(?:new Set\()?(?:\[\s*['"]|\{)/;
+const UI_INCLUDES = /\]\.includes\([^)\n]*\b(?:status|stage|flow|confirmation)\b/;
+const SQL_LITERAL = new RegExp(String.raw`\b${SQL_NAME}(?:\s*,\s*[^)]*\))?\s*(?:=|<>|!=|NOT IN|IN)\s*\(?\s*'(?!\{\w+\}')`);
+
+const uiStatusLine = (text) => UI_COMPARE.test(text) || UI_LIST.test(text) || UI_INCLUDES.test(text);
+const sqlStatusLine = (text) => !text.trim().startsWith('//') && SQL_LITERAL.test(text);
+
+function schemaChecks(text) {
+  const found = [];
+  const check = /\bCHECK\s*\(/g;
+  let match;
+  while ((match = check.exec(text))) {
+    let depth = 1;
+    let end = check.lastIndex;
+    while (depth > 0 && end < text.length) {
+      if (text[end] === '(') depth += 1;
+      if (text[end] === ')') depth -= 1;
+      end += 1;
+    }
+    const tables = [...text.slice(0, match.index).matchAll(/(?:CREATE TABLE(?: IF NOT EXISTS)?|ALTER TABLE)\s+(\w+)/g)];
+    const table = tables.length > 0 ? tables[tables.length - 1][1] : null;
+    for (const listed of text.slice(check.lastIndex, end).matchAll(/\b(\w+)\s+IN\s*\(/g)) found.push({ table, column: listed[1] });
+  }
+  return found;
+}
+
+function readRegistry(root) {
+  const rows = [];
+  const problems = [];
+  fs.readFileSync(path.join(root, REGISTRY), 'utf8').split('\n').forEach((text, index) => {
+    if (text === '' || text.startsWith('#')) return;
+    const cells = text.split('\t');
+    const where = `registry line ${index + 1}`;
+    const width = KIND_CELLS[cells[0]];
+    if (!width) problems.push(`${where}: unknown row kind "${cells[0]}"`);
+    else if (cells.length !== width) problems.push(`${where}: ${cells[0]} has ${cells.length} cells, expected ${width}`);
+    else if (cells.some((cell) => cell === '')) problems.push(`${where}: ${cells[0]} has an empty cell`);
+    else rows.push(cells);
+  });
+  return { rows, problems };
+}
+
+function symbolProblem(root, file, symbol) {
+  const full = path.join(root, file);
+  if (!fs.existsSync(full)) return `${file} does not exist`;
+  if (!SYMBOL.test(symbol)) return `"${symbol}" is not a symbol`;
+  const [qualifier, name] = symbol.includes('::') ? symbol.split('::') : [null, symbol];
+  let text = fs.readFileSync(full, 'utf8');
+  if (qualifier) {
+    const at = text.search(new RegExp(`\\bmod ${qualifier}\\b`));
+    if (at < 0) return `${file} has no mod ${qualifier}`;
+    text = text.slice(at);
+  }
+  const declaration = file.endsWith('.rs') ? `\\bfn ${name}\\b` : `\\b(?:function|const) ${name}\\b`;
+  return new RegExp(declaration).test(text) ? null : `${file} does not declare ${symbol}`;
+}
+
+function machineProblems(root, [, name, side, file, transition, tableTest, allowed, columns], known) {
+  const label = `machine ${name}`;
+  const out = [];
+  const add = (problem) => problem && out.push(`${label}: ${problem}`);
+  const dirs = side === 'server' ? SERVER_DIRS : UI_DIRS;
+  if (side !== 'server' && side !== 'ui') add(`side "${side}" is not server or ui`);
+  else if (!dirs.some((dir) => file.startsWith(`${dir}/`))) add(`${side} machine file ${file} is not under ${dirs.map((dir) => `${dir}/`).join(' or ')}`);
+  add(symbolProblem(root, file, transition));
+  if (allowed === '-' || (allowed.startsWith('-') && !allowed.startsWith('- '))) add(`allowed actions "${allowed}" needs a reason after it`);
+  else if (!allowed.startsWith('- ')) add(symbolProblem(root, file, allowed));
+  const test = tableTest.match(TABLE_TEST);
+  if (tableTest !== NO_TABLE_TEST && !test) add(`table test "${tableTest}" is neither ${NO_TABLE_TEST} nor path "title"`);
+  else if (test) add(scenarios.testProblem(root, test[1], test[2]));
+  if (side === 'ui' && columns !== '-') add('a ui machine has no column and must say -');
+  if (side === 'server') for (const column of columns.split(',')) if (!known.has(column)) add(`column ${column} has no CHECK ... IN in the schema`);
+  return [...new Set(out)];
+}
+
+function sourceFiles(root, dirs, extensions) {
+  const found = [];
+  const walk = (relative) => {
+    for (const entry of fs.readdirSync(path.join(root, relative), { withFileTypes: true })) {
+      const child = `${relative}/${entry.name}`;
+      if (entry.isDirectory()) walk(child);
+      else if (extensions.some((extension) => entry.name.endsWith(extension)) && !entry.name.endsWith('.test.ts')) found.push(child);
+    }
+  };
+  for (const dir of dirs) if (fs.existsSync(path.join(root, dir))) walk(dir);
+  return found.sort();
+}
+
+function firstHit(root, file, isHit) {
+  const index = fs.readFileSync(path.join(root, file), 'utf8').split('\n').findIndex(isHit);
+  return index < 0 ? null : index + 1;
+}
+
+function readerProblems(root, rows, machineFiles) {
+  const listed = new Set(rows.filter((row) => row[0] === 'status-reader').map((row) => row[1]));
+  const out = [];
+  const scans = [
+    [UI_DIRS, ['.ts', '.svelte'], uiStatusLine, 'compares or lists a status'],
+    [SERVER_DIRS, ['.rs'], sqlStatusLine, 'has a status literal in SQL'],
+  ];
+  const hitFiles = new Set();
+  for (const [dirs, extensions, isHit, what] of scans) {
+    for (const file of sourceFiles(root, dirs, extensions)) {
+      const at = firstHit(root, file, isHit);
+      if (at === null) continue;
+      hitFiles.add(file);
+      if (!listed.has(file) && !machineFiles.has(file)) out.push(`${file}:${at} ${what} but is not a status-reader row`);
+    }
+  }
+  for (const file of listed) {
+    if (!fs.existsSync(path.join(root, file))) out.push(`status-reader ${file}: the file does not exist`);
+    else if (!hitFiles.has(file)) out.push(`status-reader ${file}: the file no longer compares or lists a status; delete the row`);
+  }
+  return out;
+}
+
+function duplicateProblems(rows) {
+  const keys = rows.map((row) => `${row[0]} ${row[1]}`);
+  const reported = new Set();
+  return keys.flatMap((key, index) => {
+    if (keys.indexOf(key) === index || reported.has(key)) return [];
+    reported.add(key);
+    return [`${key} is listed twice`];
+  });
+}
+
+function check(root = ROOT) {
+  const registry = readRegistry(root);
+  const rows = registry.rows;
+  const checks = schemaChecks(fs.readFileSync(path.join(root, SCHEMA), 'utf8'));
+  const known = new Set(checks.map((entry) => `${entry.table}.${entry.column}`));
+  const machines = rows.filter((row) => row[0] === 'machine');
+  const exempt = rows.filter((row) => row[0] === 'not-lifecycle').map((row) => row[1]);
+  const owned = new Set(machines.flatMap((row) => row[7].split(',')));
+  const problems = [...registry.problems, ...duplicateProblems(rows), ...machines.flatMap((row) => machineProblems(root, row, known))];
+  for (const column of exempt) {
+    if (!known.has(column)) problems.push(`not-lifecycle ${column}: no such CHECK ... IN column in the schema`);
+    else if (owned.has(column)) problems.push(`not-lifecycle ${column}: the column is also in a machine row`);
+  }
+  for (const entry of checks) {
+    const column = `${entry.table}.${entry.column}`;
+    if (STATE_COLUMN.test(entry.column) && !owned.has(column) && !exempt.includes(column)) problems.push(`schema column ${column} has a CHECK ... IN and is in neither a machine row nor a not-lifecycle row`);
+  }
+  for (const [, file, reason] of rows.filter((row) => row[0] === 'status-reader')) if (!READER_REASON.test(reason)) problems.push(`status-reader ${file}: reason "${reason}" is not display, projector or pending:<slice>`);
+  return [...problems, ...readerProblems(root, rows, new Set(machines.map((row) => row[3])))];
+}
+
+function summarize(root = ROOT) {
+  const { rows } = readRegistry(root);
+  const kind = (name) => rows.filter((row) => row[0] === name);
+  return {
+    machines: kind('machine').length,
+    noTableTest: kind('machine').filter((row) => row[5] === NO_TABLE_TEST).length,
+    notLifecycle: kind('not-lifecycle').length,
+    statusReaders: kind('status-reader').length,
+    pending: rows.filter((row) => row[0] !== 'machine' && row[2].startsWith('pending:')).length,
+  };
+}
+
+function summaryLine(counts) {
+  return `lifecycles ${counts.machines} machines (${counts.noTableTest} without a table test) ${counts.notLifecycle} not-lifecycle ${counts.statusReaders} status-readers (${counts.pending} pending)`;
+}
+
+function main(argv) {
+  const root = argv[0] ? path.resolve(argv[0]) : ROOT;
+  const problems = check(root);
+  console.log(problems.length > 0 ? problems.join('\n') : summaryLine(summarize(root)));
+  return problems.length > 0 ? 1 : 0;
+}
+
+module.exports = { STATE_COLUMN, schemaChecks, uiStatusLine, sqlStatusLine, check, summarize, summaryLine };
+
+if (require.main === module) process.exitCode = main(process.argv.slice(2));

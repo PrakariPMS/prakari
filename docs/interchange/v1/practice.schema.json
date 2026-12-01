@@ -1,0 +1,55 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "practice.json",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["name", "timezone", "buildings", "offices"],
+  "properties": {
+    "name": {
+      "type": "string",
+      "minLength": 1
+    },
+    "timezone": {
+      "type": "string",
+      "minLength": 1
+    },
+    "buildings": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "source_id",
+          "street",
+          "city",
+          "region",
+          "postal_code",
+          "timezone"
+        ],
+        "properties": {
+          "source_id": { "type": "string", "minLength": 1 },
+          "street": { "type": "string" },
+          "city": { "type": "string" },
+          "region": { "type": "string" },
+          "postal_code": { "type": "string" },
+          "timezone": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    "offices": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["source_id", "building_source_id", "name"],
+        "properties": {
+          "source_id": { "type": "string", "minLength": 1 },
+          "building_source_id": { "type": "string", "minLength": 1 },
+          "name": { "type": "string", "minLength": 1 }
+        }
+      }
+    }
+  }
+}

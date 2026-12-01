@@ -1,0 +1,12 @@
+ℹ tests 6
+ℹ suites 0
+ℹ pass 6
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 19470.815458
+PASS environment.test.ts 20.4s
+FAIL zz-fail.test.ts 1.0s
+1 passed, 1 failed of 2 files in 21.1s
+failing files: zz-fail.test.ts

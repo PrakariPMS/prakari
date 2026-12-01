@@ -1,0 +1,96 @@
+✔ a rust only diff selects the cargo gates and the browser suite and nothing else (1.013875ms)
+✔ each rust path prefix selects the cargo gates (0.165375ms)
+✔ each path the demo server is built from selects the browser suite without the ui gates (0.09075ms)
+✔ a change under crates selects the cargo gates, the browser suite and the lifecycles (0.05325ms)
+✔ a change under tools selects only the cargo gates (0.060584ms)
+✔ the example that builds the browser suite database selects the browser suite (0.036042ms)
+✔ the fixture the browser and ui unit tests read selects both of them (0.041792ms)
+✔ the demo source the ui unit tests read selects the ui unit tests and the browser suite but not the ui check (0.033625ms)
+✔ the permissions source the ui unit tests read selects the ui unit tests and the browser suite but not the ui check (0.045209ms)
+✔ other server source does not select the ui unit tests (0.068917ms)
+✔ a diff the suites read nothing from does not select the browser suite (0.056625ms)
+✔ a path that only starts like a server directory does not select the browser suite (0.039791ms)
+✔ a rust tests only diff selects the cargo gates and not the browser suite (0.027ms)
+✔ a scripts only diff selects its unit tests and not the browser suite (0.02575ms)
+✔ a core only diff plans the cargo gates and then the browser suite without the ui gates (0.048209ms)
+✔ a schema only diff plans the browser suite (0.033459ms)
+✔ no browser still skips the browser suite a core only diff selects and says so (0.095167ms)
+✔ a ui only diff selects the ui gates and nothing else (0.03425ms)
+✔ a diff touching rust and ui selects both (0.026ms)
+✔ a docs only diff selects no gate (0.02575ms)
+✔ an empty diff selects no gate (0.023166ms)
+✔ a change to the gate script selects its own unit tests (0.023625ms)
+✔ a scripts diff plans gate self after scripts unit and no browser does not skip it (0.061958ms)
+✔ a desktop only diff selects the desktop shell tests and nothing else (0.026792ms)
+✔ each desktop path selects the desktop shell tests and a path that only starts like it does not (0.032459ms)
+✔ the desktop shell tests run after the browser suite and before the scripts unit tests (0.027417ms)
+✔ no browser does not skip the desktop shell tests (0.017292ms)
+✔ a tree without desktop node_modules fails the desktop gate naming the commands to run (0.484917ms)
+✔ a tree without the electron binary fails the desktop gate naming the command to run (0.424792ms)
+✔ a tree with neither a built ui nor ui node_modules fails the desktop gate naming the command to run (0.544334ms)
+✔ a tree with electron and either a built ui or ui node_modules has nothing missing for the desktop gate (0.926209ms)
+✔ each path the behaviour map reads selects the scenario check and not the desktop tests (0.033292ms)
+✔ a path that only starts like a behaviour map path does not select the scenario check (0.019167ms)
+✔ no browser does not skip the scenario check (0.021625ms)
+✔ the scenario check passes on the repository map with one summary line (56.176166ms)
+✔ each path the lifecycle registry reads selects the lifecycle check and not the desktop tests (0.069292ms)
+✔ a path that only starts like a lifecycle registry path does not select the lifecycle check (0.03625ms)
+✔ no browser does not skip the lifecycle check (0.027958ms)
+✔ the lifecycle check passes on the repository registry with one summary line (37.119584ms)
+✔ a failing lifecycle check prints one line per problem then lifecycles FAILED (0.26825ms)
+✔ all selects every gate whatever the diff (0.043625ms)
+✔ a path that only starts like a gate directory does not select it (0.031625ms)
+✔ cargo counts are listed per test binary and empty binaries are omitted (0.4015ms)
+✔ cargo counts report a failing binary and an ignored test (0.064042ms)
+✔ cargo output without any test result line parses to no binaries (0.019708ms)
+✔ the cargo test gate line states pass, fail and ignored counts (0.078709ms)
+✔ the cargo test gate passes only with no failure and no ignored test (0.096667ms)
+✔ clippy diagnostics are counted from a denied-warnings run and from a plain run (0.129042ms)
+✔ node test counts read pass, fail and skipped from a clean run (0.107333ms)
+✔ node test counts read a failure and a skipped test (0.082667ms)
+✔ node test output without a summary parses to nothing (0.049042ms)
+✔ svelte check counts read files, errors and warnings (0.095167ms)
+✔ browser counts read passed and failed files from the run summary (0.128542ms)
+✔ a tree changed by export-types is detected even when it was already dirty (0.031833ms)
+✔ the verdict passes when every gate is ok and names every failing gate otherwise (0.028708ms)
+✔ a run with no gate selected passes and says nothing ran (0.027375ms)
+✔ the plan lists the cargo gates in order, the isolated rules check right after build and the export-types check last (0.019209ms)
+✔ a plan runs each ui gate only for the input it reads (0.022875ms)
+✔ the plan runs the ui gates then the browser suite (0.014625ms)
+✔ arguments accept all and no-browser and reject anything else (0.147375ms)
+✔ a skipped browser suite is reported as skipped and does not fail the gate (0.015834ms)
+✔ a skipped node test fails the unit gate like a broken one (0.05ms)
+✔ a command output keeps stdout and stderr in the order they were written (7.256667ms)
+✔ every file the rust sources include or read selects the cargo gates (10.3795ms)
+✔ a rust file moved out of src is still listed as a changed path (54.486875ms)
+✔ a branch with no diff against main says so instead of passing silently (0.050709ms)
+✔ every file outside ui that the ui sources and browser harness read selects the suite that reads it (12.081167ms)
+✖ deliberate failure for fixture capture (0.329917ms)
+ℹ tests 68
+ℹ suites 0
+ℹ pass 67
+ℹ fail 1
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 226.582833
+
+✖ failing tests:
+
+test at scripts/gate.test.cjs:476:1
+✖ deliberate failure for fixture capture (0.329917ms)
+  AssertionError [ERR_ASSERTION]: 1 == 2
+      at TestContext.<anonymous> (/workspace/prakari/scripts/gate.test.cjs:477:10)
+      at Test.runInAsyncScope (node:async_hooks:226:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: 1,
+    expected: 2,
+    operator: '==',
+    diff: 'simple'
+  }

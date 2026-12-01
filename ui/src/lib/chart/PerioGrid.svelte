@@ -1,0 +1,1145 @@
+<script lang="ts">
+  import type { PerioComparisonPayload, PerioSiteReadingPayload, PerioToothReadingPayload } from '../api/types';
+  import { toothArt, type ToothArt } from './geometry';
+  import {
+    cellConditions,
+    changeDirection,
+    compareCellLabel,
+    compareDates,
+    compareLegend,
+    compareStatus,
+    comparedSite,
+    comparedSites,
+    countsLine,
+    directionSymbol,
+    directionWord,
+    previousFigure,
+    signedChange,
+    toothChange,
+    toothChangeLabel,
+  } from './perioCompare';
+  import {
+    PERIO_CAL_FORMULA,
+    PERIO_LEGEND_LEFT,
+    PERIO_LEGEND_RIGHT,
+    PERIO_SECONDARY_LEGEND,
+    carriedLegend,
+    PENDING_NOTE,
+    depthBand,
+    UNDER_THRESHOLD_MARK,
+    firstPerioFocus,
+    mobilityOf,
+    movePerioFocus,
+    perioCalFigure,
+    pendingCell,
+    perioCell,
+    perioCellLabel,
+    perioRecessionLabel,
+    perioColumnRows,
+    perioFocusGrid,
+    perioLayout,
+    perioSilhouetteFrames,
+    signedMm,
+    siteOrder,
+    surfaceObservationRows,
+    type PerioArchName,
+    type PendingSite,
+    type PerioCell,
+    type PerioBand,
+    type PerioFocusPlace,
+    type PerioSiteName,
+  } from './perioGrid';
+  import {
+    focusProbe,
+    jumpTarget,
+    probeKey,
+    probeStatus,
+    skippedTeeth,
+    type ProbeCondition,
+    type ProbePost,
+    type ProbeState,
+  } from './probePath';
+
+  type Props = {
+    absentTeeth: readonly number[];
+    readings: PerioSiteReadingPayload[];
+    carriedFrom?: string | null;
+    comparison?: PerioComparisonPayload | null;
+    mobilityRows?: PerioToothReadingPayload[];
+    readonly?: boolean;
+    selected?: readonly string[];
+    implantTeeth?: readonly number[];
+    skipImplants?: boolean;
+    alternateRecession?: boolean;
+    reversed?: boolean;
+    probeBlock?: string;
+    printNotes?: readonly string[];
+    pending?: ReadonlyMap<string, PendingSite>;
+    examKey?: string;
+    onprobe?: (post: ProbePost) => void;
+    onprobecondition?: (condition: ProbeCondition) => void;
+    onprobestatus?: (text: string) => void;
+    onprobeleave?: () => void;
+    onselect?: (tooth: number, site: PerioSiteName) => void;
+    oncontext?: (tooth: number, site: PerioSiteName, event: MouseEvent) => void;
+  };
+
+  let {
+    absentTeeth,
+    readings,
+    carriedFrom = null,
+    comparison = null,
+    mobilityRows = [],
+    readonly = false,
+    selected = [],
+    implantTeeth = [],
+    skipImplants = false,
+    alternateRecession = false,
+    reversed = $bindable(false),
+    probeBlock = '',
+    printNotes = [],
+    pending = new Map(),
+    examKey = '',
+    onprobe,
+    onprobecondition,
+    onprobestatus,
+    onprobeleave,
+    onselect,
+    oncontext,
+  }: Props = $props();
+
+  const frames = perioSilhouetteFrames();
+  const missing = $derived(new Set(absentTeeth));
+  const layout = perioLayout();
+  const focusGrid = $derived(perioFocusGrid(missing));
+  let chosen = $state<PerioFocusPlace | null>(null);
+
+  const active = $derived.by(() => {
+    if (chosen && focusGrid[chosen.row]?.[chosen.column]) return chosen;
+    return firstPerioFocus(focusGrid);
+  });
+
+  const compareOn = $derived(comparison === null ? null : compareDates(comparison));
+  const compared = $derived(comparison === null ? null : comparedSites(comparison));
+  const surfaceObservations = $derived(surfaceObservationRows(mobilityRows));
+
+  let probe = $state<ProbeState | null>(null);
+  let probing = $state(false);
+  let keyBlocked = $state(false);
+  const skipped = $derived(skippedTeeth(absentTeeth, implantTeeth, skipImplants));
+
+  let seenExamKey = '';
+
+  $effect(() => {
+    const key = examKey;
+    if (seenExamKey !== '' && key !== seenExamKey) probe = null;
+    seenExamKey = key;
+  });
+
+  function statusText(): string {
+    if (!probing || probe === null) return '';
+    if (comparison !== null && compareOn !== null && compared !== null && !keyBlocked) {
+      const place = comparedSite(compared, probe.target.tooth, probe.target.site);
+      if (place !== null) return compareStatus(place, compareOn);
+    }
+    return probeStatus(probe, reversed, probeBlock);
+  }
+
+  $effect(() => {
+    onprobestatus?.(statusText());
+  });
+
+  function focusCell(tooth: number, site: PerioSiteName): boolean {
+    const spot = focusSpot(tooth, site);
+    if (!spot) return false;
+    chosen = spot;
+    document
+      .querySelector<HTMLButtonElement>(`[data-perio-cell="${spot.row}:${spot.column}"]`)
+      ?.focus({ preventScroll: true });
+    return true;
+  }
+
+  export function probeAt(tooth: number, site: PerioSiteName): boolean {
+    const target = jumpTarget(tooth, site, new Set(absentTeeth));
+    return target !== null && focusCell(target.tooth, target.site);
+  }
+
+  function onProbeFocus(tooth: number, site: PerioSiteName) {
+    probe = focusProbe(probe, { tooth, site });
+    probing = true;
+    keyBlocked = false;
+  }
+
+  function onGridFocusOut(event: FocusEvent) {
+    const next = event.relatedTarget;
+    if (next instanceof Element && next.closest('[data-perio-cell]') !== null) return;
+    probing = false;
+  }
+
+  function ownsKey(event: KeyboardEvent): boolean {
+    if (event.ctrlKey || event.metaKey || event.altKey || event.isComposing) return false;
+    const claimsSelection = event.key === 'Escape' || event.key === 'Backspace';
+    return !(claimsSelection && selected.length > 0);
+  }
+
+  function onProbeKey(event: KeyboardEvent) {
+    if (probe === null || !ownsKey(event)) return;
+    if ((event.key === 'b' || event.key === 's' || event.key === 'm') && selected.length > 0) {
+      event.preventDefault();
+      if (probeBlock === '') {
+        onprobecondition?.(
+          event.key === 'b' ? 'bleeding' : event.key === 's' ? 'suppuration' : 'mucogingival_defect',
+        );
+      }
+      return;
+    }
+    const outcome = probeKey(probe, event.key, { skipped, alternate: alternateRecession, reversed });
+    if (!outcome.handled) return;
+    event.preventDefault();
+    if (probeBlock !== '' && !outcome.leave) {
+      keyBlocked = true;
+      return;
+    }
+    probe = outcome.state;
+    reversed = outcome.reversed;
+    if (outcome.leave) {
+      onprobeleave?.();
+      return;
+    }
+    if (outcome.post) onprobe?.(outcome.post);
+    focusCell(outcome.state.target.tooth, outcome.state.target.site);
+  }
+
+  function onProbeKeyUp(event: KeyboardEvent) {
+    if (event.key === ' ' && probe !== null && ownsKey(event)) event.preventDefault();
+  }
+
+  export function focusActive() {
+    if (!active) return;
+    document
+      .querySelector<HTMLButtonElement>(`[data-perio-cell="${active.row}:${active.column}"]`)
+      ?.focus({ preventScroll: true });
+  }
+
+  function drawn(tooth: number): { art: ToothArt; viewBox: string } | null {
+    const art = toothArt(String(tooth), null);
+    if (!art) return null;
+    const frame = tooth <= 16 ? frames.upper : frames.lower;
+    return { art, viewBox: frame.viewBox };
+  }
+
+  function labelOf(cell: PerioCell, from: string | null): string {
+    const place = compared === null ? null : comparedSite(compared, cell.tooth, cell.site);
+    if (place === null || compareOn === null || cell.missing) return perioCellLabel(cell, from);
+    const label = compareCellLabel(place, compareOn, cellConditions(cell));
+    return cell.pending ? `${label}, ${PENDING_NOTE}` : label;
+  }
+
+  function focusSpot(tooth: number, site: PerioSiteName): PerioFocusPlace | null {
+    for (let row = 0; row < focusGrid.length; row += 1) {
+      const cells = focusGrid[row] ?? [];
+      for (let column = 0; column < cells.length; column += 1) {
+        const cell = cells[column];
+        if (cell && cell.tooth === tooth && cell.site === site) return { row, column };
+      }
+    }
+    return null;
+  }
+
+  function tabIndexOf(spot: PerioFocusPlace | null, cellMissing: boolean): number {
+    if (cellMissing || !spot || !active) return -1;
+    return active.row === spot.row && active.column === spot.column ? 0 : -1;
+  }
+
+  function onArrow(event: KeyboardEvent, spot: PerioFocusPlace) {
+    const key = event.key;
+    if (key !== 'ArrowLeft' && key !== 'ArrowRight' && key !== 'ArrowUp' && key !== 'ArrowDown') return;
+    const next = movePerioFocus(focusGrid, spot, key);
+    if (next.row === spot.row && next.column === spot.column) return;
+    event.preventDefault();
+    chosen = next;
+    document
+      .querySelector<HTMLButtonElement>(`[data-perio-cell="${next.row}:${next.column}"]`)
+      ?.focus({ preventScroll: true });
+  }
+</script>
+
+{#snippet band(tooth: number, name: PerioBand)}
+  <div class="trio" data-band={name}>
+    {#each siteOrder(tooth, name) as site (site)}
+      {@const cell = pendingCell(perioCell(tooth, site, missing, readings), pending.get(`${tooth}:${site}`))}
+      {@const spot = focusSpot(tooth, site)}
+      <button
+        type="button"
+        class="cell band-{depthBand(cell.depthMm)}"
+        class:missing={cell.missing}
+        class:picked={selected.includes(`${tooth}:${site}`)}
+        aria-pressed={selected.includes(`${tooth}:${site}`)}
+        disabled={cell.missing}
+        tabindex={tabIndexOf(spot, cell.missing)}
+        data-perio-cell={spot ? `${spot.row}:${spot.column}` : undefined}
+        data-testid={`perio-site-${tooth}-${site}`}
+        data-depth={cell.depthMm === null ? '' : String(cell.depthMm)}
+        data-under={cell.underThreshold ? 'true' : 'false'}
+        data-bleeding={cell.bleeding ? 'true' : 'false'}
+        data-suppuration={cell.suppuration ? 'true' : 'false'}
+        data-missing={cell.missing ? 'true' : 'false'}
+        data-furcation={cell.furcation === null ? '' : String(cell.furcation)}
+        data-mgj={cell.mgjMm === null ? '' : String(cell.mgjMm)}
+        data-mgd={cell.mucogingivalDefect ? 'true' : 'false'}
+        data-carried={cell.carried ? 'true' : 'false'}
+        data-pending={cell.pending ? 'true' : undefined}
+        aria-label={labelOf(cell, carriedFrom)}
+        onclick={() => onselect?.(tooth, site)}
+        oncontextmenu={(event) => {
+          event.preventDefault();
+          oncontext?.(tooth, site, event);
+        }}
+        onfocus={() => {
+          if (spot) chosen = spot;
+          onProbeFocus(tooth, site);
+        }}
+        onkeydown={(event) => {
+          if (spot) onArrow(event, spot);
+          onProbeKey(event);
+        }}
+        onkeyup={onProbeKeyUp}
+      >
+        <span class="site">{site}</span>
+        {#if cell.mucogingivalDefect || cell.mgjMm !== null}
+          <span class="mgd" data-testid={`perio-mgd-${tooth}-${site}`} aria-hidden="true">{cell.mucogingivalDefect ? 'M' : ''}{cell.mgjMm !== null ? cell.mgjMm : ''}</span>
+        {/if}
+        <span class="depth" class:carried={cell.depthCarried}>{cell.depthMm !== null ? cell.depthMm : cell.underThreshold ? UNDER_THRESHOLD_MARK : '\u00a0'}</span>
+        {#if cell.bleeding}
+          <span class="bleed" class:carried={cell.bleedingCarried} data-testid={`perio-bleed-${tooth}-${site}`} aria-label="Bleeding"></span>
+        {/if}
+        {#if cell.suppuration}
+          <span class="pus" data-testid={`perio-pus-${tooth}-${site}`} aria-label="Suppuration"></span>
+        {/if}
+        {#if cell.furcation !== null}
+          <span class="furc" data-testid={`perio-furc-${tooth}-${site}`} aria-label={`Furcation ${cell.furcation}`}>{cell.furcation}</span>
+        {/if}
+      </button>
+    {/each}
+  </div>
+  {#if compareOn !== null && compared !== null}
+    {#each ['prev', 'change'] as row (row)}
+      <div class="secondary" data-row={row} aria-hidden="true">
+        {#each siteOrder(tooth, name) as site (site)}
+          {@const place = missing.has(tooth) ? null : comparedSite(compared, tooth, site)}
+          {@const figure = place === null ? null : previousFigure(place)}
+          {@const direction = row === 'change' ? changeDirection(place?.change_mm ?? null) : null}
+          {#if row === 'change'}
+            <span class="change-slot" data-change-direction={direction ?? undefined} title={directionWord(direction)}>
+              {#if direction !== null}
+                <span class="dir-mark" data-testid={`perio-dir-${tooth}-${site}`}>{directionSymbol(direction)}</span>
+              {/if}
+              <span
+                class="figure"
+                data-change-direction={direction ?? undefined}
+                data-testid={`perio-change-${tooth}-${site}`}
+              >{signedChange(place?.change_mm ?? null)}</span>
+            </span>
+          {:else}
+            <span
+              class="figure"
+              class:carried={figure?.carried === true}
+              data-state={place?.previous_depth_state ?? ''}
+              data-carried={figure?.carried === true ? 'true' : 'false'}
+              data-testid={`perio-prev-${tooth}-${site}`}
+            >{figure?.text ?? ''}</span>
+          {/if}
+        {/each}
+      </div>
+    {/each}
+  {:else}
+    {#each ['rec', 'cal'] as row (row)}
+      <div class="secondary" data-row={row}>
+        {#each siteOrder(tooth, name) as site (site)}
+          {@const cell = pendingCell(perioCell(tooth, site, missing, readings), pending.get(`${tooth}:${site}`))}
+          {@const cal = perioCalFigure(cell)}
+          <span
+            class="figure"
+            class:inconsistent={row === 'cal' && cell.calInconsistent}
+            class:carried={row === 'rec' && cell.recessionCarried}
+            data-carried={row === 'rec' && cell.recessionCarried ? 'true' : 'false'}
+            data-testid={`perio-${row}-${tooth}-${site}`}
+            aria-label={row === 'rec' ? perioRecessionLabel(cell, carriedFrom) : cal.label}
+          >{row === 'rec' ? signedMm(cell.recessionMm) : cal.text}</span>
+        {/each}
+      </div>
+    {/each}
+  {/if}
+{/snippet}
+
+{#snippet face(tooth: number, arch: PerioArchName)}
+  {@const drawing = drawn(tooth)}
+  {@const frame = arch === 'upper' ? frames.upper : frames.lower}
+  {@const mobility = missing.has(tooth) ? null : mobilityOf(mobilityRows, tooth)}
+  <div class="face" class:lower={arch === 'lower'}>
+    <div class="art" style:aspect-ratio="{frame.width} / {frame.height}">
+      {#if drawing}
+        <svg
+          class="silhouette"
+          class:ghost={missing.has(tooth)}
+          data-testid={`perio-silhouette-${tooth}`}
+          viewBox={drawing.viewBox}
+          preserveAspectRatio={arch === 'upper' ? 'xMidYMax meet' : 'xMidYMin meet'}
+          aria-hidden="true"
+        >
+          {#each drawing.art.roots as root, index (index)}
+            <path class="root" d={root}></path>
+          {/each}
+          <path class="crown" d={drawing.art.crown}></path>
+          {#if drawing.art.facialGrooves}
+            <path class="groove" d={drawing.art.facialGrooves}></path>
+          {/if}
+          <path class="crown-line" d={drawing.art.crown}></path>
+        </svg>
+      {/if}
+    </div>
+    <div class="number">
+      {tooth}
+      {#if compareOn !== null && !missing.has(tooth)}
+        {@const row = comparison?.teeth.find((item) => item.tooth === tooth) ?? null}
+        {#if row !== null}
+          <span class="tooth-change" class:blank={row.compared === 0} data-testid={`perio-tooth-change-${tooth}`} aria-label={toothChangeLabel(row)}>{toothChange(row.mean_change_tenths)}</span>
+        {/if}
+      {/if}
+    </div>
+    {#if mobility !== null}
+      <div class="mobility" data-testid={`perio-mob-${tooth}`} aria-label={`Tooth ${tooth} mobility ${mobility}`}>{mobility}</div>
+    {/if}
+  </div>
+{/snippet}
+
+<div
+  class="perio"
+  class:readonly
+  data-testid="perio-grid"
+  data-readonly={readonly ? 'true' : 'false'}
+  data-compare={compareOn !== null ? 'true' : 'false'}
+  aria-label="Perio"
+  onfocusout={onGridFocusOut}
+>
+  <div class="legend-row">
+    <div class="legend" data-testid="perio-legend" data-half="right">{PERIO_LEGEND_RIGHT}</div>
+    <div class="legend" data-testid="perio-legend" data-half="left">{PERIO_LEGEND_LEFT}</div>
+    {#if comparison !== null && compareOn !== null}
+      <div class="legend secondary-legend" data-testid="perio-compare-counts">{countsLine(comparison.counts)}</div>
+      <div class="legend formula-legend" data-testid="perio-compare-legend">{compareLegend(compareOn)}</div>
+    {:else}
+      <div class="legend secondary-legend" data-testid="perio-secondary-legend">{PERIO_SECONDARY_LEGEND}</div>
+      <div class="legend formula-legend" data-testid="perio-cal-formula">{PERIO_CAL_FORMULA}</div>
+    {/if}
+    {#if printNotes.length > 0}
+      <div class="print-notes" data-testid="perio-print-notes">
+        {#each printNotes as note, index (index)}
+          <p>{note}</p>
+        {/each}
+      </div>
+    {/if}
+    {#if carriedFrom !== null}
+      <div class="legend carried-legend" data-testid="perio-carried-legend">{carriedLegend(carriedFrom)}</div>
+    {/if}
+  </div>
+  {#if surfaceObservations.length > 0}
+    <div class="surface-observations" data-testid="perio-surface-observations" role="note">
+      {#each surfaceObservations as obs (`${obs.tooth}-${obs.surface}`)}
+        <span class="surface-obs-item" data-testid={`perio-surface-obs-${obs.tooth}-${obs.surface}`}>{obs.label}</span>
+      {/each}
+    </div>
+  {/if}
+  {#each layout as arch (arch.arch)}
+    <section class="arch" data-testid={`perio-arch-${arch.arch}`}>
+      <div class="row-labels">
+        <span data-testid="perio-row-label">{arch.aboveLabel}</span>
+        <span data-testid="perio-row-label">{arch.belowLabel}</span>
+      </div>
+      {#each arch.teeth as tooth (tooth)}
+        <div
+          class="column"
+          class:missing={missing.has(tooth)}
+          data-testid={`perio-tooth-${tooth}`}
+          data-missing={missing.has(tooth) ? 'true' : 'false'}
+        >
+          {#if missing.has(tooth)}
+            <span class="strike" data-testid={`perio-missing-${tooth}`}></span>
+          {/if}
+          {#each perioColumnRows(arch) as part (part.kind === 'sites' ? part.band : 'face')}
+            {#if part.kind === 'face'}
+              {@render face(tooth, arch.arch)}
+            {:else}
+              {@render band(tooth, part.band)}
+            {/if}
+          {/each}
+        </div>
+      {/each}
+    </section>
+  {/each}
+</div>
+
+<style>
+  .perio {
+    --perio-neutral: var(--surface);
+    --perio-neutral-ink: var(--ink);
+    --perio-warn: var(--warn-fill);
+    --perio-warn-ink: var(--warn-ink);
+    --perio-warn-line: color-mix(in srgb, var(--warn-ink) 45%, var(--warn-fill));
+    --perio-alert: var(--alert-bg);
+    --perio-alert-ink: var(--alert);
+    --perio-alert-line: var(--alert-border);
+    --perio-bleed: #b5523a;
+    --perio-pus: var(--perio-warn-ink);
+    --perio-secondary: var(--muted);
+    --perio-carried: var(--muted);
+    --perio-hairline: var(--hairline);
+    --perio-focus: var(--accent);
+    --perio-ghost: var(--ghost);
+    --perio-missing: var(--done-fill);
+    --perio-tooth: var(--tooth);
+    --perio-root: var(--root);
+    --perio-line: var(--tooth-line);
+    --perio-groove: var(--groove);
+    --perio-site: var(--muted);
+    --perio-readonly-ink: var(--muted);
+    --perio-readonly-wash: color-mix(in srgb, var(--ground) 82%, var(--done-fill));
+    --perio-cell-h: 28px;
+    flex: 1 1 0;
+    min-height: 0;
+    overflow: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 8px 4px 12px;
+  }
+
+  @media (prefers-color-scheme: dark) {
+    .perio {
+      --perio-bleed: #e08a72;
+      --perio-readonly-wash: color-mix(in srgb, var(--ground) 70%, #1a1e27);
+    }
+  }
+
+  .legend-row,
+  .arch {
+    display: grid;
+    grid-template-columns: 7rem repeat(16, minmax(0, 1fr));
+    column-gap: 3px;
+  }
+
+  .arch {
+    flex: 0 1 auto;
+    min-height: 0;
+    grid-template-rows: minmax(0, 1fr);
+    align-items: stretch;
+  }
+
+  .arch + .arch {
+    margin-top: auto;
+  }
+
+  @media screen {
+    .legend-row,
+    .arch {
+      min-width: 938px;
+    }
+  }
+
+  .legend {
+    min-width: 0;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    letter-spacing: 0.02em;
+    color: var(--perio-site);
+  }
+
+  .legend[data-half='right'] {
+    grid-column: 2 / 10;
+  }
+
+  .legend[data-half='left'] {
+    grid-column: 10 / 18;
+  }
+
+  .secondary-legend {
+    grid-column: 2 / 10;
+    grid-row: 2;
+  }
+
+  .formula-legend {
+    grid-column: 10 / 18;
+    grid-row: 2;
+    letter-spacing: 0;
+  }
+
+  .carried-legend {
+    grid-column: 2 / 18;
+    grid-row: 3;
+    font-style: italic;
+  }
+
+  .row-labels {
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    gap: 4px;
+    min-height: 0;
+    font-family: var(--font-ui);
+    font-size: 0.75rem;
+    font-weight: 600;
+    color: var(--secondary);
+  }
+
+  .row-labels span {
+    line-height: var(--perio-cell-h);
+  }
+
+  .row-labels span:last-child {
+    margin-bottom: calc(2 * (11px + 2px));
+  }
+
+  .column {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+    min-height: 0;
+    height: 100%;
+  }
+
+  .face {
+    flex: 0 1 auto;
+    min-height: 0;
+    width: 100%;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .face.lower {
+    flex-direction: column-reverse;
+  }
+
+  .art {
+    flex: 0 1 auto;
+    min-height: 0;
+    width: 100%;
+  }
+
+  .silhouette {
+    display: block;
+    width: 100%;
+    height: 100%;
+  }
+
+  .root {
+    fill: var(--perio-root);
+    stroke: var(--perio-line);
+    stroke-width: 1;
+    stroke-linejoin: round;
+    vector-effect: non-scaling-stroke;
+  }
+
+  .crown {
+    fill: var(--perio-tooth);
+    stroke: none;
+  }
+
+  .crown-line {
+    fill: none;
+    stroke: var(--perio-line);
+    stroke-width: 1;
+    stroke-linejoin: round;
+    vector-effect: non-scaling-stroke;
+  }
+
+  .groove {
+    fill: none;
+    stroke: var(--perio-groove);
+    stroke-width: 1;
+    vector-effect: non-scaling-stroke;
+  }
+
+  .silhouette.ghost .crown,
+  .silhouette.ghost .root {
+    fill: none;
+  }
+
+  .silhouette.ghost .root,
+  .silhouette.ghost .crown-line,
+  .silhouette.ghost .groove {
+    stroke: var(--perio-ghost);
+    opacity: 0.55;
+  }
+
+  .trio {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 1px;
+    flex: 0 0 auto;
+  }
+
+  .cell {
+    position: relative;
+    box-sizing: border-box;
+    width: 100%;
+    height: var(--perio-cell-h);
+    min-width: 0;
+    margin: 0;
+    padding: 7px 0 5px;
+    overflow: hidden;
+    appearance: none;
+    border: 1px solid var(--perio-hairline);
+    border-radius: 3px;
+    background: var(--surface);
+    color: var(--perio-neutral-ink);
+    font-family: var(--font-mono);
+    font-size: 11px;
+    font-weight: 600;
+    line-height: 14px;
+    text-align: center;
+    cursor: pointer;
+  }
+
+  .cell[data-pending='true']::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    border: 2px dashed var(--perio-neutral-ink);
+    border-width: 2px 0;
+    border-radius: 2px;
+    pointer-events: none;
+  }
+
+  .cell:focus {
+    outline: 2px solid var(--perio-focus);
+    outline-offset: 1px;
+    z-index: 2;
+  }
+
+  .cell.picked {
+    outline: 2px solid var(--perio-focus);
+    outline-offset: -2px;
+  }
+
+  .band-neutral {
+    background: var(--perio-neutral);
+    color: var(--perio-neutral-ink);
+  }
+
+  .band-warn {
+    background: var(--perio-warn);
+    color: var(--perio-warn-ink);
+    border-color: var(--perio-warn-line);
+  }
+
+  .band-alert {
+    background: var(--perio-alert);
+    color: var(--perio-alert-ink);
+    border-color: var(--perio-alert-line);
+  }
+
+  .site,
+  .mgd {
+    position: absolute;
+    top: 1px;
+    font-size: 7px;
+    line-height: 8px;
+  }
+
+  .site {
+    left: 0;
+    right: 0;
+    font-weight: 500;
+    letter-spacing: -0.03em;
+    color: var(--perio-site);
+  }
+
+  .mgd {
+    right: 1px;
+    font-weight: 700;
+    color: var(--perio-warn-ink);
+  }
+
+  .depth {
+    display: block;
+    height: 14px;
+    line-height: 14px;
+  }
+
+  .number {
+    flex: 0 0 auto;
+    height: 13px;
+    min-height: 0;
+    overflow: hidden;
+    text-align: center;
+    font-family: var(--font-mono);
+    font-size: 10px;
+    font-weight: 600;
+    line-height: 13px;
+    color: var(--ink);
+    white-space: nowrap;
+  }
+
+  .tooth-change {
+    display: inline-block;
+    height: 13px;
+    margin-left: 0.3em;
+    font-weight: 400;
+    line-height: 13px;
+    vertical-align: top;
+    color: var(--perio-secondary);
+  }
+
+  .tooth-change.blank {
+    margin-left: 0;
+  }
+
+  .column.missing .cell,
+  .cell:disabled {
+    background: var(--perio-missing);
+    color: var(--perio-ghost);
+    border-color: var(--perio-hairline);
+    cursor: default;
+  }
+
+  .mobility {
+    flex: 0 0 auto;
+    text-align: center;
+    font-family: var(--font-mono);
+    font-size: 10px;
+    line-height: 12px;
+    color: var(--perio-secondary);
+  }
+
+  .furc {
+    position: absolute;
+    left: 0;
+    bottom: 1px;
+    font-family: var(--font-mono);
+    font-size: 7px;
+    line-height: 7px;
+    color: var(--perio-secondary);
+  }
+
+  .column.missing .number,
+  .column.missing .site {
+    color: var(--perio-ghost);
+  }
+
+  .strike {
+    position: absolute;
+    z-index: 1;
+    left: 50%;
+    top: 0;
+    bottom: 0;
+    width: 1px;
+    background: var(--chart-missing);
+    pointer-events: none;
+  }
+
+  .bleed {
+    position: absolute;
+    right: 0;
+    bottom: 2px;
+    width: 4px;
+    height: 4px;
+    border-radius: 50%;
+    background: var(--perio-bleed);
+  }
+
+  .bleed.carried {
+    box-sizing: border-box;
+    border: 1.5px solid var(--perio-bleed);
+    background: transparent;
+  }
+
+  .depth.carried,
+  .figure.carried {
+    font-style: italic;
+    color: var(--perio-carried);
+  }
+
+  .pus {
+    position: absolute;
+    left: calc(50% - 2px);
+    bottom: 2px;
+    box-sizing: border-box;
+    width: 4px;
+    height: 4px;
+    border-radius: 50%;
+    border: 1px solid var(--perio-pus);
+    background: transparent;
+  }
+
+  .secondary {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 1px;
+  }
+
+  .figure,
+  .change-slot {
+    min-height: 11px;
+    font-family: var(--font-mono);
+    font-size: 9px;
+    font-weight: 400;
+    line-height: 11px;
+    text-align: center;
+  }
+
+  .figure {
+    display: block;
+    color: var(--perio-secondary);
+  }
+
+  .change-slot {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    border-radius: 2px;
+    color: var(--perio-secondary);
+  }
+
+  .change-slot .dir-mark {
+    flex: 0 0 auto;
+    color: inherit;
+  }
+
+  .change-slot .figure {
+    display: inline-block;
+    flex: 0 0 auto;
+    color: inherit;
+  }
+
+  .change-slot[data-change-direction='improved'],
+  .change-slot[data-change-direction='improved'] .figure,
+  .perio.readonly .change-slot[data-change-direction='improved'],
+  .perio.readonly .change-slot[data-change-direction='improved'] .figure {
+    background: var(--accent-soft);
+    color: var(--accent-ink);
+    box-shadow: inset 0 -1px 0 var(--accent-ink);
+  }
+
+  .change-slot[data-change-direction='worsened'],
+  .change-slot[data-change-direction='worsened'] .figure,
+  .perio.readonly .change-slot[data-change-direction='worsened'],
+  .perio.readonly .change-slot[data-change-direction='worsened'] .figure {
+    background: var(--warn-fill);
+    color: var(--warn-ink);
+    box-shadow: inset 0 -1px 0 var(--warn-ink);
+  }
+
+  .change-slot[data-change-direction='unchanged'] {
+    color: var(--perio-secondary);
+  }
+
+  .surface-observations {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-2);
+    padding: var(--space-1) var(--space-2);
+    background: var(--surface);
+    border: 1px solid var(--hairline);
+    border-radius: var(--radius-card);
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    color: var(--secondary);
+  }
+
+  .surface-obs-item {
+    font-weight: 600;
+  }
+
+  .secondary[data-row='cal'] .figure {
+    font-style: italic;
+  }
+
+  .secondary[data-row='cal'] .figure.inconsistent {
+    font-style: normal;
+    font-weight: 700;
+    color: var(--warn-ink);
+  }
+
+  .column.missing .figure {
+    color: var(--perio-ghost);
+  }
+
+  .perio.readonly {
+    background: var(--perio-readonly-wash);
+    border-radius: 8px;
+  }
+
+  .perio.readonly .cell,
+  .perio.readonly .figure,
+  .perio.readonly .number,
+  .perio.readonly .legend,
+  .perio.readonly .row-labels {
+    color: var(--perio-readonly-ink);
+  }
+
+  .perio.readonly .tooth-change {
+    color: var(--perio-readonly-ink);
+  }
+
+  .perio.readonly .band-warn {
+    background: color-mix(in srgb, var(--perio-warn) 60%, var(--surface));
+  }
+
+  .perio.readonly .band-alert {
+    background: color-mix(in srgb, var(--perio-alert) 60%, var(--surface));
+  }
+
+  .perio.readonly .silhouette {
+    opacity: 0.55;
+  }
+
+  .print-notes {
+    display: none;
+  }
+
+  @media print {
+    .perio,
+    .perio.readonly {
+      --perio-neutral: #fff;
+      --perio-neutral-ink: #000;
+      --perio-warn: #fff;
+      --perio-warn-ink: #000;
+      --perio-warn-line: #888;
+      --perio-alert: #fff;
+      --perio-alert-ink: #000;
+      --perio-alert-line: #000;
+      --perio-bleed: #000;
+      --perio-pus: #000;
+      --perio-secondary: #000;
+      --perio-carried: #000;
+      --perio-hairline: #888;
+      --perio-ghost: #000;
+      --perio-missing: #fff;
+      --perio-site: #000;
+      --perio-readonly-ink: #000;
+      --perio-readonly-wash: #fff;
+      flex: none;
+      overflow: visible;
+      padding: 0;
+      background: #fff;
+      border-radius: 0;
+    }
+
+    .legend-row,
+    .arch {
+      grid-template-columns: 4.5rem repeat(16, minmax(0, 1fr));
+    }
+
+    .row-labels {
+      font-size: 10px;
+    }
+
+    .art,
+    .carried-legend,
+    .perio:not([data-compare='true']) .secondary-legend,
+    .perio:not([data-compare='true']) .formula-legend {
+      display: none;
+    }
+
+    .print-notes {
+      display: block;
+      grid-column: 2 / 18;
+      grid-row: 2;
+      font-family: var(--font-ui);
+      font-size: 10px;
+      line-height: 12px;
+      color: #000;
+    }
+
+    .print-notes p {
+      margin: 0;
+    }
+
+    .cell,
+    .perio.readonly .cell {
+      background: #fff;
+      color: #000;
+      font-weight: 400;
+    }
+
+    .cell:focus,
+    .cell.picked {
+      outline: none;
+    }
+
+    .cell.band-warn,
+    .cell.band-alert {
+      font-weight: 800;
+    }
+
+    .cell.band-alert {
+      border: 2px solid #000;
+      padding: 5px 0;
+    }
+
+    .cell.band-alert .site {
+      top: 0;
+    }
+
+    .depth.carried,
+    .figure.carried {
+      font-style: italic;
+      text-decoration: underline;
+    }
+
+    .bleed {
+      box-sizing: border-box;
+      width: 4px;
+      height: 4px;
+      border: 2px solid #000;
+      background: transparent;
+    }
+
+    .bleed.carried {
+      border-width: 1px;
+    }
+
+    .pus {
+      border-radius: 0;
+      border-color: #000;
+    }
+
+    .strike {
+      width: 0;
+      border-left: 1px solid #000;
+      background: none;
+    }
+
+    .column.missing .cell {
+      background: #fff;
+    }
+
+    .number,
+    .mobility,
+    .furc,
+    .mgd,
+    .row-labels,
+    .legend,
+    .figure,
+    .change-slot,
+    .change-slot[data-change-direction='improved'],
+    .change-slot[data-change-direction='improved'] .figure,
+    .change-slot[data-change-direction='worsened'],
+    .change-slot[data-change-direction='worsened'] .figure,
+    .change-slot[data-change-direction='unchanged'],
+    .perio.readonly .change-slot[data-change-direction='improved'],
+    .perio.readonly .change-slot[data-change-direction='improved'] .figure,
+    .perio.readonly .change-slot[data-change-direction='worsened'],
+    .perio.readonly .change-slot[data-change-direction='worsened'] .figure,
+    .tooth-change {
+      color: #000;
+      background: transparent;
+      box-shadow: none;
+    }
+  }
+</style>

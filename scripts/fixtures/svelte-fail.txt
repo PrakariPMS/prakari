@@ -1,0 +1,5 @@
+> prakari-ui@0.0.0 check
+> svelte-check --tsconfig ./tsconfig.json
+1794404983504 START "ui"
+1794404983505 ERROR "src/zz_broken.ts" 1:14 "Type 'string' is not assignable to type 'number'."
+1794404983505 COMPLETED 257 FILES 1 ERRORS 0 WARNINGS 1 FILES_WITH_PROBLEMS

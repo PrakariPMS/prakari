@@ -1,0 +1,80 @@
+[32m✔ a rust only diff selects the cargo gates and the browser suite and nothing else [90m(1.028833ms)[39m[39m
+[32m✔ each rust path prefix selects the cargo gates [90m(0.149167ms)[39m[39m
+[32m✔ each path the demo server is built from selects the browser suite without the ui gates [90m(0.095084ms)[39m[39m
+[32m✔ a change under crates selects the cargo gates, the browser suite and the lifecycles [90m(0.053834ms)[39m[39m
+[32m✔ a change under tools selects only the cargo gates [90m(0.055875ms)[39m[39m
+[32m✔ the example that builds the browser suite database selects the browser suite [90m(0.03ms)[39m[39m
+[32m✔ the fixture the browser and ui unit tests read selects both of them [90m(0.031625ms)[39m[39m
+[32m✔ the demo source the ui unit tests read selects the ui unit tests and the browser suite but not the ui check [90m(0.029083ms)[39m[39m
+[32m✔ the permissions source the ui unit tests read selects the ui unit tests and the browser suite but not the ui check [90m(0.040417ms)[39m[39m
+[32m✔ a report source under src/reports selects the ui unit tests and a lookalike path does not [90m(0.061542ms)[39m[39m
+[32m✔ other server source does not select the ui unit tests [90m(0.040417ms)[39m[39m
+[32m✔ a diff the suites read nothing from does not select the browser suite [90m(0.038208ms)[39m[39m
+[32m✔ a path that only starts like a server directory does not select the browser suite [90m(0.025666ms)[39m[39m
+[32m✔ a rust tests only diff selects the cargo gates and not the browser suite [90m(0.020958ms)[39m[39m
+[32m✔ a scripts only diff selects its unit tests and not the browser suite [90m(0.019458ms)[39m[39m
+[32m✔ a core only diff plans the cargo gates and then the browser suite without the ui gates [90m(0.040917ms)[39m[39m
+[32m✔ a schema only diff plans the browser suite [90m(0.019958ms)[39m[39m
+[32m✔ no browser still skips the browser suite a core only diff selects and says so [90m(0.069458ms)[39m[39m
+[32m✔ a ui only diff selects the ui gates and nothing else [90m(0.024291ms)[39m[39m
+[32m✔ a diff touching rust and ui selects both [90m(0.018083ms)[39m[39m
+[32m✔ a docs only diff selects no gate [90m(0.02ms)[39m[39m
+[32m✔ an empty diff selects no gate [90m(0.017125ms)[39m[39m
+[32m✔ a change to the gate script selects its own unit tests [90m(0.015916ms)[39m[39m
+[32m✔ a scanned ui source diff plans gate self instead of scripts unit and no browser does not skip it [90m(0.093667ms)[39m[39m
+[32m✔ a scripts diff, a combined scripts and ui diff, or all plans scripts unit without gate self [90m(0.032292ms)[39m[39m
+[32m✔ a svelte only or docs only diff plans neither scripts unit nor gate self [90m(0.024583ms)[39m[39m
+[32m✔ a desktop only diff selects the desktop shell tests and nothing else [90m(0.040875ms)[39m[39m
+[32m✔ each desktop path selects the desktop shell tests and a path that only starts like it does not [90m(0.024167ms)[39m[39m
+[32m✔ the desktop shell tests run after the browser suite and before the scripts unit tests [90m(0.020875ms)[39m[39m
+[32m✔ no browser does not skip the desktop shell tests [90m(0.022792ms)[39m[39m
+[32m✔ a tree without desktop node_modules fails the desktop gate naming the commands to run [90m(0.413125ms)[39m[39m
+[32m✔ a tree without the electron binary fails the desktop gate naming the command to run [90m(0.353417ms)[39m[39m
+[32m✔ a tree with neither a built ui nor ui node_modules fails the desktop gate naming the command to run [90m(0.704542ms)[39m[39m
+[32m✔ a tree with electron and either a built ui or ui node_modules has nothing missing for the desktop gate [90m(0.852209ms)[39m[39m
+[32m✔ each path the behaviour map reads selects the scenario check and not the desktop tests [90m(0.029333ms)[39m[39m
+[32m✔ a path that only starts like a behaviour map path does not select the scenario check [90m(0.018041ms)[39m[39m
+[32m✔ no browser does not skip the scenario check [90m(0.023ms)[39m[39m
+[32m✔ the scenario check passes on the repository map with one summary line [90m(46.023333ms)[39m[39m
+[32m✔ each path the lifecycle registry reads selects the lifecycle check and not the desktop tests [90m(0.055792ms)[39m[39m
+[32m✔ a path that only starts like a lifecycle registry path does not select the lifecycle check [90m(0.033834ms)[39m[39m
+[32m✔ no browser does not skip the lifecycle check [90m(0.025167ms)[39m[39m
+[32m✔ the lifecycle check passes on the repository registry with one summary line [90m(36.241042ms)[39m[39m
+[32m✔ a failing lifecycle check prints one line per problem then lifecycles FAILED [90m(0.212625ms)[39m[39m
+[32m✔ all selects every gate whatever the diff [90m(0.024417ms)[39m[39m
+[32m✔ a path that only starts like a gate directory does not select it [90m(0.021625ms)[39m[39m
+[32m✔ cargo counts are listed per test binary and empty binaries are omitted [90m(0.292292ms)[39m[39m
+[32m✔ cargo counts report a failing binary and an ignored test [90m(0.049ms)[39m[39m
+[32m✔ cargo output without any test result line parses to no binaries [90m(0.015792ms)[39m[39m
+[32m✔ the cargo test gate line states pass, fail and ignored counts [90m(0.0605ms)[39m[39m
+[32m✔ the cargo test gate passes only with no failure and no ignored test [90m(0.08ms)[39m[39m
+[32m✔ clippy diagnostics are counted from a denied-warnings run and from a plain run [90m(0.118334ms)[39m[39m
+[32m✔ node test counts read pass, fail and skipped from a clean run [90m(0.09975ms)[39m[39m
+[32m✔ node test counts read a failure and a skipped test [90m(0.077959ms)[39m[39m
+[32m✔ node test output without a summary parses to nothing [90m(0.037667ms)[39m[39m
+[32m✔ gate self output parses pass, failure and zero-test runs and rejects failure or zero tests [90m(0.125542ms)[39m[39m
+[32m✔ svelte check counts read files, errors and warnings [90m(0.103208ms)[39m[39m
+[32m✔ browser counts read passed and failed files from the run summary [90m(0.119125ms)[39m[39m
+[32m✔ a tree changed by export-types is detected even when it was already dirty [90m(0.022042ms)[39m[39m
+[32m✔ the verdict passes when every gate is ok and names every failing gate otherwise [90m(0.017666ms)[39m[39m
+[32m✔ a run with no gate selected passes and says nothing ran [90m(0.020792ms)[39m[39m
+[32m✔ the plan lists the cargo gates in order, the isolated rules check right after build and the export-types check last [90m(0.014959ms)[39m[39m
+[32m✔ a plan runs each ui gate only for the input it reads [90m(0.017083ms)[39m[39m
+[32m✔ the plan runs the ui gates then the browser suite [90m(0.013209ms)[39m[39m
+[32m✔ arguments accept all and no-browser and reject anything else [90m(0.134792ms)[39m[39m
+[32m✔ a skipped browser suite is reported as skipped and does not fail the gate [90m(0.020917ms)[39m[39m
+[32m✔ a skipped node test fails the unit gate like a broken one [90m(0.039292ms)[39m[39m
+[32m✔ a command output keeps stdout and stderr in the order they were written [90m(6.439458ms)[39m[39m
+[32m✔ every file the rust sources include or read selects the cargo gates [90m(10.43425ms)[39m[39m
+[32m✔ a rust file moved out of src is still listed as a changed path [90m(51.200125ms)[39m[39m
+[32m✔ a branch with no diff against main says so instead of passing silently [90m(0.046875ms)[39m[39m
+[32m✔ every file outside ui that the ui sources and browser harness read selects the suite that reads it [90m(15.557125ms)[39m[39m
+[32m✔ isScannedUiSource matches every file uiFiles scans and rejects excluded or non-scanned paths [90m(1.534709ms)[39m[39m
+[34mℹ tests 72[39m
+[34mℹ suites 0[39m
+[34mℹ pass 72[39m
+[34mℹ fail 0[39m
+[34mℹ cancelled 0[39m
+[34mℹ skipped 0[39m
+[34mℹ todo 0[39m
+[34mℹ duration_ms 212.525125[39m

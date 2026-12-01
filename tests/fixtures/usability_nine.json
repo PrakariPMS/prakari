@@ -1,0 +1,945 @@
+{
+  "ids": {
+    "chart_id": "chart-1",
+    "provider_id": "prov-1",
+    "office_id": "office-1",
+    "code_edition": "ph-edition",
+    "today": "2026-11-03"
+  },
+  "codes": {
+    "root_canal": {
+      "id": "fx-root-canal",
+      "code": "FX1",
+      "label": "root canal",
+      "treatment_area": "tooth",
+      "chart_effect": "root_canal"
+    },
+    "bridge_retainer": {
+      "id": "fx-bridge-retainer",
+      "code": "FX2",
+      "label": "retainer",
+      "treatment_area": "tooth",
+      "chart_effect": "bridge_retainer"
+    },
+    "bridge_pontic": {
+      "id": "fx-bridge-pontic",
+      "code": "FX3",
+      "label": "pontic",
+      "treatment_area": "tooth",
+      "chart_effect": "pontic"
+    }
+  },
+  "tasks": [
+    {
+      "number": 1,
+      "title": "Record tooth 28 as missing",
+      "menu": {
+        "path": [
+          "click #28",
+          "Missing"
+        ],
+        "check": "task 1: Record tooth 28 as missing > the menu path produces the same payloads as the quick line"
+      },
+      "variants": [
+        {
+          "name": "m 28 and 28 missing",
+          "setup": [],
+          "steps": [
+            {
+              "lines": [
+                "m 28",
+                "28 missing"
+              ],
+              "context": {},
+              "payload": {
+                "command": "record_finding",
+                "input": {
+                  "chart_id": "chart-1",
+                  "finding_type": "missing",
+                  "observed_on": "2026-11-03",
+                  "target": {
+                    "numbering_system": "universal",
+                    "tooth": "28",
+                    "surfaces": null,
+                    "region_kind": null,
+                    "region": null
+                  },
+                  "material": null,
+                  "alloy": null,
+                  "label": null,
+                  "missing_reason": null
+                }
+              }
+            }
+          ],
+          "chart_state": {
+            "teeth": {
+              "28": {
+                "presence": "missing",
+                "missing_reason": null,
+                "layers": [],
+                "surfaces": {}
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "number": 2,
+      "title": "MOD caries on #2",
+      "menu": {
+        "path": [
+          "click #2",
+          "Condition",
+          "Caries",
+          "M O D"
+        ],
+        "check": "task 2: MOD caries on #2 > the menu path produces the same payloads as the quick line"
+      },
+      "variants": [
+        {
+          "name": "c 2 mod caries",
+          "setup": [],
+          "steps": [
+            {
+              "lines": [
+                "c 2 mod caries"
+              ],
+              "context": {},
+              "payload": {
+                "command": "record_finding",
+                "input": {
+                  "chart_id": "chart-1",
+                  "finding_type": "caries",
+                  "observed_on": "2026-11-03",
+                  "target": {
+                    "numbering_system": "universal",
+                    "tooth": "2",
+                    "surfaces": "MOD",
+                    "region_kind": null,
+                    "region": null
+                  },
+                  "material": null,
+                  "alloy": null,
+                  "label": null,
+                  "missing_reason": null
+                }
+              }
+            }
+          ],
+          "chart_state": {
+            "teeth": {
+              "2": {
+                "presence": "erupted",
+                "missing_reason": null,
+                "layers": [],
+                "surfaces": {
+                  "mesial": [
+                    {
+                      "kind": "caries",
+                      "legend": "condition",
+                      "material": null,
+                      "alloy": null
+                    }
+                  ],
+                  "occlusal_incisal": [
+                    {
+                      "kind": "caries",
+                      "legend": "condition",
+                      "material": null,
+                      "alloy": null
+                    }
+                  ],
+                  "distal": [
+                    {
+                      "kind": "caries",
+                      "legend": "condition",
+                      "material": null,
+                      "alloy": null
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "number": 3,
+      "title": "Existing MO amalgam on #14",
+      "menu": {
+        "path": [
+          "click #14",
+          "Existing",
+          "Restoration",
+          "Amalgam",
+          "M O"
+        ],
+        "check": "task 3: Existing MO amalgam on #14 > the menu path produces the same payloads as the quick line"
+      },
+      "variants": [
+        {
+          "name": "e 14 mo amalgam and e 14 mo a",
+          "setup": [],
+          "steps": [
+            {
+              "lines": [
+                "e 14 mo amalgam",
+                "e 14 mo a"
+              ],
+              "context": {},
+              "payload": {
+                "command": "record_finding",
+                "input": {
+                  "chart_id": "chart-1",
+                  "finding_type": "existing_restoration",
+                  "observed_on": "2026-11-03",
+                  "target": {
+                    "numbering_system": "universal",
+                    "tooth": "14",
+                    "surfaces": "MO",
+                    "region_kind": null,
+                    "region": null
+                  },
+                  "material": "amalgam",
+                  "alloy": null,
+                  "label": null,
+                  "missing_reason": null
+                }
+              }
+            }
+          ],
+          "chart_state": {
+            "teeth": {
+              "14": {
+                "presence": "erupted",
+                "missing_reason": null,
+                "layers": [],
+                "surfaces": {
+                  "mesial": [
+                    {
+                      "kind": "restoration",
+                      "legend": "existing",
+                      "material": "amalgam",
+                      "alloy": null
+                    }
+                  ],
+                  "occlusal_incisal": [
+                    {
+                      "kind": "restoration",
+                      "legend": "existing",
+                      "material": "amalgam",
+                      "alloy": null
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "number": 4,
+      "title": "Existing PFM crown on #19",
+      "menu": {
+        "path": [
+          "click #19",
+          "Existing",
+          "Crown",
+          "PFM"
+        ],
+        "check": "task 4: Existing PFM crown on #19 > the menu path produces the same payloads as the quick line"
+      },
+      "variants": [
+        {
+          "name": "e 19 crown pfm",
+          "setup": [],
+          "steps": [
+            {
+              "lines": [
+                "e 19 crown pfm"
+              ],
+              "context": {},
+              "payload": {
+                "command": "record_finding",
+                "input": {
+                  "chart_id": "chart-1",
+                  "finding_type": "existing_crown",
+                  "observed_on": "2026-11-03",
+                  "target": {
+                    "numbering_system": "universal",
+                    "tooth": "19",
+                    "surfaces": null,
+                    "region_kind": null,
+                    "region": null
+                  },
+                  "material": "porcelain_fused_to_metal",
+                  "alloy": null,
+                  "label": null,
+                  "missing_reason": null
+                }
+              }
+            }
+          ],
+          "chart_state": {
+            "teeth": {
+              "19": {
+                "presence": "erupted",
+                "missing_reason": null,
+                "layers": [
+                  {
+                    "kind": "crown",
+                    "legend": "existing",
+                    "material": "porcelain_fused_to_metal",
+                    "alloy": null
+                  }
+                ],
+                "surfaces": {}
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "number": 5,
+      "title": "Proposed root canal on #18",
+      "menu": {
+        "path": [
+          "click #18",
+          "Plan",
+          "Root canal"
+        ],
+        "check": "task 5: Proposed root canal on #18 > the menu path produces the same payloads as the quick line"
+      },
+      "variants": [
+        {
+          "name": "18 rc",
+          "setup": [],
+          "steps": [
+            {
+              "lines": [
+                "18 rc"
+              ],
+              "context": {},
+              "payload": {
+                "command": "plan_items",
+                "items": [
+                  {
+                    "procedure_code_id": "fx-root-canal",
+                    "phase": 1,
+                    "target": {
+                      "numbering_system": "universal",
+                      "tooth": "18",
+                      "surfaces": null,
+                      "region_kind": null,
+                      "region": null
+                    },
+                    "material": null,
+                    "alloy": null
+                  }
+                ]
+              }
+            }
+          ],
+          "chart_state": {
+            "teeth": {
+              "18": {
+                "presence": "erupted",
+                "missing_reason": null,
+                "layers": [
+                  {
+                    "kind": "root_canal",
+                    "legend": "planned",
+                    "material": null,
+                    "alloy": null
+                  }
+                ],
+                "surfaces": {}
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "number": 6,
+      "title": "Proposed PFM bridge, pontic #21, abutments #20 and #22",
+      "menu": {
+        "path": [
+          "Shift+click #20-#22",
+          "Plan",
+          "Bridge",
+          "PFM",
+          "High noble"
+        ],
+        "check": "task 6: Proposed PFM bridge, pontic #21, abutments #20 and #22 > the menu path produces the same payloads as the quick line"
+      },
+      "variants": [
+        {
+          "name": "20-22 b pfm high-noble",
+          "setup": [],
+          "steps": [
+            {
+              "lines": [
+                "20-22 b pfm high-noble"
+              ],
+              "context": {},
+              "payload": {
+                "command": "plan_items",
+                "items": [
+                  {
+                    "procedure_code_id": "fx-bridge-retainer",
+                    "phase": 1,
+                    "target": {
+                      "numbering_system": "universal",
+                      "tooth": "20",
+                      "surfaces": null,
+                      "region_kind": null,
+                      "region": null
+                    },
+                    "material": "porcelain_fused_to_metal",
+                    "alloy": "high_noble"
+                  },
+                  {
+                    "procedure_code_id": "fx-bridge-pontic",
+                    "phase": 1,
+                    "target": {
+                      "numbering_system": "universal",
+                      "tooth": "21",
+                      "surfaces": null,
+                      "region_kind": null,
+                      "region": null
+                    },
+                    "material": "porcelain_fused_to_metal",
+                    "alloy": "high_noble"
+                  },
+                  {
+                    "procedure_code_id": "fx-bridge-retainer",
+                    "phase": 1,
+                    "target": {
+                      "numbering_system": "universal",
+                      "tooth": "22",
+                      "surfaces": null,
+                      "region_kind": null,
+                      "region": null
+                    },
+                    "material": "porcelain_fused_to_metal",
+                    "alloy": "high_noble"
+                  }
+                ]
+              }
+            }
+          ],
+          "chart_state": {
+            "teeth": {
+              "20": {
+                "presence": "erupted",
+                "missing_reason": null,
+                "layers": [
+                  {
+                    "kind": "bridge_retainer",
+                    "legend": "planned",
+                    "material": "porcelain_fused_to_metal",
+                    "alloy": "high_noble"
+                  }
+                ],
+                "surfaces": {}
+              },
+              "21": {
+                "presence": "erupted",
+                "missing_reason": null,
+                "layers": [
+                  {
+                    "kind": "pontic",
+                    "legend": "planned",
+                    "material": "porcelain_fused_to_metal",
+                    "alloy": "high_noble"
+                  }
+                ],
+                "surfaces": {}
+              },
+              "22": {
+                "presence": "erupted",
+                "missing_reason": null,
+                "layers": [
+                  {
+                    "kind": "bridge_retainer",
+                    "legend": "planned",
+                    "material": "porcelain_fused_to_metal",
+                    "alloy": "high_noble"
+                  }
+                ],
+                "surfaces": {}
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "number": 7,
+      "title": "2 mm pocket depths for teeth 1-8",
+      "menu": {
+        "path": [
+          "Perio tab",
+          "select 1-8",
+          "type 2 per site"
+        ],
+        "check": "task 7: 2 mm pocket depths for teeth 1-8 > the menu path produces the same payloads as the quick line"
+      },
+      "variants": [
+        {
+          "name": "1-8 b 2 then 1-8 l 2",
+          "setup": [],
+          "steps": [
+            {
+              "lines": [
+                "1-8 b 2"
+              ],
+              "context": {
+                "perioTab": true
+              },
+              "payload": {
+                "command": "record_perio_readings",
+                "input": {
+                  "chart_id": "chart-1",
+                  "exam_on": "2026-11-03",
+                  "entries": [
+                    {
+                      "teeth": {
+                        "first": 1,
+                        "last": 8
+                      },
+                      "sites": [
+                        "DB",
+                        "B",
+                        "MB"
+                      ],
+                      "depth_mm": 2,
+                      "bleeding": null,
+                      "fill_empty_only": true
+                    }
+                  ]
+                }
+              },
+              "binds": {
+                "exam_id": "E1"
+              }
+            },
+            {
+              "lines": [
+                "1-8 l 2"
+              ],
+              "context": {
+                "perioTab": true
+              },
+              "payload": {
+                "command": "record_perio_readings",
+                "input": {
+                  "chart_id": "chart-1",
+                  "exam_on": "2026-11-03",
+                  "entries": [
+                    {
+                      "teeth": {
+                        "first": 1,
+                        "last": 8
+                      },
+                      "sites": [
+                        "DL",
+                        "L",
+                        "ML"
+                      ],
+                      "depth_mm": 2,
+                      "bleeding": null,
+                      "fill_empty_only": true
+                    }
+                  ]
+                }
+              }
+            }
+          ],
+          "perio": {
+            "site_count": 48,
+            "readings": [
+              {
+                "teeth": [
+                  1,
+                  8
+                ],
+                "sites": [
+                  "DB",
+                  "B",
+                  "MB",
+                  "DL",
+                  "L",
+                  "ML"
+                ],
+                "depth_mm": 2,
+                "bleeding": false
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "number": 8,
+      "title": "Bleeding on #12 buccal",
+      "menu": {
+        "path": [
+          "Perio tab",
+          "#12",
+          "DB, B, MB",
+          "Bleeding"
+        ],
+        "check": "task 8: Bleeding on #12 buccal > the menu path produces the same payloads as the quick line"
+      },
+      "variants": [
+        {
+          "name": "12 b bop",
+          "setup": [],
+          "steps": [
+            {
+              "lines": [
+                "12 b bop"
+              ],
+              "context": {
+                "perioTab": true
+              },
+              "payload": {
+                "command": "record_perio_readings",
+                "input": {
+                  "chart_id": "chart-1",
+                  "exam_on": "2026-11-03",
+                  "entries": [
+                    {
+                      "teeth": {
+                        "first": 12,
+                        "last": 12
+                      },
+                      "sites": [
+                        "DB",
+                        "B",
+                        "MB"
+                      ],
+                      "depth_mm": null,
+                      "bleeding": true,
+                      "fill_empty_only": true
+                    }
+                  ]
+                }
+              }
+            }
+          ],
+          "perio": {
+            "site_count": 3,
+            "readings": [
+              {
+                "teeth": [
+                  12,
+                  12
+                ],
+                "sites": [
+                  "DB",
+                  "B",
+                  "MB"
+                ],
+                "depth_mm": null,
+                "bleeding": true
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "number": 9,
+      "title": "Delete the MO amalgam on #14",
+      "menu": {
+        "path": [
+          "right-click the entry",
+          "Undo"
+        ],
+        "check": "task 9: Delete the MO amalgam on #14 > the menu path produces the same payloads as the quick line"
+      },
+      "variants": [
+        {
+          "name": "last entry by the user is undone",
+          "setup": [
+            {
+              "lines": [
+                "e 14 mo amalgam"
+              ],
+              "context": {},
+              "payload": {
+                "command": "record_finding",
+                "input": {
+                  "chart_id": "chart-1",
+                  "finding_type": "existing_restoration",
+                  "observed_on": "2026-11-03",
+                  "target": {
+                    "numbering_system": "universal",
+                    "tooth": "14",
+                    "surfaces": "MO",
+                    "region_kind": null,
+                    "region": null
+                  },
+                  "material": "amalgam",
+                  "alloy": null,
+                  "label": null,
+                  "missing_reason": null
+                }
+              },
+              "binds": {
+                "finding_id": "F1",
+                "command_id": "C1"
+              }
+            }
+          ],
+          "steps": [
+            {
+              "lines": [
+                "delete 14 mo amalgam"
+              ],
+              "context": {
+                "entries": [
+                  {
+                    "stream": {
+                      "finding": "F1"
+                    },
+                    "commandId": "C1",
+                    "tooth": "14",
+                    "surfaces": "MO",
+                    "kind": "existing_restoration",
+                    "material": "amalgam",
+                    "label": "amalgam restoration MO #14",
+                    "isLastByUser": true
+                  }
+                ]
+              },
+              "payload": {
+                "command": "undo",
+                "undone_command_id": "C1",
+                "reason": "Undone from the chart quick line"
+              }
+            }
+          ],
+          "chart_state_after_setup": {
+            "teeth": {
+              "14": {
+                "presence": "erupted",
+                "missing_reason": null,
+                "layers": [],
+                "surfaces": {
+                  "mesial": [
+                    {
+                      "kind": "restoration",
+                      "legend": "existing",
+                      "material": "amalgam",
+                      "alloy": null
+                    }
+                  ],
+                  "occlusal_incisal": [
+                    {
+                      "kind": "restoration",
+                      "legend": "existing",
+                      "material": "amalgam",
+                      "alloy": null
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "chart_state": {
+            "teeth": {
+              "14": {
+                "presence": "erupted",
+                "missing_reason": null,
+                "layers": [],
+                "surfaces": {}
+              }
+            }
+          }
+        },
+        {
+          "name": "older entry is entered in error with a reason",
+          "setup": [
+            {
+              "lines": [
+                "e 14 mo amalgam"
+              ],
+              "context": {},
+              "payload": {
+                "command": "record_finding",
+                "input": {
+                  "chart_id": "chart-1",
+                  "finding_type": "existing_restoration",
+                  "observed_on": "2026-11-03",
+                  "target": {
+                    "numbering_system": "universal",
+                    "tooth": "14",
+                    "surfaces": "MO",
+                    "region_kind": null,
+                    "region": null
+                  },
+                  "material": "amalgam",
+                  "alloy": null,
+                  "label": null,
+                  "missing_reason": null
+                }
+              },
+              "binds": {
+                "finding_id": "F1",
+                "command_id": "C1"
+              }
+            },
+            {
+              "lines": [
+                "c 14 do caries"
+              ],
+              "context": {},
+              "payload": {
+                "command": "record_finding",
+                "input": {
+                  "chart_id": "chart-1",
+                  "finding_type": "caries",
+                  "observed_on": "2026-11-03",
+                  "target": {
+                    "numbering_system": "universal",
+                    "tooth": "14",
+                    "surfaces": "OD",
+                    "region_kind": null,
+                    "region": null
+                  },
+                  "material": null,
+                  "alloy": null,
+                  "label": null,
+                  "missing_reason": null
+                }
+              },
+              "binds": {
+                "finding_id": "F2",
+                "command_id": "C2"
+              }
+            }
+          ],
+          "steps": [
+            {
+              "lines": [
+                "delete 14 mo amalgam reason entered on the wrong patient"
+              ],
+              "context": {
+                "entries": [
+                  {
+                    "stream": {
+                      "finding": "F2"
+                    },
+                    "commandId": "C2",
+                    "tooth": "14",
+                    "surfaces": "OD",
+                    "kind": "caries",
+                    "material": null,
+                    "label": "caries OD #14",
+                    "isLastByUser": true
+                  },
+                  {
+                    "stream": {
+                      "finding": "F1"
+                    },
+                    "commandId": "C1",
+                    "tooth": "14",
+                    "surfaces": "MO",
+                    "kind": "existing_restoration",
+                    "material": "amalgam",
+                    "label": "amalgam restoration MO #14",
+                    "isLastByUser": false
+                  }
+                ]
+              },
+              "payload": {
+                "command": "enter_in_error",
+                "stream": {
+                  "finding": "F1"
+                },
+                "reason": "entered on the wrong patient"
+              }
+            }
+          ],
+          "chart_state_after_setup": {
+            "teeth": {
+              "14": {
+                "presence": "erupted",
+                "missing_reason": null,
+                "layers": [],
+                "surfaces": {
+                  "mesial": [
+                    {
+                      "kind": "restoration",
+                      "legend": "existing",
+                      "material": "amalgam",
+                      "alloy": null
+                    }
+                  ],
+                  "occlusal_incisal": [
+                    {
+                      "kind": "restoration",
+                      "legend": "existing",
+                      "material": "amalgam",
+                      "alloy": null
+                    },
+                    {
+                      "kind": "caries",
+                      "legend": "condition",
+                      "material": null,
+                      "alloy": null
+                    }
+                  ],
+                  "distal": [
+                    {
+                      "kind": "caries",
+                      "legend": "condition",
+                      "material": null,
+                      "alloy": null
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "chart_state": {
+            "teeth": {
+              "14": {
+                "presence": "erupted",
+                "missing_reason": null,
+                "layers": [],
+                "surfaces": {
+                  "occlusal_incisal": [
+                    {
+                      "kind": "caries",
+                      "legend": "condition",
+                      "material": null,
+                      "alloy": null
+                    }
+                  ],
+                  "distal": [
+                    {
+                      "kind": "caries",
+                      "legend": "condition",
+                      "material": null,
+                      "alloy": null
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,98 @@
+use axum::Json;
+use axum::extract::State;
+use axum::extract::rejection::JsonRejection;
+use prakari::commands::{CommandError, CommandRequest, Reader};
+use prakari::ids::new_ulid;
+use prakari::practice_preferences::{self, PracticePreferenceError};
+
+use super::{ApiError, AppState, Authenticated, payload_hash};
+use crate::payload::{MenuOverlayPayload, SetMenuOverlayRequest};
+
+pub(super) async fn read_menu_overlay(
+    State(app): State<AppState>,
+    caller: Authenticated,
+) -> Result<Json<MenuOverlayPayload>, ApiError> {
+    let user_id = caller.user_id;
+    let payload = app
+        .store
+        .call(move |db| {
+            let reader = Reader { user_id: &user_id };
+            let raw = practice_preferences::command_menu_overlay(db, &reader)
+                .map_err(menu_overlay_failure)?;
+            overlay_payload(raw)
+        })
+        .await
+        .map_err(ApiError::internal)??;
+    Ok(Json(payload))
+}
+
+pub(super) async fn post_menu_overlay(
+    State(app): State<AppState>,
+    caller: Authenticated,
+    body: Result<Json<SetMenuOverlayRequest>, JsonRejection>,
+) -> Result<Json<MenuOverlayPayload>, ApiError> {
+    let Json(body) = body.map_err(|_| ApiError::MalformedBody)?;
+    if matches!(body.idempotency_key.as_deref(), Some("")) {
+        return Err(ApiError::EmptyIdempotencyKey);
+    }
+    let user_id = caller.user_id;
+    let payload = app
+        .store
+        .call(move |db| {
+            let request_hash = payload_hash(&body)?;
+            let idempotency_key = match body.idempotency_key {
+                Some(key) => key,
+                None => new_ulid(db).map_err(ApiError::internal)?,
+            };
+            let request = CommandRequest {
+                user_id: &user_id,
+                idempotency_key: &idempotency_key,
+                request_hash: &request_hash,
+            };
+            let serialized = match body.overlay {
+                Some(value) => Some(serde_json::to_string(&value).map_err(ApiError::internal)?),
+                None => None,
+            };
+            let stored =
+                practice_preferences::set_command_menu_overlay(db, &request, serialized.as_deref())
+                    .map_err(menu_overlay_failure)?;
+            overlay_payload(stored)
+        })
+        .await
+        .map_err(ApiError::internal)??;
+    Ok(Json(payload))
+}
+
+fn overlay_payload(raw: Option<String>) -> Result<MenuOverlayPayload, ApiError> {
+    let overlay = match raw {
+        Some(text) => Some(serde_json::from_str(&text).map_err(ApiError::internal)?),
+        None => None,
+    };
+    Ok(MenuOverlayPayload { overlay })
+}
+
+fn menu_overlay_failure(failure: CommandError) -> ApiError {
+    match failure {
+        CommandError::SystemUser | CommandError::UnknownUser | CommandError::Deactivated => {
+            ApiError::Unauthenticated
+        }
+        CommandError::Forbidden { .. } => ApiError::Forbidden,
+        CommandError::IdempotencyKeyReused { .. } => ApiError::Conflict("idempotency_key_reused"),
+        CommandError::OfflineClockSkewExceeded {
+            office_pc_id,
+            skew_ms,
+            limit_ms,
+        } => ApiError::offline_clock_skew_exceeded(office_pc_id, skew_ms, limit_ms),
+        CommandError::PracticePreference(PracticePreferenceError::InvalidOverlayJson) => {
+            ApiError::InvalidMenuOverlay("Menu overlay must be valid JSON.".to_string())
+        }
+        CommandError::PracticePreference(PracticePreferenceError::OverlayNotObject) => {
+            ApiError::InvalidMenuOverlay("Menu overlay must be a JSON object.".to_string())
+        }
+        CommandError::PracticePreference(PracticePreferenceError::OverlayTooLarge {
+            limit,
+            ..
+        }) => ApiError::InvalidMenuOverlay(format!("Menu overlay exceeds the {limit}-byte limit.")),
+        other => ApiError::internal(other),
+    }
+}

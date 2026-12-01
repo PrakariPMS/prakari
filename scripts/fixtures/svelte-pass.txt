@@ -1,0 +1,6 @@
+
+> prakari-ui@0.0.0 check
+> svelte-check --tsconfig ./tsconfig.json
+
+1794404879053 START "ui"
+1794404879054 COMPLETED 256 FILES 0 ERRORS 0 WARNINGS 0 FILES_WITH_PROBLEMS

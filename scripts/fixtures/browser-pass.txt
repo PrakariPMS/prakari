@@ -1,0 +1,6 @@
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 31162.093959
+PASS command-bar.test.ts 32.1s
+PASS environment.test.ts 15.3s
+2 passed, 0 failed of 2 files in 34.7s

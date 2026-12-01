@@ -1,0 +1,22 @@
+/target
+
+# SQLite database files
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+
+# macOS Finder metadata
+.DS_Store
+
+# UI
+ui/node_modules
+ui/dist
+ui/test-results
+ui/browser-tests/artifacts
+
+# Desktop
+desktop/node_modules
+desktop/test-results
+
+# Real practice data (PHI) — never commit
+/sample_data/

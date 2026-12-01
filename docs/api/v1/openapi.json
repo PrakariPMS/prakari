@@ -1,0 +1,218 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Prakari Practice Management API",
+    "version": "1.0.0",
+    "description": "Documented, versioned HTTP API for practice integrations, analytics feeds, imaging bridges, and idempotent scheduling and payment writes. Clients authenticate with scoped Bearer tokens rather than shared administrator logins. Every response carries X-Prakari-Api-Version and X-Prakari-Environment headers. Reads and writes are rate limited and logged per client; writes require an idempotency_key so retries never create duplicate appointments, payments, or images."
+  },
+  "servers": [
+    {
+      "url": "/api/v1",
+      "description": "Production API v1 (tokens prefixed pk_live_)"
+    },
+    {
+      "url": "/api/v1",
+      "description": "Sandbox API v1 (tokens prefixed pk_sandbox_, X-Prakari-Environment: sandbox)"
+    }
+  ],
+  "components": {
+    "securitySchemes": {
+      "bearerAuth": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "Prakari scoped API client token (pk_live_... or pk_sandbox_...)",
+        "description": "Scoped API client credentials issued by a security.admin user. Each client is restricted to its granted permission scopes and optional office_id."
+      }
+    },
+    "headers": {
+      "X-Prakari-Api-Version": {
+        "description": "Major API version serving the response",
+        "schema": { "type": "string", "const": "1" }
+      },
+      "X-Prakari-Environment": {
+        "description": "Client environment (production or sandbox)",
+        "schema": { "type": "string", "enum": ["production", "sandbox"] }
+      },
+      "Retry-After": {
+        "description": "Seconds until the sliding rate-limit window allows another request",
+        "schema": { "type": "integer", "minimum": 1 }
+      }
+    }
+  },
+  "paths": {
+    "/openapi.json": {
+      "get": {
+        "operationId": "getOpenApiSpec",
+        "summary": "Read the published API v1 OpenAPI reference",
+        "responses": {
+          "200": { "description": "OpenAPI 3.1.0 specification document" }
+        }
+      }
+    },
+    "/sandbox/status": {
+      "get": {
+        "operationId": "getSandboxStatus",
+        "summary": "Verify scoped client credentials, environment (sandbox or production), and remaining rate-limit budget",
+        "security": [{ "bearerAuth": [] }],
+        "responses": {
+          "200": { "description": "Authenticated client metadata, scopes, environment, and rate-limit window status" },
+          "401": { "description": "Missing, invalid, or revoked bearer token" },
+          "429": { "description": "Per-client rate limit exceeded (includes Retry-After header)" }
+        }
+      }
+    },
+    "/production": {
+      "get": {
+        "operationId": "listProduction",
+        "summary": "Read provider production summary (gross, adjustments, net) for a date range",
+        "security": [{ "bearerAuth": ["report.production"] }],
+        "parameters": [
+          { "name": "from", "in": "query", "required": true, "schema": { "type": "string", "format": "date" } },
+          { "name": "to", "in": "query", "required": true, "schema": { "type": "string", "format": "date" } },
+          { "name": "office_id", "in": "query", "required": false, "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": { "description": "Provider production figures in cents" },
+          "400": { "description": "Invalid date or query parameter" },
+          "401": { "description": "Unauthenticated or revoked token" },
+          "403": { "description": "Client lacks report.production scope or office access" },
+          "429": { "description": "Per-client rate limit exceeded" }
+        }
+      }
+    },
+    "/appointments": {
+      "get": {
+        "operationId": "listAppointments",
+        "summary": "Read scheduled appointments for a date range",
+        "security": [{ "bearerAuth": ["schedule.view"] }],
+        "parameters": [
+          { "name": "from", "in": "query", "required": true, "schema": { "type": "string", "format": "date" } },
+          { "name": "to", "in": "query", "required": true, "schema": { "type": "string", "format": "date" } },
+          { "name": "office_id", "in": "query", "required": false, "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": { "description": "Appointments within the requested range" },
+          "400": { "description": "Invalid date or query parameter" },
+          "401": { "description": "Unauthenticated or revoked token" },
+          "403": { "description": "Client lacks schedule.view scope or office access" },
+          "429": { "description": "Per-client rate limit exceeded" }
+        }
+      },
+      "post": {
+        "operationId": "createAppointment",
+        "summary": "Book an appointment idempotently using idempotency_key",
+        "security": [{ "bearerAuth": ["schedule.book"] }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["idempotency_key", "office_id", "patient_id", "starts_local", "ends_local"],
+                "properties": {
+                  "idempotency_key": { "type": "string", "minLength": 1 },
+                  "office_id": { "type": "string" },
+                  "patient_id": { "type": "string" },
+                  "operatory_id": { "type": "string" },
+                  "provider_id": { "type": "string" },
+                  "starts_local": { "type": "string" },
+                  "ends_local": { "type": "string" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": { "description": "Appointment booked (or replayed idempotently for the same idempotency_key)" },
+          "401": { "description": "Unauthenticated or revoked token" },
+          "403": { "description": "Client lacks schedule.book scope or office access" },
+          "409": { "description": "Slot conflict or idempotency_key reused with different body" },
+          "429": { "description": "Per-client rate limit exceeded" }
+        }
+      }
+    },
+    "/payments": {
+      "post": {
+        "operationId": "createPayment",
+        "summary": "Record a patient payment idempotently using idempotency_key",
+        "security": [{ "bearerAuth": ["money.receive"] }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["idempotency_key", "patient_id", "tender", "amount_cents"],
+                "properties": {
+                  "idempotency_key": { "type": "string", "minLength": 1 },
+                  "patient_id": { "type": "string" },
+                  "tender": { "type": "string" },
+                  "amount_cents": { "type": "integer", "minimum": 1 },
+                  "source": { "type": "string" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": { "description": "Payment posted (or replayed idempotently for the same idempotency_key)" },
+          "401": { "description": "Unauthenticated or revoked token" },
+          "403": { "description": "Client lacks money.receive scope or office access" },
+          "409": { "description": "Period closed or idempotency_key reused with different body" },
+          "429": { "description": "Per-client rate limit exceeded" }
+        }
+      }
+    },
+    "/imaging/ingest": {
+      "post": {
+        "operationId": "ingestImaging",
+        "summary": "Automatically ingest a radiograph or CBCT volume from imaging software directly onto a patient chart and tooth without manual import",
+        "security": [{ "bearerAuth": ["chart.record"] }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["idempotency_key", "kind", "file_name", "content_base64"],
+                "properties": {
+                  "idempotency_key": { "type": "string", "minLength": 1 },
+                  "chart_id": { "type": "string" },
+                  "patient_id": { "type": "string" },
+                  "teeth": { "type": "array", "items": { "type": "string" } },
+                  "tooth": { "type": "string" },
+                  "kind": { "type": "string", "enum": ["radiograph", "photo", "scan", "form", "perio_chart", "narrative", "insurance_card", "cbct", "other"] },
+                  "acquired_on": { "type": "string", "format": "date" },
+                  "provider_id": { "type": "string" },
+                  "procedure_id": { "type": "string" },
+                  "file_name": { "type": "string" },
+                  "content_base64": { "type": "string" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": { "description": "Image or CBCT volume stored and attached to chart and tooth" },
+          "401": { "description": "Unauthenticated or revoked token" },
+          "403": { "description": "Client lacks chart.record scope" },
+          "409": { "description": "Validation refusal or idempotency_key reused with different body" },
+          "429": { "description": "Per-client rate limit exceeded" }
+        }
+      }
+    },
+    "/integrations": {
+      "get": {
+        "operationId": "listIntegrations",
+        "summary": "Read configured integrations, last successful sync timestamps, active failure alerts, and unsynced records",
+        "security": [{ "bearerAuth": ["setup.office"] }],
+        "responses": {
+          "200": { "description": "Integration health summary list" },
+          "401": { "description": "Unauthenticated or revoked token" },
+          "403": { "description": "Client lacks setup.office scope" },
+          "429": { "description": "Per-client rate limit exceeded" }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,88 @@
+# Lifecycle registry, checked by scripts/lifecycles (ADR 0008 decisions 9 to 14). Cells are separated by one tab; there is no header row.
+# machine: name, side (server or ui), file, transition symbol, table test, allowed-actions symbol, column.
+#   transition symbol: a fn (server) or function or const (ui) the file declares; module::name needs that mod line first.
+#   table test: path "title" (a Rust test name, a test( or it( title, the same finder as scripts/scenarios), or no-table-test when the machine has a central transition but no test enumerates it. Each no-table-test row is a follow-up.
+#   allowed-actions symbol: a declared symbol, or - followed by a space and the reason the lifecycle has none.
+#   column: table.column, several separated by a comma, for a server machine (each needs a CHECK ... IN in schema.sql); - for a ui machine.
+#   A table test named here enumerates every state and event and asserts the outcome, the target state or the refusal, against a literal table or an expectation written independently of the code under test. A test that re-derives the answer from the table under test (KEY_OWNERS.find, the keys of PROBE_TRANSITIONS) does not count, and neither does one that checks only which pairs are accepted and not where they lead. The checker cannot judge this: the verifier reads the named test and mutates one cell of the table, which must turn it red.
+# not-lifecycle: table.column and the reason. Every schema.sql column with CHECK ... IN named status, state, stage, flow, confirmation or ending _state or _status is a machine column or a row here. A reason starting pending:<slice> is a lifecycle still to be made explicit; the slice moves the column to a machine row.
+# status-reader: a file allowed to compare or list a status, with the reason display, projector or pending:<slice>, optionally followed by a space and a note. A machine file is exempt without a row. A row whose file no longer reads a status fails, so the slice that fixes a reader deletes its row.
+# Detection is textual and per line. ui (ui/src, .ts and .svelte, not .test.ts): status, stage, flow, confirmation or a name ending _state or _status compared with === or !== to a quoted literal or an UPPER_CASE constant (not error.status, not typeof); a constant named ...STATUS, STATUSES or STATES assigned an array of quoted strings or an object; an array literal followed by .includes( with such a name. Blind spots: a switch, a status held in a local with another name, an object keyed by status without a ...STATUS name, a bare state compared to a literal.
+# rust (src, crates/rules/src and api/src): one of those names or state, optionally wrapped as COALESCE(name, ''), followed by =, <>, !=, IN or NOT IN and a quoted literal on one line. Bound parameters (status = ?1) and a quoted {name} placeholder that format! fills from a state's as_str are the allowed forms. Blind spots: SQL split so the literal is on another line, a list whose first element is a placeholder and later ones literals.
+# derived state has no column and so no row: a receipt is standing or voided (voided when its entry is reversed), derived only by StoredReceipt::state in src/receipts.rs, and commands there derive standing from `state()` via `require_standing` and keep their own amount and payer checks; the ledger row's offered actions come from `allowed_actions`; `receipt_state` serves the unallocated payments list and `reverse_block` serves the reversal guard (ADR 0008 decision 9).
+# crates/rules/src/sql_names.rs sql_names is the helper decision 10 asks for. ClaimState::sql_list calls it; src/lifecycle.rs holds its tests.
+machine	visit	server	crates/rules/src/visit_state.rs	transition	tests/it/schedule.rs "every_visit_state_and_action_follows_the_transition_table"	allowed_actions	appointment.status,appointment.confirmation,appointment.flow
+machine	claim	server	crates/rules/src/claim_lifecycle.rs	transition	tests/it/claims.rs "every_claim_state_event_and_link_has_the_cell_the_design_table_gives"	allowed_actions	claim.status
+machine	procedure	server	crates/rules/src/clinical_lifecycle.rs	procedure_lifecycle::transition	tests/it/clinical.rs "every_procedure_state_and_event_follows_the_lifecycle_table"	procedure_lifecycle::allowed_actions	procedure.status
+machine	finding	server	crates/rules/src/clinical_lifecycle.rs	finding_lifecycle::transition	tests/it/clinical.rs "every_finding_state_and_event_follows_the_lifecycle_table"	finding_lifecycle::allowed_actions	finding.status
+# treatment_plan_item.referred is a flag, not a status. set_plan_item_referred refuses a live procedure, and allowed_actions offers refer or unrefer from that same guard. The plan item machine gains no state and no event.
+machine	plan item	server	crates/rules/src/plan_lifecycle.rs	transition	tests/it/plans.rs "every_plan_item_state_and_event_follows_the_transition_table"	allowed_actions	treatment_plan_item.status
+machine	plan version	server	crates/rules/src/plan_lifecycle.rs	transition_version	tests/it/plans.rs "every_plan_version_state_and_event_follows_the_transition_table"	allowed_version_actions	treatment_plan_version.status
+machine	journal entry	server	crates/rules/src/journal_lifecycle.rs	transition	tests/it/journal.rs "every_journal_state_and_event_pair_follows_the_lifecycle"	allowed_actions	journal_entry.state
+machine	perio exam	server	crates/rules/src/perio_lifecycle.rs	exam_lifecycle::transition	tests/it/perio.rs "perio_exam_transition_follows_every_state_and_event"	exam_lifecycle::allowed_actions	perio_exam.status
+machine	perio readings batch	server	crates/rules/src/perio_lifecycle.rs	readings_lifecycle::transition	tests/it/perio.rs "perio_readings_transition_follows_every_state_and_event"	readings_lifecycle::allowed_actions	perio_readings.status
+machine	break-glass review	server	crates/rules/src/breakglass_lifecycle.rs	transition	tests/it/breakglass.rs "every_breakglass_review_state_and_event_follows_the_lifecycle_table"	allowed_actions	breakglass_use.review_state
+machine	user deactivation	server	crates/rules/src/deactivation_lifecycle.rs	transition	tests/it/deactivation.rs "every_deactivation_state_and_event_follows_the_lifecycle_table"	allowed_actions	user.deactivation_state
+machine	lab case	server	crates/rules/src/lab_case_lifecycle.rs	transition	tests/it/lab_cases.rs "every_state_and_event_pair_has_the_documented_outcome"	allowed_actions	lab_case.stage
+machine	outgoing referral	server	crates/rules/src/referral_lifecycle.rs	transition	tests/it/referrals.rs "every_referral_state_and_event_follows_the_transition_table"	allowed_actions	outgoing_referral.status
+machine	history entry	server	src/history.rs	transition	tests/it/history.rs "every_history_state_event_and_kind_follows_the_transition_table"	allowed_actions	allergy.status,medication.status,problem.status,risk_flag.status,vital_sign.status
+machine	outbox delivery	server	crates/rules/src/delivery_lifecycle.rs	transition	tests/it/claims.rs "every_outbox_state_and_event_has_an_explicit_transition"	- no client acts on an outbox message	outbox_message.delivery_state
+machine	waitlist entry	server	src/waitlist_policy.rs	waitlist_entry_transition	tests/it/waitlist_policy.rs "every_waitlist_entry_state_and_event_follows_the_transition_table"	waitlist_entry_allowed_actions	waitlist_entry.status
+machine	waitlist offer	server	src/waitlist_policy.rs	waitlist_offer_transition	tests/it/waitlist_policy.rs "every_waitlist_offer_state_and_event_follows_the_transition_table"	waitlist_offer_allowed_actions	waitlist_offer.status
+machine	appointment deposit	server	src/waitlist_policy.rs	deposit_transition	tests/it/waitlist_policy.rs "every_appointment_deposit_state_and_event_follows_the_transition_table"	deposit_allowed_actions	appointment_deposit.status
+machine	web intake request	server	src/online_intake.rs	web_intake_transition	tests/it/online_intake.rs "every_web_intake_request_state_and_event_follows_the_transition_table"	web_intake_allowed_actions	web_intake_request.status
+machine	web submission	server	crates/rules/src/web_staging_lifecycle.rs	transition	tests/it/web_staging.rs "every_web_submission_outcome_and_event_follows_the_transition_table"	allowed_actions	web_submission.outcome
+machine	integration	server	crates/rules/src/integration_lifecycle.rs	transition	tests/it/integrations_api.rs "every_integration_state_and_event_follows_the_transition_table"	allowed_actions	integration.status
+machine	integration sync record	server	crates/rules/src/integration_lifecycle.rs	sync_record_transition	tests/it/integrations_api.rs "every_integration_sync_record_state_and_event_follows_the_transition_table"	sync_record_allowed_actions	integration_sync_record.status
+machine	probe queue	ui	ui/src/lib/chart/probeQueue.ts	transition	ui/src/lib/chart/probeQueue.test.ts "every accepted state and event pair leads to the literal target state"	allowedActions	-
+machine	card request	ui	ui/src/lib/cardRequest.ts	transition	ui/src/lib/cardRequest.test.ts "every phase and event pair has exactly the outcome in the literal table"	allowedActions	-
+machine	key owner	ui	ui/src/lib/keyOwner.ts	keyOwner	ui/src/lib/keyOwner.test.ts "every overlay and card snapshot is owned by the literal owner written out for it"	- it routes keys and offers no server action	-
+machine	menu overlay	ui	ui/src/lib/menu/model.ts	pressMenu	no-table-test	- the overlay offers rows, not actions	-
+machine	break-glass reviews card	ui	ui/src/lib/menu/breakglass.ts	afterReviewPost	no-table-test	- each use carries the server allowed_actions	-
+machine	quick line queue	ui	ui/src/lib/chart/quickLineQueue.ts	queueEnter	no-table-test	- internal to the quick line	-
+machine	provider search	ui	ui/src/lib/menu/provider.ts	armSearch	no-table-test	- internal to the menu provider	-
+machine	toast hold	ui	ui/src/lib/chart/toastHold.ts	toastHold	no-table-test	- internal to the toast	-
+machine	tooth selection	ui	ui/src/lib/chart/selection.ts	clickTooth	no-table-test	- selection offers no server action	-
+machine	delete decision	ui	ui/src/lib/chart/deleteDecision.ts	deleteDecision	no-table-test	- it reads the server allowed_actions	-
+not-lifecycle	person.record_state	no writer: nothing in src/ writes entered_in_error; the task that adds a writer adds one shared fragment first
+not-lifecycle	patient.record_state	no writer: nothing in src/ writes entered_in_error; the task that adds a writer adds one shared fragment first
+not-lifecycle	chart.record_state	no writer: nothing in src/ writes entered_in_error; the task that adds a writer adds one shared fragment first
+not-lifecycle	claim.payer_refusal	not a lifecycle: records the kind of payer refusal (rejected or denied), set once by the claim event that refuses it; claim.status is the lifecycle
+not-lifecycle	document.status	dormant: the projector handles only registered and no command writes entered_in_error; the task that builds the command makes it a machine
+not-lifecycle	form_signature.status	not a lifecycle: append-only outcome discriminator (on_file or declined for HIPAA good-faith refusal), set once at insert and never transitioned
+not-lifecycle	prescription.status	not a lifecycle: immutable record set once at insert (signed or transmitted) and enforced immutable by triggers; post-transmission notes are append-only annotations
+not-lifecycle	messaging_consent.status	not a lifecycle: append-only consent outcome discriminator (granted or revoked), set once at insert and enforced immutable by triggers; current consent is the latest row by position
+status-reader	ui/src/lib/Card.svelte	display
+status-reader	ui/src/lib/SidePanel.svelte	display
+status-reader	ui/src/lib/WaitlistCard.svelte	display
+status-reader	ui/src/lib/IntegrationsCard.svelte	display
+status-reader	ui/src/lib/Grid.svelte	display
+status-reader	ui/src/lib/WeekView.svelte	display
+status-reader	ui/src/lib/attention.ts	display the confirm action is still read from allowed_actions
+status-reader	ui/src/lib/layout.ts	display hides a cancelled visit from the grid
+status-reader	ui/src/lib/visitTrack.ts	display the track draws confirmation, flow and status; the footer reads allowed_actions
+status-reader	ui/src/lib/visitDetail.ts	display the lab line reads the day book card stage
+status-reader	ui/src/lib/chart/Chart.svelte	pending:W13-04 line 296 picks the perio finish refusal from status; line 508 compare is a client-only view
+status-reader	ui/src/lib/chart/HistoryCard.svelte	display
+status-reader	ui/src/lib/chart/banner.ts	display
+status-reader	ui/src/lib/chart/historyCard.ts	display
+status-reader	ui/src/lib/chart/labCase.ts	display
+status-reader	ui/src/lib/chart/examLabel.ts	display
+status-reader	ui/src/lib/chart/perioReport.ts	display print is a client-only view
+status-reader	ui/src/lib/chart/PerioCompareGraph.svelte	display comparison graph plots measured depths only
+status-reader	ui/src/lib/chart/planCard.ts	display
+status-reader	ui/src/lib/chart/ToothImagesPane.svelte	display
+status-reader	ui/src/lib/chart/progressTimeline.ts	display
+status-reader	ui/src/lib/chart/quickLineHints.ts	display
+status-reader	ui/src/lib/chart/toothImages.ts	display
+status-reader	ui/src/lib/menu/claims.ts	pending:claims-ui the status words and the open amount are display only and every other row reads allowed_actions; Fix still reads the claim problems because the server has no fix action in allowed_actions
+status-reader	ui/src/lib/menu/emergency.ts	pending:schedule-policy the server reports whether the visit holds its chair
+status-reader	ui/src/lib/menu/history.ts	display pick-list filter narrower than the server
+status-reader	ui/src/lib/menu/images.ts	display pick-list filter narrower than the server
+status-reader	ui/src/lib/menu/labCase.ts	display pick-list filter narrower than the server
+status-reader	ui/src/lib/menu/predeterminationRequest.ts	display pick-list filter narrower than the server
+status-reader	ui/src/lib/menu/ledger.ts	display a reversed row is drawn struck through; reverse, refund and unapply are read from the row's allowed_actions
+status-reader	ui/src/lib/menu/patientCard.ts	display formats the Patient card Forms block from PatientFormStatusPayload
+status-reader	src/lists.rs	pending:record_state-writer reads record_state by literal; a voided receipt comes from receipts::receipt_state
+status-reader	src/patients.rs	pending:record_state-writer
+status-reader	src/registration.rs	pending:record_state-writer

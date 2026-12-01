@@ -1,0 +1,39 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "providers.jsonl",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["source_id", "name", "offices", "hidden"],
+  "properties": {
+    "source_id": { "type": "string", "minLength": 1 },
+    "name": { "type": "string", "minLength": 1 },
+    "role": {
+      "type": ["string", "null"],
+      "enum": ["dentist", "hygienist", null]
+    },
+    "offices": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["office_source_id", "effective_from"],
+        "properties": {
+          "office_source_id": { "type": "string", "minLength": 1 },
+          "effective_from": {
+            "type": "string",
+            "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+          },
+          "effective_to": {
+            "type": ["string", "null"],
+            "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+          }
+        }
+      }
+    },
+    "terminated_on": {
+      "type": ["string", "null"],
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+    },
+    "hidden": { "type": "boolean" }
+  }
+}

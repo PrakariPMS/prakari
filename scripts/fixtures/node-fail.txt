@@ -1,0 +1,24 @@
+✔ good (0.287333ms)
+✖ bad (0.076667ms)
+﹣ skipped (0.03925ms) # SKIP
+ℹ tests 3
+ℹ suites 0
+ℹ pass 1
+ℹ fail 1
+ℹ cancelled 0
+ℹ skipped 1
+ℹ todo 0
+ℹ duration_ms 40.216667
+
+✖ failing tests:
+
+test at ../ntest.mjs:3:1
+✖ bad (0.076667ms)
+  Error: x
+      at TestContext.<anonymous> (ntest.mjs:4:9)
+      at Test.runInAsyncScope (node:async_hooks:226:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at async startSubtestAfterBootstrap (node:internal/test_runner/harness:387:3)

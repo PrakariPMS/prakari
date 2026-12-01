@@ -1,0 +1,14 @@
+{
+  "name": "prakari-desktop",
+  "private": true,
+  "version": "0.0.0",
+  "main": "src/main.js",
+  "scripts": {
+    "start": "electron .",
+    "dev:demo": "node scripts/dev-demo.js",
+    "test": "node --test --test-concurrency=1 tests/*.test.js"
+  },
+  "devDependencies": {
+    "electron": "^45.2.3"
+  }
+}

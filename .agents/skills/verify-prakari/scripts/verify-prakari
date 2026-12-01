@@ -1,0 +1,387 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SKILL_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+REPO_ROOT="$(git -C "$SKILL_DIR" rev-parse --show-toplevel)"
+IMAGE_NAME="${PRAKARI_VERIFY_IMAGE:-prakari-verify:latest}"
+RUNS_DIR="${PRAKARI_VERIFY_RUNS_DIR:-/tmp/prakari-verify-runs}"
+ARTIFACTS_BASE="${PRAKARI_VERIFY_ARTIFACTS_DIR:-/tmp/prakari-verify-artifacts}"
+
+die() {
+  echo "verify-prakari: $*" >&2
+  exit 1
+}
+
+ensure_container_system() {
+  command -v container >/dev/null 2>&1 || die "Apple Containers CLI ('container') not found on PATH"
+  if ! container system status >/dev/null 2>&1; then
+    echo "Starting Apple Containers service..." >&2
+    container system start --enable-kernel-install --timeout 60 >&2
+  fi
+}
+
+pick_free_port() {
+  python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()'
+}
+
+state_file() {
+  echo "$RUNS_DIR/$1.env"
+}
+
+load_run() {
+  local run_id="$1"
+  local file
+  file="$(state_file "$run_id")"
+  [[ -f "$file" ]] || die "unknown run id '$run_id' (missing $file); launch a container first"
+  # shellcheck disable=SC1090
+  source "$file"
+}
+
+parse_run_id() {
+  local run_id=""
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --run-id)
+        [[ $# -ge 2 ]] || die "--run-id requires a value"
+        run_id="$2"
+        shift 2
+        ;;
+      *)
+        break
+        ;;
+    esac
+  done
+  [[ -n "$run_id" ]] || die "missing --run-id <id>"
+  printf '%s' "$run_id"
+}
+
+cmd_build() {
+  ensure_container_system
+  local git_rev
+  git_rev="$(git -C "$REPO_ROOT" rev-parse --short=12 HEAD)"
+  local stage
+  stage="$(mktemp -d /tmp/prakari-verify-ctx.XXXXXX)"
+  trap 'rm -rf "${BUILD_STAGE:-}"' EXIT
+  BUILD_STAGE="$stage"
+
+  cp -c "$REPO_ROOT/Cargo.toml" "$REPO_ROOT/Cargo.lock" "$stage/"
+  cp -c -R "$REPO_ROOT/schema" "$REPO_ROOT/src" "$REPO_ROOT/crates" "$REPO_ROOT/api" "$REPO_ROOT/tools" "$stage/"
+  mkdir -p "$stage/ui"
+  cp -c "$REPO_ROOT/ui/package.json" "$REPO_ROOT/ui/package-lock.json" \
+    "$REPO_ROOT/ui/index.html" "$REPO_ROOT/ui/svelte.config.js" \
+    "$REPO_ROOT/ui/tsconfig.json" "$REPO_ROOT/ui/vite.config.ts" "$stage/ui/"
+  cp -c -R "$REPO_ROOT/ui/src" "$stage/ui/src"
+
+  local cpus="${PRAKARI_VERIFY_BUILD_CPUS:-4}"
+  local memory="${PRAKARI_VERIFY_BUILD_MEMORY:-4G}"
+
+  container build \
+    --platform linux/arm64 \
+    -c "$cpus" \
+    -m "$memory" \
+    -f "$SKILL_DIR/Containerfile" \
+    -t "$IMAGE_NAME" \
+    -l "prakari.verify=1" \
+    -l "prakari.git_rev=$git_rev" \
+    --progress plain \
+    "$stage"
+
+  echo "built $IMAGE_NAME (git_rev=$git_rev)"
+}
+
+cmd_launch() {
+  ensure_container_system
+  local run_id=""
+  local mode="demo"
+  local port=""
+  local db_file="/var/lib/prakari/practice.sqlite"
+
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --run-id) run_id="$2"; shift 2 ;;
+      --mode) mode="$2"; shift 2 ;;
+      --port) port="$2"; shift 2 ;;
+      *) die "unknown launch option: $1" ;;
+    esac
+  done
+
+  if [[ -z "$run_id" ]]; then
+    run_id="$(date -u +%Y%m%dT%H%M%SZ)-$$"
+  fi
+  if [[ -z "$port" ]]; then
+    port="$(pick_free_port)"
+  fi
+
+  local container_name="prakari-verify-$run_id"
+  local session_name="prakari-verify-$run_id"
+  local artifacts_dir="$ARTIFACTS_BASE/$run_id"
+  local git_rev
+  git_rev="$(git -C "$REPO_ROOT" rev-parse --short=12 HEAD)"
+
+  mkdir -p "$RUNS_DIR" "$artifacts_dir"
+
+  if container inspect "$container_name" >/dev/null 2>&1; then
+    die "container $container_name already exists; choose a new --run-id or run cleanup first"
+  fi
+
+  local -a server_cmd
+  case "$mode" in
+    demo)
+      server_cmd=(prakari-server --demo-every-day --bind 127.0.0.1:8080 --share /var/lib/prakari/share)
+      ;;
+    db)
+      server_cmd=(prakari-server --db "$db_file" --bind 127.0.0.1:8080 --share /var/lib/prakari/share)
+      ;;
+    *)
+      die "--mode must be 'demo' or 'db', got '$mode'"
+      ;;
+  esac
+
+  local socket_path="$RUNS_DIR/$run_id.sock"
+  rm -f "$socket_path"
+
+  container run -d \
+    --name "$container_name" \
+    --platform linux/arm64 \
+    -c "${PRAKARI_VERIFY_CPUS:-2}" \
+    -m "${PRAKARI_VERIFY_MEMORY:-1G}" \
+    --publish-socket "${socket_path}:/tmp/prakari.sock" \
+    -w /app \
+    -l "prakari.verify=1" \
+    -l "prakari.run_id=$run_id" \
+    -l "prakari.mode=$mode" \
+    -l "prakari.git_rev=$git_rev" \
+    "$IMAGE_NAME" \
+    "${server_cmd[@]}" >/dev/null
+
+  local deadline=$((SECONDS + 60))
+  while (( SECONDS < deadline )); do
+    if [[ -S "$socket_path" ]] && container logs "$container_name" 2>&1 | grep -q "listening on 127.0.0.1:8080"; then
+      if curl -fsS --max-time 2 --unix-socket "$socket_path" "http://localhost/api/mode" >/dev/null 2>&1; then
+        local proxy_log="$RUNS_DIR/$run_id.proxy.log"
+        nohup node -e '
+const net = require("node:net");
+const [hostPort, sockPath] = process.argv.slice(1);
+const server = net.createServer((client) => {
+  const upstream = net.connect(sockPath);
+  client.pipe(upstream);
+  upstream.pipe(client);
+  client.on("error", () => upstream.destroy());
+  upstream.on("error", () => client.destroy());
+});
+server.listen(Number(hostPort), "127.0.0.1");
+' "$port" "$socket_path" </dev/null >"$proxy_log" 2>&1 &
+        local proxy_pid=$!
+
+        local url="http://127.0.0.1:${port}"
+        local proxy_deadline=$((SECONDS + 10))
+        while (( SECONDS < proxy_deadline )); do
+          if curl -fsS --max-time 2 "$url/api/mode" >/dev/null 2>&1; then
+            cat >"$(state_file "$run_id")" <<EOF
+RUN_ID='$run_id'
+CONTAINER_NAME='$container_name'
+SESSION_NAME='$session_name'
+SOCKET_PATH='$socket_path'
+PORT='$port'
+PROXY_PID='$proxy_pid'
+URL='$url'
+MODE='$mode'
+DB_FILE='$db_file'
+IMAGE_NAME='$IMAGE_NAME'
+GIT_REV='$git_rev'
+ARTIFACTS_DIR='$artifacts_dir'
+COOKIE_JAR='$RUNS_DIR/$run_id.cookies'
+EOF
+            cat <<EOF
+RUN_ID=$run_id
+CONTAINER=$container_name
+URL=$url
+MODE=$mode
+SESSION=$session_name
+ARTIFACTS=$artifacts_dir
+GIT_REV=$git_rev
+EOF
+            return 0
+          fi
+          sleep 0.1
+        done
+        echo "Proxy failed to become ready on $url -> $socket_path:" >&2
+        cat "$proxy_log" >&2 || true
+        kill "$proxy_pid" >/dev/null 2>&1 || true
+        break
+      fi
+    fi
+    sleep 0.5
+  done
+
+  echo "Server failed to become ready in container $container_name:" >&2
+  container logs "$container_name" >&2 || true
+  cmd_cleanup --run-id "$run_id" >&2 || true
+  exit 1
+}
+
+cmd_doctor() {
+  ensure_container_system
+  local run_id
+  run_id="$(parse_run_id "$@")"
+  load_run "$run_id"
+
+  local inspect_json
+  inspect_json="$(container inspect "$CONTAINER_NAME" 2>/dev/null)" || die "container $CONTAINER_NAME is not running"
+
+  local status
+  status="$(python3 -c 'import json,sys; d=json.load(sys.stdin); item=d[0] if isinstance(d,list) else d; st=item.get("status",{}); print(st.get("state","") if isinstance(st,dict) else st)' <<<"$inspect_json")"
+  [[ "$status" == "running" ]] || die "container $CONTAINER_NAME state is '$status', expected 'running'"
+
+  if [[ -n "${PROXY_PID:-}" ]]; then
+    kill -0 "$PROXY_PID" >/dev/null 2>&1 || die "localhost forwarder pid $PROXY_PID is not running"
+  fi
+
+  local current_rev
+  current_rev="$(git -C "$REPO_ROOT" rev-parse --short=12 HEAD)"
+  local rev_note="ok ($GIT_REV)"
+  if [[ "$GIT_REV" != "$current_rev" ]]; then
+    rev_note="STALE (container built from $GIT_REV, repo HEAD is $current_rev — run 'verify-prakari build')"
+  fi
+
+  local mode_json
+  mode_json="$(curl -fsS --max-time 3 "$URL/api/mode")" || die "GET $URL/api/mode failed"
+  local server_mode
+  server_mode="$(python3 -c 'import json,sys; d=json.load(sys.stdin); print(d.get("mode",""))' <<<"$mode_json")"
+  local expected_mode="$MODE"
+  [[ "$MODE" == "db" ]] && expected_mode="database"
+  [[ "$server_mode" == "$expected_mode" ]] || die "expected mode '$expected_mode', got '$server_mode'"
+
+  local html_code
+  html_code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 3 "$URL/")"
+  [[ "$html_code" == "200" ]] || die "GET $URL/ returned HTTP $html_code"
+
+  [[ -d "$ARTIFACTS_DIR" && -w "$ARTIFACTS_DIR" ]] || die "artifacts dir not writable: $ARTIFACTS_DIR"
+
+  cat <<EOF
+DOCTOR PASS
+run_id=$RUN_ID
+container=$CONTAINER_NAME ($status)
+url=$URL
+mode=$server_mode
+git_rev=$rev_note
+artifacts=$ARTIFACTS_DIR
+EOF
+}
+
+cmd_browser() {
+  local run_id=""
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --run-id) run_id="$2"; shift 2 ;;
+      --) shift; break ;;
+      *) break ;;
+    esac
+  done
+  [[ -n "$run_id" ]] || die "usage: verify-prakari browser --run-id <id> <agent-browser args...>"
+  load_run "$run_id"
+  command -v agent-browser >/dev/null 2>&1 || die "agent-browser not found on PATH"
+  exec agent-browser --session "$SESSION_NAME" "$@"
+}
+
+cmd_admin() {
+  local run_id=""
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --run-id) run_id="$2"; shift 2 ;;
+      --) shift; break ;;
+      *) break ;;
+    esac
+  done
+  [[ -n "$run_id" ]] || die "usage: verify-prakari admin --run-id <id> <prakari-admin args...>"
+  load_run "$run_id"
+  exec container exec -i "$CONTAINER_NAME" prakari-admin "$@"
+}
+
+cmd_api() {
+  local run_id=""
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --run-id) run_id="$2"; shift 2 ;;
+      --) shift; break ;;
+      *) break ;;
+    esac
+  done
+  [[ -n "$run_id" ]] || die "usage: verify-prakari api --run-id <id> <path> [curl args...]"
+  load_run "$run_id"
+  local path="$1"
+  shift
+  exec curl -sS --max-time 10 -b "$COOKIE_JAR" -c "$COOKIE_JAR" "${URL}${path}" "$@"
+}
+
+cmd_cleanup() {
+  local run_id
+  run_id="$(parse_run_id "$@")"
+  local file
+  file="$(state_file "$run_id")"
+  local container_name="prakari-verify-$run_id"
+  local session_name="prakari-verify-$run_id"
+  local artifacts_dir="$ARTIFACTS_BASE/$run_id"
+
+  local proxy_pid=""
+  if [[ -f "$file" ]]; then
+    # shellcheck disable=SC1090
+    source "$file"
+    container_name="$CONTAINER_NAME"
+    session_name="$SESSION_NAME"
+    artifacts_dir="$ARTIFACTS_DIR"
+    proxy_pid="${PROXY_PID:-}"
+  fi
+
+  if command -v agent-browser >/dev/null 2>&1; then
+    agent-browser --session "$session_name" close >/dev/null 2>&1 || true
+  fi
+
+  if [[ -n "$proxy_pid" ]]; then
+    kill "$proxy_pid" >/dev/null 2>&1 || true
+  fi
+
+  if command -v container >/dev/null 2>&1 && container system status >/dev/null 2>&1; then
+    container stop "$container_name" >/dev/null 2>&1 || true
+    container rm -f "$container_name" >/dev/null 2>&1 || true
+  fi
+
+  rm -f "$RUNS_DIR/$run_id.env" "$RUNS_DIR/$run_id.cookies" "$RUNS_DIR/$run_id.proxy.log" "$RUNS_DIR/$run_id.sock"
+
+  local artifact_count=0
+  if [[ -d "$artifacts_dir" ]]; then
+    artifact_count="$(find "$artifacts_dir" -type f | wc -l | tr -d ' ')"
+  fi
+  echo "CLEANED container=$container_name session=$session_name preserved_artifacts=$artifact_count dir=$artifacts_dir"
+}
+
+usage() {
+  cat <<'EOF'
+Usage: verify-prakari <subcommand> [options]
+
+Subcommands:
+  build                                              Build linux/arm64 Apple Container image (prakari-verify:latest)
+  launch [--run-id <id>] [--mode demo|db]            Start isolated Apple Container and wait for readiness
+  doctor --run-id <id>                               Read-only health & build-rev check on a running instance
+  browser --run-id <id> [--] <agent-browser args>    Drive the instance's browser session via agent-browser
+  admin --run-id <id> [--] <prakari-admin args>      Run prakari-admin inside the isolated container
+  api --run-id <id> [--] <path> [curl args]          Send authenticated curl request with per-run cookie jar
+  cleanup --run-id <id>                              Stop/remove only this run's container & browser; keep artifacts
+EOF
+}
+
+[[ $# -ge 1 ]] || { usage >&2; exit 2; }
+sub="$1"
+shift
+case "$sub" in
+  build) cmd_build "$@" ;;
+  launch) cmd_launch "$@" ;;
+  doctor) cmd_doctor "$@" ;;
+  browser) cmd_browser "$@" ;;
+  admin) cmd_admin "$@" ;;
+  api) cmd_api "$@" ;;
+  cleanup) cmd_cleanup "$@" ;;
+  -h|--help|help) usage ;;
+  *) die "unknown subcommand '$sub'" ;;
+esac

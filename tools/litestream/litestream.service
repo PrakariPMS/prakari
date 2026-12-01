@@ -1,0 +1,26 @@
+[Unit]
+Description=Litestream 0.5 SQLite-to-S3 continuous replication for hosted Prakari practices
+Documentation=https://github.com/PrakariPMS/prakari/blob/main/docs/runbooks/litestream-pitr.md
+After=network-online.target local-fs.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=prakari
+Group=prakari
+EnvironmentFile=-/etc/prakari/litestream.env
+ExecStartPre=/usr/bin/test -f /etc/prakari/litestream.yml
+ExecStart=/usr/local/bin/litestream replicate -config /etc/prakari/litestream.yml
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=always
+RestartSec=5
+LimitNOFILE=65536
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/prakari/practices
+ReadOnlyPaths=/etc/prakari/litestream.yml
+
+[Install]
+WantedBy=multi-user.target

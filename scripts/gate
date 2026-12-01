@@ -1,0 +1,361 @@
+#!/usr/bin/env node
+const { spawnSync } = require('node:child_process');
+const fs = require('node:fs');
+const path = require('node:path');
+const scenarios = require('./scenarios');
+const lifecycles = require('./lifecycles');
+
+const ROOT = path.resolve(__dirname, '..');
+const CARGO_PREFIXES = ['src/', 'crates/', 'api/', 'tests/', 'schema/', '.cargo/', 'tools/', 'docs/interchange/'];
+const CARGO_FILES = ['Cargo.toml', 'Cargo.lock', 'docs/data-model.md', 'docs/backup-checklist.md', 'docs/design/permissions.md', 'docs/api/v1/openapi.json'];
+const BROWSER_PREFIXES = ['src/', 'crates/', 'api/src/', 'api/examples/', 'schema/', '.cargo/', 'tests/fixtures/'];
+const UI_UNIT_PREFIXES = ['tests/fixtures/', 'src/reports/'];
+const UI_UNIT_FILES = ['src/demo.rs', 'src/permissions.rs'];
+const UI_PREFIX = 'ui/';
+const UI_SKIPPED_DIRS = new Set(['node_modules', 'dist', 'test-results']);
+const SCRIPTS_PREFIX = 'scripts/';
+const DESKTOP_PREFIX = 'desktop/';
+const SCENARIO_PREFIXES = ['docs/behavior/', ...scenarios.TEST_ROOTS];
+const LIFECYCLE_PREFIXES = ['src/', 'crates/', 'api/src/', 'schema/', 'ui/src/', 'tests/it/'];
+const LIFECYCLE_FILES = ['docs/lifecycles.tsv'];
+const LIB_LABELS = { api: 'unit' };
+const USAGE = 'usage: scripts/gate [--all] [--no-browser]';
+const MAX_BUFFER = 1024 * 1024 * 1024;
+const ANSI_ESCAPE = /\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))/g;
+
+function stripAnsi(text) {
+  return text.replace(ANSI_ESCAPE, '');
+}
+
+function selectGates(files, options = {}) {
+  if (options.all) return { cargo: true, ui: true, uiUnit: true, browser: true, scripts: true, desktop: true, scenarios: true, lifecycles: true };
+  const startsWithAny = (file, prefixes) => prefixes.some((prefix) => file.startsWith(prefix));
+  const manifest = (file) => file === 'Cargo.toml' || file === 'Cargo.lock' || /^(crates\/)?[^/]+\/Cargo\.(toml|lock)$/.test(file);
+  const ui = files.some((file) => file.startsWith(UI_PREFIX));
+  return {
+    cargo: files.some((file) => startsWithAny(file, CARGO_PREFIXES) || CARGO_FILES.includes(file) || manifest(file)),
+    ui,
+    uiUnit: ui || files.some((file) => startsWithAny(file, UI_UNIT_PREFIXES) || UI_UNIT_FILES.includes(file)),
+    browser: ui || files.some((file) => startsWithAny(file, BROWSER_PREFIXES) || manifest(file)),
+    scripts: files.some((file) => file.startsWith(SCRIPTS_PREFIX)),
+    desktop: files.some((file) => file.startsWith(DESKTOP_PREFIX)),
+    scenarios: files.some((file) => startsWithAny(file, SCENARIO_PREFIXES)),
+    lifecycles: files.some((file) => startsWithAny(file, LIFECYCLE_PREFIXES) || LIFECYCLE_FILES.includes(file)),
+  };
+}
+
+function isScannedUiSource(file) {
+  if (!file.startsWith(UI_PREFIX) || !/\.(ts|js|sh)$/.test(file)) return false;
+  const dirs = file.slice(UI_PREFIX.length).split('/').slice(0, -1);
+  return !dirs.some((dir) => UI_SKIPPED_DIRS.has(dir));
+}
+
+function plan(selection, files = []) {
+  const gates = [];
+  if (selection.cargo) gates.push('build', 'rules check', 'test', 'clippy', 'fmt', 'export-types');
+  if (selection.ui) gates.push('ui check');
+  if (selection.uiUnit) gates.push('ui unit');
+  if (selection.browser) gates.push('browser');
+  if (selection.desktop) gates.push('desktop');
+  if (selection.scripts) gates.push('scripts unit');
+  else if (files.some(isScannedUiSource)) gates.push('gate self');
+  if (selection.scenarios) gates.push('scenarios');
+  if (selection.lifecycles) gates.push('lifecycles');
+  return gates;
+}
+
+function noGateLines(files) {
+  if (files.length === 0) return ['no diff against main; use --all'];
+  return ['no gates: the diff touches nothing outside docs and specs', 'GATE PASS'];
+}
+
+function parseArgs(argv) {
+  const options = { all: false, noBrowser: false };
+  for (const arg of argv) {
+    if (arg === '--all') options.all = true;
+    else if (arg === '--no-browser') options.noBrowser = true;
+    else throw new Error(USAGE);
+  }
+  return options;
+}
+
+function parseCargoTest(text) {
+  const binaries = [];
+  let packageName = null;
+  let label = null;
+  for (const line of stripAnsi(text).split('\n')) {
+    const running = line.match(/^\s*Running (unittests )?(\S+) \((?:.*\/)?([^/\s)]+)-[0-9a-f]{16}\)/);
+    if (running) {
+      const [, unittests, source, binary] = running;
+      if (unittests && source === 'src/lib.rs') packageName = binary;
+      label = unittests ? unitLabel(source, binary) : integrationLabel(source, packageName);
+      continue;
+    }
+    const doc = line.match(/^\s*Doc-tests (\S+)/);
+    if (doc) {
+      label = `doc ${doc[1]}`;
+      continue;
+    }
+    const result = line.match(/^test result: \w+\. (\d+) passed; (\d+) failed; (\d+) ignored;/);
+    if (result && label) {
+      const [, passed, failed, ignored] = result.map(Number);
+      if (passed + failed + ignored > 0) binaries.push({ label, passed, failed, ignored });
+    }
+  }
+  return binaries;
+}
+
+function unitLabel(source, binary) {
+  if (source === 'src/lib.rs') return `${binary} ${LIB_LABELS[binary] || 'lib'}`;
+  return `${binary} unit`;
+}
+
+function integrationLabel(source, packageName) {
+  const nested = source.match(/^tests\/([^/]+)\/main\.rs$/);
+  const flat = source.match(/^tests\/([^/]+)\.rs$/);
+  const name = (nested && nested[1]) || (flat && flat[1]) || source;
+  return `${packageName} ${name}`;
+}
+
+function cargoTestLines(binaries) {
+  return binaries.map((b) => `cargo ${b.label} ${b.passed} pass ${b.failed} fail ${b.ignored} ignored`);
+}
+
+function cargoTestOk(binaries) {
+  return binaries.length > 0 && binaries.every((b) => b.failed === 0 && b.ignored === 0);
+}
+
+function countClippyDiagnostics(text) {
+  return stripAnsi(text)
+    .split('\n')
+    .filter((line) => /^(warning|error)(\[\w+\])?: /.test(line))
+    .filter((line) => !/generated \d+ warning|could not compile|build failed/.test(line)).length;
+}
+
+function parseNodeTest(text) {
+  const plain = stripAnsi(text);
+  const read = (name) => {
+    const match = plain.match(new RegExp(`^ℹ ${name} (\\d+)$`, 'm'));
+    return match ? Number(match[1]) : null;
+  };
+  const counts = { tests: read('tests'), pass: read('pass'), fail: read('fail'), skipped: read('skipped') };
+  return Object.values(counts).includes(null) ? null : counts;
+}
+
+function nodeTestOk(counts) {
+  return counts.tests > 0 && counts.fail === 0 && counts.skipped === 0;
+}
+
+function parseSvelteCheck(text) {
+  const match = stripAnsi(text).match(/COMPLETED (\d+) FILES (\d+) ERRORS (\d+) WARNINGS/);
+  return match ? { files: Number(match[1]), errors: Number(match[2]), warnings: Number(match[3]) } : null;
+}
+
+function parseBrowser(text) {
+  const match = stripAnsi(text).match(/^(\d+) passed, (\d+) failed of (\d+) files in /m);
+  return match ? { passed: Number(match[1]), failed: Number(match[2]), files: Number(match[3]) } : null;
+}
+
+function treeChanged(before, after) {
+  return before.status !== after.status || before.diff !== after.diff;
+}
+
+function verdict(results) {
+  const failed = results.filter((result) => !result.ok).map((result) => result.name);
+  return failed.length === 0 ? 'GATE PASS' : `GATE FAIL: ${failed.join(', ')}`;
+}
+
+function skippedBrowserResult() {
+  return { name: 'browser', ok: true, lines: ['browser SKIPPED'] };
+}
+
+function runnerFor(name, options) {
+  return name === 'browser' && options.noBrowser ? skippedBrowserResult : RUNNERS[name];
+}
+
+function desktopSetupLines(root = ROOT) {
+  const electron = path.join(root, 'desktop', 'node_modules', 'electron');
+  const install = 'node desktop/node_modules/electron/install.js';
+  if (!fs.existsSync(path.join(root, 'desktop', 'node_modules'))) return [`desktop NOT RUN: desktop/node_modules is missing; run (cd desktop && npm ci) then ${install}`];
+  const pathFile = path.join(electron, 'path.txt');
+  const binary = fs.existsSync(pathFile) && fs.existsSync(path.join(electron, 'dist', fs.readFileSync(pathFile, 'utf8').trim()));
+  if (!binary) return [`desktop NOT RUN: the electron binary is missing; run ${install}`];
+  const uiReady = fs.existsSync(path.join(root, 'ui', 'dist', 'index.html')) || fs.existsSync(path.join(root, 'ui', 'node_modules'));
+  if (!uiReady) return ['desktop NOT RUN: ui/dist is not built and ui/node_modules is missing; run (cd ui && npm ci)'];
+  return [];
+}
+
+function childEnv(env = process.env) {
+  const next = { ...env, NO_COLOR: '1', CARGO_TERM_COLOR: 'never' };
+  delete next.FORCE_COLOR;
+  delete next.CLICOLOR_FORCE;
+  return next;
+}
+
+function spawnPlain(command, args, cwd) {
+  return spawnSync(command, args, { cwd, env: childEnv(), encoding: 'utf8', maxBuffer: MAX_BUFFER });
+}
+
+function run(command, args, cwd) {
+  const outcome = spawnPlain('sh', ['-c', 'exec "$0" "$@" 2>&1', command, ...args], cwd);
+  const text = `${outcome.stdout || ''}${outcome.error ? String(outcome.error) : ''}`;
+  return { status: outcome.status, text };
+}
+
+function git(args, cwd = ROOT) {
+  const outcome = spawnPlain('git', args, cwd);
+  if (outcome.status !== 0) throw new Error(`git ${args.join(' ')}: ${outcome.stderr}`);
+  return outcome.stdout;
+}
+
+function changedFiles(cwd = ROOT) {
+  const base = git(['merge-base', 'main', 'HEAD'], cwd).trim();
+  const tracked = git(['diff', '--name-only', '--no-renames', base], cwd).split('\n');
+  const untracked = git(['ls-files', '--others', '--exclude-standard'], cwd).split('\n');
+  return [...tracked, ...untracked].filter(Boolean);
+}
+
+function treeSnapshot() {
+  return { status: git(['status', '--porcelain']), diff: git(['diff', 'HEAD']) };
+}
+
+function logFor(logDir, name, text) {
+  fs.writeFileSync(path.join(logDir, `${name.replace(/ /g, '-')}.log`), text);
+}
+
+function simple(name, okLabel, command, args, logDir, cwd = ROOT, countsDiagnostics = false) {
+  const outcome = run(command, args, cwd);
+  logFor(logDir, name, outcome.text);
+  const diagnostics = countsDiagnostics ? countClippyDiagnostics(outcome.text) : 0;
+  const ok = outcome.status === 0 && diagnostics === 0;
+  const failure = diagnostics > 0 ? `${diagnostics} diagnostics` : 'FAILED';
+  return { name, ok, lines: [ok ? okLabel : `${name} ${failure}`] };
+}
+
+const RUNNERS = {
+  build: (logDir) => simple('build', 'build ok', 'cargo', ['build', '--workspace'], logDir, ROOT, true),
+  'rules check': (logDir) => simple('rules check', 'rules check ok', 'cargo', ['check', '-p', 'prakari-rules'], logDir, ROOT, true),
+  test: (logDir) => {
+    const outcome = run('cargo', ['test', '--workspace', '--no-fail-fast'], ROOT);
+    logFor(logDir, 'test', outcome.text);
+    const binaries = parseCargoTest(outcome.text);
+    const ok = outcome.status === 0 && cargoTestOk(binaries);
+    const lines = binaries.length > 0 ? cargoTestLines(binaries) : ['cargo test produced no results'];
+    return { name: 'test', ok, lines: ok ? lines : [...lines, 'cargo test FAILED'] };
+  },
+  clippy: (logDir) =>
+    simple('clippy', 'clippy ok', 'cargo', ['clippy', '--workspace', '--all-targets', '--', '-D', 'warnings'], logDir, ROOT, true),
+  fmt: (logDir) => simple('fmt', 'fmt ok', 'cargo', ['fmt', '--check'], logDir),
+  'export-types': (logDir) => {
+    const before = treeSnapshot();
+    const outcome = run('cargo', ['run', '-p', 'api', '--bin', 'export-types'], ROOT);
+    logFor(logDir, 'export-types', outcome.text);
+    const changed = treeChanged(before, treeSnapshot());
+    const ok = outcome.status === 0 && !changed;
+    const line = changed ? 'export-types DIRTY: the tree changed' : ok ? 'export-types clean' : 'export-types FAILED';
+    return { name: 'export-types', ok, lines: [line] };
+  },
+  'ui check': (logDir) => {
+    const outcome = run('npm', ['run', 'check', '--', '--output', 'machine'], path.join(ROOT, 'ui'));
+    logFor(logDir, 'ui check', outcome.text);
+    const counts = parseSvelteCheck(outcome.text);
+    if (!counts) return { name: 'ui check', ok: false, lines: ['ui check produced no results'] };
+    const ok = outcome.status === 0 && counts.errors === 0 && counts.warnings === 0;
+    return { name: 'ui check', ok, lines: [`ui check ${counts.files} files ${counts.errors} errors ${counts.warnings} warnings`] };
+  },
+  'ui unit': (logDir) => nodeTestResult('ui unit', ['npm', 'run', 'test:unit'], path.join(ROOT, 'ui'), logDir),
+  'scripts unit': (logDir) => nodeTestResult('scripts unit', ['node', '--test', ...fs.readdirSync(path.join(ROOT, 'scripts')).filter((file) => file.endsWith('.test.cjs')).sort().map((file) => 'scripts/' + file)], ROOT, logDir),
+  'gate self': (logDir) => nodeTestResult('gate self', ['node', '--test', 'scripts/gate.test.cjs'], ROOT, logDir),
+  scenarios: (logDir) => {
+    const problems = scenarios.check(ROOT);
+    logFor(logDir, 'scenarios', problems.join('\n'));
+    if (problems.length > 0) return { name: 'scenarios', ok: false, lines: [...problems, 'scenarios FAILED'] };
+    const report = scenarios.summarize(ROOT);
+    return { name: 'scenarios', ok: true, lines: [`scenarios ${report.totals.scenarios} rows ${report.totals.met} met of ${report.target} target`] };
+  },
+  lifecycles: (logDir) => lifecyclesResult(lifecycles.check(ROOT), logDir),
+  desktop: (logDir) => {
+    const missing = desktopSetupLines();
+    if (missing.length > 0) return { name: 'desktop', ok: false, lines: missing };
+    return nodeTestResult('desktop', ['npm', 'test'], path.join(ROOT, 'desktop'), logDir);
+  },
+  browser: (logDir) => {
+    const outcome = run('npm', ['test'], path.join(ROOT, 'ui'));
+    logFor(logDir, 'browser', outcome.text);
+    const counts = parseBrowser(outcome.text);
+    if (!counts) return { name: 'browser', ok: false, lines: ['browser produced no results'] };
+    const ok = outcome.status === 0 && counts.failed === 0;
+    return { name: 'browser', ok, lines: [`browser ${counts.passed}/${counts.failed} files`] };
+  },
+};
+
+function lifecyclesResult(problems, logDir) {
+  logFor(logDir, 'lifecycles', problems.join('\n'));
+  if (problems.length > 0) return { name: 'lifecycles', ok: false, lines: [...problems, 'lifecycles FAILED'] };
+  return { name: 'lifecycles', ok: true, lines: [lifecycles.summaryLine(lifecycles.summarize(ROOT))] };
+}
+
+function nodeTestResult(name, command, cwd, logDir) {
+  const outcome = run(command[0], command.slice(1), cwd);
+  logFor(logDir, name, outcome.text);
+  const counts = parseNodeTest(outcome.text);
+  if (!counts) return { name, ok: false, lines: [`${name} produced no results`] };
+  const ok = outcome.status === 0 && nodeTestOk(counts);
+  return { name, ok, lines: [`${name} ${counts.pass}/${counts.fail}/${counts.skipped}`] };
+}
+
+function main(argv) {
+  let options;
+  try {
+    options = parseArgs(argv);
+  } catch (failure) {
+    console.error(failure.message);
+    return 2;
+  }
+  const files = options.all ? [] : changedFiles();
+  const selection = selectGates(files, { all: options.all });
+  const names = plan(selection, files);
+  if (names.length === 0) {
+    console.log(noGateLines(files).join('\n'));
+    return 0;
+  }
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+  const logDir = path.join(ROOT, 'target', 'gate', `${stamp}-${process.pid}`);
+  fs.mkdirSync(logDir, { recursive: true });
+  const results = names.map((name) => {
+    const result = runnerFor(name, options)(logDir);
+    console.log(result.lines.join('\n'));
+    return result;
+  });
+  console.log(`logs: ${path.relative(ROOT, logDir)}`);
+  const summary = verdict(results);
+  console.log(summary);
+  return summary === 'GATE PASS' ? 0 : 1;
+}
+
+module.exports = {
+  selectGates,
+  isScannedUiSource,
+  plan,
+  noGateLines,
+  changedFiles,
+  parseArgs,
+  stripAnsi,
+  parseCargoTest,
+  cargoTestLines,
+  cargoTestOk,
+  countClippyDiagnostics,
+  parseNodeTest,
+  nodeTestOk,
+  parseSvelteCheck,
+  parseBrowser,
+  treeChanged,
+  verdict,
+  skippedBrowserResult,
+  runnerFor,
+  lifecyclesResult,
+  desktopSetupLines,
+  run,
+};
+
+if (require.main === module) process.exitCode = main(process.argv.slice(2));

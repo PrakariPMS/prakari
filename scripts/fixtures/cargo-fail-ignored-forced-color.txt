@@ -1,0 +1,41 @@
+[1m[92m   Compiling[0m fx v0.1.0 (/workspace/prakari/.agy-scratch/fx-test)
+[1m[92m    Finished[0m `test` profile [unoptimized + debuginfo] target(s) in 0.16s
+[1m[92m     Running[0m unittests src/lib.rs (target/debug/build/fx/2748d4d53444206d/out/fx-2748d4d53444206d)
+
+running 2 tests
+test tests::skipped ... ignored
+test tests::ok ... ok
+
+test result: ok. 1 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+[1m[92m     Running[0m tests/main.rs (target/debug/build/fx/43528fcd2974f11c/out/main-43528fcd2974f11c)
+
+running 2 tests
+test passes ... ok
+test fails ... FAILED
+
+failures:
+
+---- fails stdout ----
+
+thread 'fails' (724270576) panicked at tests/main.rs:4:14:
+assertion `left == right` failed
+  left: 1
+ right: 2
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    fails
+
+test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+[1m[91merror[0m: test failed, to rerun pass `--test main`
+[1m[92m   Doc-tests[0m fx
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+[1m[91merror[0m: 1 target failed:
+    `--test main`

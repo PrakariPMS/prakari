@@ -1,0 +1,32 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.28s
+     Running unittests src/lib.rs (../fxt/debug/deps/fx-b1b0b49969bc92fb)
+
+running 2 tests
+test skipped ... ignored
+test ok ... ok
+
+test result: ok. 1 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/main.rs (../fxt/debug/deps/main-9f8e9e09a6ad5743)
+
+running 2 tests
+test passes ... ok
+test fails ... FAILED
+
+failures:
+
+---- fails stdout ----
+
+thread 'fails' (149770970) panicked at tests/main.rs:5:5:
+assertion `left == right` failed
+  left: 1
+ right: 2
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    fails
+
+test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `--test main`

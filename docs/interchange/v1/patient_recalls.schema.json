@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "patient_recalls.jsonl",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "source_id",
+    "patient_source_id",
+    "recall_type_source_id",
+    "disabled"
+  ],
+  "properties": {
+    "source_id": { "type": "string", "minLength": 1 },
+    "patient_source_id": { "type": "string", "minLength": 1 },
+    "recall_type_source_id": { "type": "string", "minLength": 1 },
+    "interval_months_override": {
+      "type": ["integer", "null"],
+      "minimum": 1,
+      "maximum": 120
+    },
+    "disabled": { "type": "boolean" },
+    "disabled_reason": { "type": ["string", "null"] }
+  }
+}

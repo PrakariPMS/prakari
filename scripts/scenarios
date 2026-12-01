@@ -1,0 +1,188 @@
+#!/usr/bin/env node
+const fs = require('node:fs');
+const path = require('node:path');
+
+const ROOT = path.resolve(__dirname, '..');
+const FEATURES_DIR = path.join('docs', 'behavior', 'features');
+const MAP_FILE = path.join('docs', 'behavior', 'scenario-map.tsv');
+const STATUSES = ['met', 'core-only', 'partial', 'missing', 'partner', 'out', 'deferred'];
+const TEST_ROOTS = ['ui/', 'tests/it/', 'api/tests/'];
+const MIN_TITLE_LENGTH = 2;
+const SCRIPT_TEST_FILE = /\.test\.(ts|cjs|js)$/;
+const WORKFLOW_PREFIX = /^(\d+)(b?)-/;
+const NAMES_A_TEST = ['met', 'core-only'];
+const COLUMNS = ['id', 'status', 'tests', 'missing', 'task'];
+const ID_TAG = /^@(W\d+b?-\d+)$/;
+const SCENARIO_LINE = /^\s*Scenario(?: Outline)?:\s*(.*)$/;
+const RUST_TEST_ATTRIBUTE = String.raw`^[ \t]*#\[(?:tokio::)?test(?:\([^\]\n]*\))?\][ \t]*\n(?:[ \t]*#\[[^\n]*\][ \t]*\n)*[ \t]*(?:pub )?(?:async )?fn `;
+const TEST_ENTRY = /^(\S+) "(.*)"$/;
+const TEST_SEPARATOR = ' ; ';
+
+function readFeatures(root) {
+  const dir = path.join(root, FEATURES_DIR);
+  const found = [];
+  for (const file of fs.readdirSync(dir).filter((name) => name.endsWith('.feature')).sort()) {
+    let tags = [];
+    for (const line of fs.readFileSync(path.join(dir, file), 'utf8').split('\n')) {
+      const trimmed = line.trim();
+      const scenario = line.match(SCENARIO_LINE);
+      if (scenario) {
+        found.push({ file, title: scenario[1], ids: tags.map((tag) => tag.match(ID_TAG)).filter(Boolean).map((match) => match[1]) });
+        tags = [];
+      } else if (trimmed.startsWith('@')) tags.push(...trimmed.split(/\s+/));
+      else if (trimmed !== '') tags = [];
+    }
+  }
+  return found;
+}
+
+function readMap(root) {
+  const lines = fs.readFileSync(path.join(root, MAP_FILE), 'utf8').split('\n');
+  const rows = [];
+  const problems = [];
+  let headerSeen = false;
+  lines.forEach((line, index) => {
+    if (line === '' || line.startsWith('#')) return;
+    if (!headerSeen) {
+      headerSeen = true;
+      return;
+    }
+    const cells = line.split('\t');
+    if (cells.length !== COLUMNS.length) {
+      problems.push(`map line ${index + 1} has ${cells.length} columns, expected ${COLUMNS.length}`);
+      return;
+    }
+    rows.push(Object.fromEntries(COLUMNS.map((name, column) => [name, cells[column]])));
+  });
+  return { rows, problems };
+}
+
+function featureProblems(features) {
+  const problems = [];
+  const users = new Map();
+  for (const scenario of features) {
+    const workflow = scenario.file.match(WORKFLOW_PREFIX);
+    for (const id of scenario.ids) {
+      if (workflow && !id.startsWith(`W${Number(workflow[1])}${workflow[2]}-`)) problems.push(`${scenario.file}: id ${id} does not belong to this file's workflow`);
+    }
+    if (scenario.ids.length === 0) problems.push(`${scenario.file}: scenario "${scenario.title}" has no id tag`);
+    if (scenario.ids.length > 1) problems.push(`${scenario.file}: scenario "${scenario.title}" has ${scenario.ids.length} id tags (${scenario.ids.join(', ')})`);
+    for (const id of scenario.ids) users.set(id, [...(users.get(id) || []), scenario.file]);
+  }
+  for (const [id, files] of users) if (files.length > 1) problems.push(`id ${id} is used by ${files.length} scenarios (${files.join(', ')})`);
+  return problems;
+}
+
+function crossProblems(features, rows) {
+  const problems = [];
+  const tagged = new Set(features.flatMap((scenario) => scenario.ids));
+  const counts = new Map();
+  for (const { id } of rows) counts.set(id, (counts.get(id) || 0) + 1);
+  for (const [id, count] of counts) if (count > 1) problems.push(`map id ${id} is listed ${count} times`);
+  for (const id of tagged) if (!counts.has(id)) problems.push(`scenario ${id} has no map row`);
+  for (const id of counts.keys()) if (!tagged.has(id)) problems.push(`map row ${id} has no scenario`);
+  return problems;
+}
+
+function rowProblems(root, row) {
+  const problems = [];
+  const label = `map row ${row.id}`;
+  if (!STATUSES.includes(row.status)) problems.push(`${label}: status "${row.status}" is not one of ${STATUSES.join(', ')}`);
+  const entries = row.tests === '' ? [] : row.tests.split(TEST_SEPARATOR);
+  if (entries.length === 0 && NAMES_A_TEST.includes(row.status)) problems.push(`${label}: a ${row.status} row names no test`);
+  for (const entry of entries) {
+    const parts = entry.match(TEST_ENTRY);
+    if (!parts) {
+      problems.push(`${label}: test entry "${entry}" is not path "title"`);
+      continue;
+    }
+    const problem = testProblem(root, parts[1], parts[2]);
+    if (problem) problems.push(`${label}: ${problem}`);
+  }
+  return problems;
+}
+
+function escapeRegExp(text) {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function declaresTest(file, text, title) {
+  const quoted = escapeRegExp(title);
+  if (file.endsWith('.rs')) return new RegExp(`${RUST_TEST_ATTRIBUTE}${quoted}\\s*\\(`, 'm').test(text);
+  return new RegExp(`^\\s*(?:test|it)(?:\\.\\w+)?\\(\\s*(['"\`])${quoted}\\1\\s*[,)]`, 'm').test(text);
+}
+
+function isTestFile(file) {
+  return SCRIPT_TEST_FILE.test(file) || (file.endsWith('.rs') && (file.startsWith('tests/it/') || file.startsWith('api/tests/')));
+}
+
+function testProblem(root, file, title) {
+  if (title.length < MIN_TITLE_LENGTH) return `title "${title}" is too short to name a test`;
+  if (path.isAbsolute(file) || file.split('/').includes('..')) return `test file ${file} is outside the repository`;
+  if (!TEST_ROOTS.some((prefix) => file.startsWith(prefix))) return `test file ${file} is not under ${TEST_ROOTS.join(', ')}`;
+  if (!isTestFile(file)) return `${file} is not a test file`;
+  const full = path.join(root, file);
+  if (!fs.existsSync(full)) return `test file ${file} does not exist`;
+  if (!declaresTest(file, fs.readFileSync(full, 'utf8'), title)) return `${file} does not declare a test "${title}"`;
+  return null;
+}
+
+function check(root = ROOT) {
+  const features = readFeatures(root);
+  const map = readMap(root);
+  return [...featureProblems(features), ...map.problems, ...crossProblems(features, map.rows), ...map.rows.flatMap((row) => rowProblems(root, row))];
+}
+
+function summarize(root = ROOT) {
+  const features = readFeatures(root);
+  const statusOf = new Map(readMap(root).rows.map((row) => [row.id, row.status]));
+  const blank = (file) => ({ file, scenarios: 0, ...Object.fromEntries(STATUSES.map((status) => [status, 0])) });
+  const byFile = new Map();
+  for (const scenario of features) {
+    const counts = byFile.get(scenario.file) || blank(shortName(scenario.file));
+    counts.scenarios += 1;
+    const status = statusOf.get(scenario.ids[0]);
+    if (STATUSES.includes(status)) counts[status] += 1;
+    byFile.set(scenario.file, counts);
+  }
+  const files = [...byFile.values()];
+  const totals = files.reduce((sum, counts) => {
+    for (const key of ['scenarios', ...STATUSES]) sum[key] += counts[key];
+    return sum;
+  }, blank('total'));
+  return { files, totals, target: totals.scenarios - totals.partner - totals.out - totals.deferred };
+}
+
+function shortName(file) {
+  return file.replace(/\.feature$/, '').split('-').slice(0, 2).join('-');
+}
+
+function tableLines(report) {
+  const columns = ['file', 'scenarios', ...STATUSES];
+  const rows = [...report.files, report.totals];
+  const widths = columns.map((column) => Math.max(column.length, ...rows.map((row) => String(row[column]).length)));
+  const format = (cells) => cells.map((cell, index) => String(cell).padEnd(widths[index])).join('  ').trimEnd();
+  return [
+    format(columns),
+    ...report.files.map((row) => format(columns.map((column) => row[column]))),
+    format(widths.map((width) => '-'.repeat(width))),
+    format(columns.map((column) => report.totals[column])),
+    `target = total - partner - out - deferred = ${report.target}`,
+    `met ${report.totals.met} of target ${report.target}`,
+  ];
+}
+
+function main(argv) {
+  const root = argv[0] ? path.resolve(argv[0]) : ROOT;
+  const problems = check(root);
+  if (problems.length > 0) {
+    console.log(problems.join('\n'));
+    return 1;
+  }
+  console.log(tableLines(summarize(root)).join('\n'));
+  return 0;
+}
+
+module.exports = { TEST_ROOTS, testProblem, readFeatures, readMap, check, summarize, tableLines, STATUSES };
+
+if (require.main === module) process.exitCode = main(process.argv.slice(2));

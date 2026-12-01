@@ -1,0 +1,6 @@
+[1m[92m    Checking[0m serde_core v1.0.229
+[1m[92m    Checking[0m num-traits v0.2.19
+[1m[92m    Checking[0m chrono v0.4.45
+[1m[92m    Checking[0m serde v1.0.229
+[1m[92m    Checking[0m prakari-rules v0.1.0 (/workspace/prakari/crates/rules)
+[1m[92m    Finished[0m `dev` profile [unoptimized + debuginfo] target(s) in 0.81s

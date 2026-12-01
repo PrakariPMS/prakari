@@ -1,0 +1,10 @@
+  ✔ survive storage that throws (0.079084ms)
+✔ view preferences (3.424625ms)
+ℹ tests 936
+ℹ suites 169
+ℹ pass 936
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 1482.328083

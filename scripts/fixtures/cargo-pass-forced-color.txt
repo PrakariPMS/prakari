@@ -1,0 +1,25 @@
+[1m[92m    Finished[0m `test` profile [unoptimized + debuginfo] target(s) in 0.01s
+[1m[92m     Running[0m unittests src/lib.rs (target/debug/build/prakari-rules/71384be0064fd1b6/out/prakari_rules-71384be0064fd1b6)
+
+running 12 tests
+test money::tests::amounts_already_used_reduce_the_deductible_and_the_maximum_left ... ok
+test money::tests::from_eob_basis_names_the_carrier_and_whether_a_second_payer_is_open ... ok
+test money::tests::basis_kind_and_note_name_the_estimate_and_each_unknown_reason ... ok
+test visit_state::tests::a_visit_ending_exactly_at_midnight_covers_only_its_start_day ... ok
+test visit_state::tests::a_visit_ending_one_second_past_midnight_covers_the_next_day ... ok
+test visit_state::tests::a_multi_day_visit_covers_every_day_from_its_start_to_its_last_minute ... ok
+test visit_state::tests::a_visit_ending_ten_minutes_past_midnight_covers_both_days ... ok
+test visit_state::tests::from_event_round_trips_only_stored_event_types ... ok
+test visit_state::tests::the_days_a_visit_spans_run_from_the_start_date_to_the_date_of_its_last_minute ... ok
+test visit_state::tests::a_visit_of_no_length_covers_its_start_day ... ok
+test visit_state::tests::a_visit_within_one_day_covers_only_that_day ... ok
+test visit_state::tests::an_action_is_allowed_exactly_when_the_transition_succeeds ... ok
+
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+[1m[92m   Doc-tests[0m prakari_rules
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

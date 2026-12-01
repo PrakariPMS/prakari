@@ -1,0 +1,31 @@
+[package]
+name = "prakari"
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-or-later"
+description = "Open-source dental practice management system"
+homepage = "https://prakari.com"
+repository = "https://github.com/PrakariPMS/prakari"
+publish = false
+
+[workspace]
+members = ["crates/rules", "api", "tools/complexity"]
+
+[dependencies]
+prakari-rules = { path = "crates/rules", features = ["ts"] }
+argon2 = "0.6.0"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+chrono-tz = "=0.10.4"
+getrandom = "=0.4.3"
+infer = "=0.22.0"
+rusqlite = { version = "0.41", features = ["bundled", "backup"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+sha2 = "=0.10.9"
+ts-rs = { version = "12.0.1", features = ["no-serde-warnings"] }
+
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
+opt-level = 3

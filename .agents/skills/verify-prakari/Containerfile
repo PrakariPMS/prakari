@@ -1,0 +1,44 @@
+# syntax=docker/dockerfile:1.7
+
+FROM rust:1-slim-trixie AS rust-builder
+RUN apt-get update && apt-get install -y --no-install-recommends build-essential pkg-config && rm -rf /var/lib/apt/lists/*
+WORKDIR /src
+COPY Cargo.toml Cargo.lock ./
+COPY schema ./schema
+COPY src ./src
+COPY crates ./crates
+COPY api ./api
+COPY tools ./tools
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/usr/local/cargo/git \
+    --mount=type=cache,target=/src/target \
+    cargo build -p api --bin prakari-server --bin prakari-admin && \
+    cp /src/target/debug/prakari-server /usr/local/bin/prakari-server && \
+    cp /src/target/debug/prakari-admin /usr/local/bin/prakari-admin
+
+FROM node:26-trixie-slim AS ui-builder
+WORKDIR /src/ui
+COPY ui/package.json ui/package-lock.json ./
+RUN --mount=type=cache,target=/root/.npm npm ci
+COPY ui/index.html ui/svelte.config.js ui/tsconfig.json ui/vite.config.ts ./
+COPY ui/src ./src
+RUN npm run build
+
+FROM debian:trixie-slim AS runtime
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl socat sqlite3 && rm -rf /var/lib/apt/lists/*
+WORKDIR /app
+COPY --from=rust-builder /usr/local/bin/prakari-server /usr/local/bin/prakari-server
+COPY --from=rust-builder /usr/local/bin/prakari-admin /usr/local/bin/prakari-admin
+COPY --from=ui-builder /src/ui/dist /app/ui/dist
+RUN printf '%s\n' \
+  '#!/bin/sh' \
+  'set -eu' \
+  'rm -f /tmp/prakari.sock' \
+  'socat UNIX-LISTEN:/tmp/prakari.sock,fork,reuseaddr,mode=666 TCP:127.0.0.1:8080 &' \
+  'SOCAT_PID=$!' \
+  'trap "kill $SOCAT_PID 2>/dev/null || true" EXIT INT TERM' \
+  'exec "$@"' \
+  > /usr/local/bin/prakari-entrypoint && chmod +x /usr/local/bin/prakari-entrypoint
+RUN mkdir -p /var/lib/prakari/share /var/lib/prakari/exports
+ENTRYPOINT ["/usr/local/bin/prakari-entrypoint"]
+CMD ["prakari-server", "--demo-every-day", "--bind", "127.0.0.1:8080", "--share", "/var/lib/prakari/share"]

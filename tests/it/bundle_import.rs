@@ -1,0 +1,1794 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use chrono::{DateTime, FixedOffset, TimeZone};
+use prakari::bundle_import::types::*;
+use prakari::bundle_import::{self, BundleError, import_bundle};
+use prakari::commands::Reader;
+use prakari::db::{Clock, Db};
+use prakari::permissions::Permission;
+use prakari::reports::catalog;
+use prakari::reports::model::ReportRequest;
+use prakari::sha256::sha256_hex;
+use serde::Serialize;
+use serde_json::{Map, Value};
+
+use crate::common::TempDir;
+
+const CLOCK_ISO: &str = "2026-11-03T10:00:00-07:00";
+
+fn test_clock() -> Clock {
+    let dt: DateTime<FixedOffset> = DateTime::parse_from_rfc3339(CLOCK_ISO).unwrap();
+    Clock::Fixed(dt)
+}
+
+fn dir(name: &str) -> TempDir {
+    crate::common::unique_temp_dir(&format!("bundle_import_{name}"))
+}
+
+fn schema_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/interchange/v1")
+}
+
+struct BundleBuilder {
+    source_system: String,
+    source_version: String,
+    exported_at: String,
+    cutoff_on: Option<String>,
+    practice: PracticeFile,
+    streams: BTreeMap<String, Vec<String>>,
+}
+
+impl BundleBuilder {
+    fn minimal() -> Self {
+        Self {
+            source_system: "legacy_demo".to_string(),
+            source_version: "2026.4".to_string(),
+            exported_at: "2026-11-01T00:00:00Z".to_string(),
+            cutoff_on: Some("2026-10-31".to_string()),
+            practice: PracticeFile {
+                name: "Front Range Dental".to_string(),
+                timezone: "America/Denver".to_string(),
+                buildings: vec![BuildingRow {
+                    source_id: "b1".to_string(),
+                    street: "100 Main St".to_string(),
+                    city: "Denver".to_string(),
+                    region: "CO".to_string(),
+                    postal_code: "80202".to_string(),
+                    timezone: "America/Denver".to_string(),
+                }],
+                offices: vec![OfficeRow {
+                    source_id: "o1".to_string(),
+                    building_source_id: "b1".to_string(),
+                    name: "Downtown".to_string(),
+                }],
+            },
+            streams: BTreeMap::new(),
+        }
+    }
+
+    fn push_rows<T: Serialize>(&mut self, file: &str, rows: &[T]) {
+        let entry = self.streams.entry(file.to_string()).or_default();
+        for row in rows {
+            entry.push(serde_json::to_string(row).unwrap());
+        }
+    }
+
+    fn push_raw_line(&mut self, file: &str, line: &str) {
+        self.streams
+            .entry(file.to_string())
+            .or_default()
+            .push(line.to_string());
+    }
+
+    fn write_to(&self, root: &Path) {
+        fs::create_dir_all(root).unwrap();
+        let mut manifest_files = BTreeMap::new();
+
+        let practice_bytes = serde_json::to_vec_pretty(&self.practice).unwrap();
+        fs::write(root.join(PRACTICE_FILE), &practice_bytes).unwrap();
+        manifest_files.insert(
+            PRACTICE_FILE.to_string(),
+            ManifestFileEntry {
+                sha256: sha256_hex(&practice_bytes),
+                rows: 1,
+            },
+        );
+
+        for (file, lines) in &self.streams {
+            let mut body = String::new();
+            for line in lines {
+                body.push_str(line);
+                body.push('\n');
+            }
+            let bytes = body.as_bytes();
+            fs::write(root.join(file), bytes).unwrap();
+            manifest_files.insert(
+                file.clone(),
+                ManifestFileEntry {
+                    sha256: sha256_hex(bytes),
+                    rows: lines.len() as u64,
+                },
+            );
+        }
+
+        let manifest = BundleManifest {
+            format_version: FORMAT_VERSION,
+            source_system: self.source_system.clone(),
+            source_version: self.source_version.clone(),
+            exported_at: self.exported_at.clone(),
+            cutoff_on: self.cutoff_on.clone(),
+            files: manifest_files,
+        };
+        let manifest_bytes = serde_json::to_vec_pretty(&manifest).unwrap();
+        fs::write(root.join(MANIFEST_FILE), &manifest_bytes).unwrap();
+    }
+}
+
+fn load_schema(filename: &str) -> Value {
+    let path = schema_dir().join(filename);
+    let raw = fs::read_to_string(&path)
+        .unwrap_or_else(|e| panic!("failed to read {}: {e}", path.display()));
+    serde_json::from_str(&raw).unwrap_or_else(|e| panic!("invalid JSON in {}: {e}", path.display()))
+}
+
+fn assert_object_schema_matches_value(schema: &Value, golden: &Value, label: &str) {
+    assert_eq!(
+        schema.get("type").and_then(Value::as_str),
+        Some("object"),
+        "{label}: expected type=object"
+    );
+    assert_eq!(
+        schema.get("additionalProperties").and_then(Value::as_bool),
+        Some(false),
+        "{label}: must set additionalProperties=false"
+    );
+
+    let schema_props: BTreeSet<String> = schema
+        .get("properties")
+        .and_then(Value::as_object)
+        .unwrap_or_else(|| panic!("{label}: missing properties"))
+        .keys()
+        .cloned()
+        .collect();
+    let golden_obj: &Map<String, Value> = golden
+        .as_object()
+        .unwrap_or_else(|| panic!("{label}: golden must be JSON object"));
+    let golden_keys: BTreeSet<String> = golden_obj.keys().cloned().collect();
+
+    assert_eq!(
+        schema_props, golden_keys,
+        "{label}: schema properties must exactly match Rust struct fields"
+    );
+
+    let required: BTreeSet<String> = schema
+        .get("required")
+        .and_then(Value::as_array)
+        .unwrap_or_else(|| panic!("{label}: missing required array"))
+        .iter()
+        .map(|v| v.as_str().unwrap().to_string())
+        .collect();
+    assert!(
+        required.is_subset(&schema_props),
+        "{label}: required fields must be a subset of properties"
+    );
+    for req in &required {
+        assert!(
+            golden_obj.contains_key(req),
+            "{label}: golden object missing required field {req}"
+        );
+    }
+}
+
+fn assert_rejects_unknown_field<T: serde::de::DeserializeOwned + std::fmt::Debug>(
+    mut value: Value,
+    label: &str,
+) {
+    value
+        .as_object_mut()
+        .unwrap()
+        .insert("__unknown_extra__".to_string(), Value::from(1));
+    let json = serde_json::to_string(&value).unwrap();
+    let result = serde_json::from_str::<T>(&json);
+    assert!(
+        result.is_err(),
+        "{label}: expected serde(deny_unknown_fields) to reject unknown field"
+    );
+}
+
+#[test]
+fn schema_files_match_rust_types_and_reject_unknown_fields() {
+    let expected_schema_files = [
+        "manifest.schema.json",
+        "practice.schema.json",
+        "procedure_codes.schema.json",
+        "providers.schema.json",
+        "operatories.schema.json",
+        "patients.schema.json",
+        "responsible_parties.schema.json",
+        "appointment_types.schema.json",
+        "availability_rules.schema.json",
+        "appointments.schema.json",
+        "completed_procedures.schema.json",
+        "opening_balances.schema.json",
+        "historical_claims.schema.json",
+        "recall_types.schema.json",
+        "patient_recalls.schema.json",
+        "exceptions.schema.json",
+    ];
+    let mut actual_schema_files = BTreeSet::new();
+    for entry in fs::read_dir(schema_dir()).unwrap() {
+        let name = entry.unwrap().file_name().to_string_lossy().into_owned();
+        if name.ends_with(".schema.json") {
+            actual_schema_files.insert(name);
+        }
+    }
+    let expected_set: BTreeSet<String> = expected_schema_files
+        .iter()
+        .map(|s| (*s).to_string())
+        .collect();
+    assert_eq!(actual_schema_files, expected_set);
+
+    // 1. manifest
+    let manifest_schema = load_schema("manifest.schema.json");
+    let manifest = BundleManifest {
+        format_version: 1,
+        source_system: "legacy_demo".into(),
+        source_version: "1.0".into(),
+        exported_at: "2026-11-01T00:00:00Z".into(),
+        cutoff_on: Some("2026-10-31".into()),
+        files: BTreeMap::from([(
+            PRACTICE_FILE.into(),
+            ManifestFileEntry {
+                sha256: "0".repeat(64),
+                rows: 1,
+            },
+        )]),
+    };
+    let manifest_val = serde_json::to_value(&manifest).unwrap();
+    assert_object_schema_matches_value(&manifest_schema, &manifest_val, "manifest");
+    assert_rejects_unknown_field::<BundleManifest>(manifest_val, "manifest");
+    let file_entry_schema = &manifest_schema["properties"]["files"]["additionalProperties"];
+    let file_entry_val = serde_json::to_value(&manifest.files[PRACTICE_FILE]).unwrap();
+    assert_object_schema_matches_value(file_entry_schema, &file_entry_val, "manifest.files[*]");
+    assert_rejects_unknown_field::<ManifestFileEntry>(file_entry_val, "manifest.files[*]");
+
+    // 2. practice (+ building, office)
+    let practice_schema = load_schema("practice.schema.json");
+    let practice = BundleBuilder::minimal().practice;
+    let practice_val = serde_json::to_value(&practice).unwrap();
+    assert_object_schema_matches_value(&practice_schema, &practice_val, "practice");
+    assert_rejects_unknown_field::<PracticeFile>(practice_val, "practice");
+    let building_val = serde_json::to_value(&practice.buildings[0]).unwrap();
+    assert_object_schema_matches_value(
+        &practice_schema["properties"]["buildings"]["items"],
+        &building_val,
+        "practice.buildings[]",
+    );
+    assert_rejects_unknown_field::<BuildingRow>(building_val, "practice.buildings[]");
+    let office_val = serde_json::to_value(&practice.offices[0]).unwrap();
+    assert_object_schema_matches_value(
+        &practice_schema["properties"]["offices"]["items"],
+        &office_val,
+        "practice.offices[]",
+    );
+    assert_rejects_unknown_field::<OfficeRow>(office_val, "practice.offices[]");
+
+    // 3. procedure_codes
+    let pc_schema = load_schema("procedure_codes.schema.json");
+    let pc = ProcedureCodeRow {
+        code: "D1110".into(),
+        chart_effect: Some("restoration".into()),
+        description: "Prophylaxis - adult".into(),
+    };
+    let pc_val = serde_json::to_value(&pc).unwrap();
+    assert_object_schema_matches_value(&pc_schema, &pc_val, "procedure_codes");
+    assert_rejects_unknown_field::<ProcedureCodeRow>(pc_val, "procedure_codes");
+
+    // 4. providers (+ membership)
+    let prov_schema = load_schema("providers.schema.json");
+    let prov = ProviderRow {
+        source_id: "p1".into(),
+        name: "Dr. Jane".into(),
+        role: Some("dentist".into()),
+        offices: vec![ProviderOfficeMembership {
+            office_source_id: "o1".into(),
+            effective_from: "2020-01-01".into(),
+            effective_to: None,
+        }],
+        terminated_on: None,
+        hidden: false,
+    };
+    let prov_val = serde_json::to_value(&prov).unwrap();
+    assert_object_schema_matches_value(&prov_schema, &prov_val, "providers");
+    assert_rejects_unknown_field::<ProviderRow>(prov_val, "providers");
+    let mem_val = serde_json::to_value(&prov.offices[0]).unwrap();
+    assert_object_schema_matches_value(
+        &prov_schema["properties"]["offices"]["items"],
+        &mem_val,
+        "providers.offices[]",
+    );
+    assert_rejects_unknown_field::<ProviderOfficeMembership>(mem_val, "providers.offices[]");
+
+    // 5. operatories
+    let op_schema = load_schema("operatories.schema.json");
+    let op = OperatoryRow {
+        source_id: "op1".into(),
+        office_source_id: "o1".into(),
+        name: "Op 1".into(),
+        kind: "chair".into(),
+        terminated_on: None,
+        hidden: false,
+    };
+    let op_val = serde_json::to_value(&op).unwrap();
+    assert_object_schema_matches_value(&op_schema, &op_val, "operatories");
+    assert_rejects_unknown_field::<OperatoryRow>(op_val, "operatories");
+
+    // 6. patients (+ additional_external_ids)
+    let pat_schema = load_schema("patients.schema.json");
+    let pat = PatientRow {
+        source_id: "pat1".into(),
+        first_name: "Ada".into(),
+        last_name: "Lovelace".into(),
+        preferred_name: Some("Ada".into()),
+        birth_date: Some("1985-12-10".into()),
+        sex: Some("female".into()),
+        language: Some("en".into()),
+        home_office_source_id: "o1".into(),
+        provider_of_record_source_id: Some("p1".into()),
+        chart_number: Some("CH-100".into()),
+        additional_external_ids: vec![AdditionalExternalId {
+            entity_type: "legacy_ssn_hash".into(),
+            raw_value: "abc".into(),
+        }],
+    };
+    let pat_val = serde_json::to_value(&pat).unwrap();
+    assert_object_schema_matches_value(&pat_schema, &pat_val, "patients");
+    assert_rejects_unknown_field::<PatientRow>(pat_val, "patients");
+    let add_val = serde_json::to_value(&pat.additional_external_ids[0]).unwrap();
+    assert_object_schema_matches_value(
+        &pat_schema["properties"]["additional_external_ids"]["items"],
+        &add_val,
+        "patients.additional_external_ids[]",
+    );
+    assert_rejects_unknown_field::<AdditionalExternalId>(
+        add_val,
+        "patients.additional_external_ids[]",
+    );
+
+    // 7. responsible_parties
+    let rp_schema = load_schema("responsible_parties.schema.json");
+    let rp = ResponsiblePartyRow {
+        patient_source_id: "pat2".into(),
+        guarantor_patient_source_id: "pat1".into(),
+        effective_from: Some("2020-01-01".into()),
+    };
+    let rp_val = serde_json::to_value(&rp).unwrap();
+    assert_object_schema_matches_value(&rp_schema, &rp_val, "responsible_parties");
+    assert_rejects_unknown_field::<ResponsiblePartyRow>(rp_val, "responsible_parties");
+
+    // 8. appointment_types
+    let at_schema = load_schema("appointment_types.schema.json");
+    let at = AppointmentTypeRow {
+        source_id: "at1".into(),
+        name: "Hygiene".into(),
+        color: "#4a90e2".into(),
+        is_hidden: false,
+        is_emergency: false,
+        provider_role: Some("hygienist".into()),
+        default_minutes: Some(60),
+        exam_minutes: Some(10),
+        procedure_code: Some("D1110".into()),
+        operatory_source_ids: vec!["op1".into()],
+    };
+    let at_val = serde_json::to_value(&at).unwrap();
+    assert_object_schema_matches_value(&at_schema, &at_val, "appointment_types");
+    assert_rejects_unknown_field::<AppointmentTypeRow>(at_val, "appointment_types");
+
+    // 9. availability_rules
+    let av_schema = load_schema("availability_rules.schema.json");
+    let av = AvailabilityRuleRow {
+        kind: "working_hours".into(),
+        office_source_id: "o1".into(),
+        provider_source_id: None,
+        operatory_source_id: None,
+        weekday: Some(1),
+        date: None,
+        effective_from: Some("2026-01-01".into()),
+        effective_to: None,
+        repeat_weeks: Some(1),
+        start_local: "08:00:00".into(),
+        end_local: "17:00:00".into(),
+    };
+    let av_val = serde_json::to_value(&av).unwrap();
+    assert_object_schema_matches_value(&av_schema, &av_val, "availability_rules");
+    assert_rejects_unknown_field::<AvailabilityRuleRow>(av_val, "availability_rules");
+
+    // 10. appointments (+ provider_segments, events)
+    let appt_schema = load_schema("appointments.schema.json");
+    let appt = AppointmentRow {
+        source_id: "a1".into(),
+        patient_source_id: "pat1".into(),
+        office_source_id: "o1".into(),
+        operatory_source_id: Some("op1".into()),
+        appointment_type_source_id: Some("at1".into()),
+        starts_local: "2026-10-15T09:00:00".into(),
+        duration_minutes: 60,
+        status: "completed".into(),
+        confirmation: "confirmed".into(),
+        flow: "checked out".into(),
+        provider_segments: vec![ProviderSegmentRow {
+            role: "hygienist".into(),
+            provider_source_id: "p2".into(),
+            offset_minutes: 0,
+            duration_minutes: 50,
+        }],
+        events: vec![AppointmentEventRow {
+            event_type: "booked".into(),
+            occurred_at: "2026-10-01T12:00:00Z".into(),
+        }],
+    };
+    let appt_val = serde_json::to_value(&appt).unwrap();
+    assert_object_schema_matches_value(&appt_schema, &appt_val, "appointments");
+    assert_rejects_unknown_field::<AppointmentRow>(appt_val, "appointments");
+    let seg_val = serde_json::to_value(&appt.provider_segments[0]).unwrap();
+    assert_object_schema_matches_value(
+        &appt_schema["properties"]["provider_segments"]["items"],
+        &seg_val,
+        "appointments.provider_segments[]",
+    );
+    assert_rejects_unknown_field::<ProviderSegmentRow>(seg_val, "appointments.provider_segments[]");
+    let ev_val = serde_json::to_value(&appt.events[0]).unwrap();
+    assert_object_schema_matches_value(
+        &appt_schema["properties"]["events"]["items"],
+        &ev_val,
+        "appointments.events[]",
+    );
+    assert_rejects_unknown_field::<AppointmentEventRow>(ev_val, "appointments.events[]");
+
+    // 11. completed_procedures (W19-04: MUST NOT have fee_cents)
+    let proc_schema = load_schema("completed_procedures.schema.json");
+    assert!(
+        proc_schema["properties"].get("fee_cents").is_none(),
+        "W19-04: completed_procedures.schema.json must never carry fee_cents"
+    );
+    let proc_row = CompletedProcedureRow {
+        source_id: "pr1".into(),
+        patient_source_id: "pat1".into(),
+        office_source_id: "o1".into(),
+        provider_source_id: "p1".into(),
+        code: "D2392".into(),
+        service_date: "2014-05-12".into(),
+        tooth: Some("14".into()),
+        surfaces: Some("MO".into()),
+        material: Some("composite".into()),
+        alloy: None,
+    };
+    let proc_val = serde_json::to_value(&proc_row).unwrap();
+    assert_object_schema_matches_value(&proc_schema, &proc_val, "completed_procedures");
+    assert_rejects_unknown_field::<CompletedProcedureRow>(proc_val, "completed_procedures");
+
+    // 12. opening_balances
+    let ob_schema = load_schema("opening_balances.schema.json");
+    let ob = OpeningBalanceRow {
+        source_id: "ob1".into(),
+        patient_source_id: "pat1".into(),
+        balance_cents: 12500,
+    };
+    let ob_val = serde_json::to_value(&ob).unwrap();
+    assert_object_schema_matches_value(&ob_schema, &ob_val, "opening_balances");
+    assert_rejects_unknown_field::<OpeningBalanceRow>(ob_val, "opening_balances");
+
+    // 13. historical_claims
+    let hc_schema = load_schema("historical_claims.schema.json");
+    let hc = HistoricalClaimRow {
+        source_id: "hc1".into(),
+        patient_source_id: "pat1".into(),
+        carrier_name: "Delta Dental".into(),
+        service_date: "2026-09-15".into(),
+        submitted_on: Some("2026-09-16".into()),
+        status: "paid".into(),
+        billed_cents: 25000,
+        paid_cents: 20000,
+        patient_cents: 5000,
+        note: Some("Settled".into()),
+    };
+    let hc_val = serde_json::to_value(&hc).unwrap();
+    assert_object_schema_matches_value(&hc_schema, &hc_val, "historical_claims");
+    assert_rejects_unknown_field::<HistoricalClaimRow>(hc_val, "historical_claims");
+
+    // 14. recall_types
+    let rt_schema = load_schema("recall_types.schema.json");
+    let rt = RecallTypeRow {
+        source_id: "rt1".into(),
+        name: "Prophy".into(),
+        interval_months: 6,
+        trigger_codes: vec!["D1110".into()],
+    };
+    let rt_val = serde_json::to_value(&rt).unwrap();
+    assert_object_schema_matches_value(&rt_schema, &rt_val, "recall_types");
+    assert_rejects_unknown_field::<RecallTypeRow>(rt_val, "recall_types");
+
+    // 15. patient_recalls
+    let pr_schema = load_schema("patient_recalls.schema.json");
+    let pr = PatientRecallRow {
+        source_id: "rec1".into(),
+        patient_source_id: "pat1".into(),
+        recall_type_source_id: "rt1".into(),
+        interval_months_override: Some(4),
+        disabled: false,
+        disabled_reason: None,
+    };
+    let pr_val = serde_json::to_value(&pr).unwrap();
+    assert_object_schema_matches_value(&pr_schema, &pr_val, "patient_recalls");
+    assert_rejects_unknown_field::<PatientRecallRow>(pr_val, "patient_recalls");
+
+    // 16. exceptions
+    let ex_schema = load_schema("exceptions.schema.json");
+    let ex = ImportException {
+        category: "converter".into(),
+        source_table: "legacy_notes".into(),
+        source_id: "42".into(),
+        reason: "unsupported attachment type".into(),
+    };
+    let ex_val = serde_json::to_value(&ex).unwrap();
+    assert_object_schema_matches_value(&ex_schema, &ex_val, "exceptions");
+    assert_rejects_unknown_field::<ImportException>(ex_val, "exceptions");
+}
+
+#[test]
+fn full_bundle_imports_every_stream_and_preserves_w19_04_invariants() {
+    let temp = dir("full_happy_path");
+    let bundle_dir = temp.join("bundle");
+    let db_path = temp.join("office.sqlite");
+
+    let mut builder = BundleBuilder::minimal();
+    builder.practice.buildings.push(BuildingRow {
+        source_id: "b2".into(),
+        street: "500 Coast Hwy".into(),
+        city: "San Diego".into(),
+        region: "CA".into(),
+        postal_code: "92101".into(),
+        timezone: "America/Los_Angeles".into(),
+    });
+    builder.practice.offices.push(OfficeRow {
+        source_id: "o2".into(),
+        building_source_id: "b2".into(),
+        name: "Harbor".into(),
+    });
+
+    builder.push_rows(
+        PROCEDURE_CODES_FILE,
+        &[
+            ProcedureCodeRow {
+                code: "D0120".into(),
+                chart_effect: None,
+                description: "Periodic oral evaluation".into(),
+            },
+            ProcedureCodeRow {
+                code: "D1110".into(),
+                chart_effect: None,
+                description: "Prophylaxis - adult".into(),
+            },
+            ProcedureCodeRow {
+                code: "D2392".into(),
+                chart_effect: Some("restoration".into()),
+                description: "Resin-based composite - two surfaces, posterior".into(),
+            },
+            ProcedureCodeRow {
+                code: "D2790".into(),
+                chart_effect: Some("crown".into()),
+                description: "Crown - full cast high noble metal".into(),
+            },
+        ],
+    );
+
+    builder.push_rows(
+        PROVIDERS_FILE,
+        &[
+            ProviderRow {
+                source_id: "prov1".into(),
+                name: "Dr. Alvarez".into(),
+                role: Some("dentist".into()),
+                offices: vec![
+                    ProviderOfficeMembership {
+                        office_source_id: "o1".into(),
+                        effective_from: "2018-01-01".into(),
+                        effective_to: None,
+                    },
+                    ProviderOfficeMembership {
+                        office_source_id: "o2".into(),
+                        effective_from: "2022-01-01".into(),
+                        effective_to: None,
+                    },
+                ],
+                terminated_on: None,
+                hidden: false,
+            },
+            ProviderRow {
+                source_id: "prov2".into(),
+                name: "Sam Hygienist".into(),
+                role: Some("hygienist".into()),
+                offices: vec![ProviderOfficeMembership {
+                    office_source_id: "o1".into(),
+                    effective_from: "2020-01-01".into(),
+                    effective_to: None,
+                }],
+                terminated_on: None,
+                hidden: false,
+            },
+            ProviderRow {
+                source_id: "prov3".into(),
+                name: "Dr. Retired".into(),
+                role: Some("dentist".into()),
+                offices: vec![ProviderOfficeMembership {
+                    office_source_id: "o1".into(),
+                    effective_from: "2015-01-01".into(),
+                    effective_to: None,
+                }],
+                terminated_on: None,
+                hidden: true,
+            },
+        ],
+    );
+
+    builder.push_rows(
+        OPERATORIES_FILE,
+        &[
+            OperatoryRow {
+                source_id: "op1".into(),
+                office_source_id: "o1".into(),
+                name: "Hygiene 1".into(),
+                kind: "chair".into(),
+                terminated_on: None,
+                hidden: false,
+            },
+            OperatoryRow {
+                source_id: "op2".into(),
+                office_source_id: "o1".into(),
+                name: "Doctor 1".into(),
+                kind: "chair".into(),
+                terminated_on: None,
+                hidden: false,
+            },
+            OperatoryRow {
+                source_id: "op3".into(),
+                office_source_id: "o1".into(),
+                name: "Old Chair".into(),
+                kind: "chair".into(),
+                terminated_on: None,
+                hidden: true,
+            },
+        ],
+    );
+
+    builder.push_rows(
+        PATIENTS_FILE,
+        &[
+            PatientRow {
+                source_id: "pat1".into(),
+                first_name: "Alice".into(),
+                last_name: "Zephyr".into(),
+                preferred_name: Some("Ali".into()),
+                birth_date: Some("1980-04-12".into()),
+                sex: Some("female".into()),
+                language: Some("en".into()),
+                home_office_source_id: "o1".into(),
+                provider_of_record_source_id: Some("prov1".into()),
+                chart_number: Some("C-1001".into()),
+                additional_external_ids: vec![AdditionalExternalId {
+                    entity_type: "legacy_account".into(),
+                    raw_value: "ACC-1".into(),
+                }],
+            },
+            PatientRow {
+                source_id: "pat2".into(),
+                first_name: "Ben".into(),
+                last_name: "Zephyr".into(),
+                preferred_name: None,
+                birth_date: Some("2012-08-22".into()),
+                sex: Some("male".into()),
+                language: Some("es".into()),
+                home_office_source_id: "o1".into(),
+                provider_of_record_source_id: Some("prov1".into()),
+                chart_number: Some("C-1002".into()),
+                additional_external_ids: vec![],
+            },
+            PatientRow {
+                source_id: "pat3".into(),
+                first_name: "Cara".into(),
+                last_name: "Olsen".into(),
+                preferred_name: None,
+                birth_date: Some("1991-01-19".into()),
+                sex: Some("other".into()),
+                language: None,
+                home_office_source_id: "o2".into(),
+                provider_of_record_source_id: None,
+                chart_number: None,
+                additional_external_ids: vec![],
+            },
+        ],
+    );
+
+    builder.push_rows(
+        RESPONSIBLE_PARTIES_FILE,
+        &[ResponsiblePartyRow {
+            patient_source_id: "pat2".into(),
+            guarantor_patient_source_id: "pat1".into(),
+            effective_from: Some("2020-01-01".into()),
+        }],
+    );
+
+    builder.push_rows(
+        APPOINTMENT_TYPES_FILE,
+        &[
+            AppointmentTypeRow {
+                source_id: "at_hyg".into(),
+                name: "Adult Prophy".into(),
+                color: "#22aa88".into(),
+                is_hidden: false,
+                is_emergency: false,
+                provider_role: Some("hygienist".into()),
+                default_minutes: Some(60),
+                exam_minutes: Some(10),
+                procedure_code: Some("D1110".into()),
+                operatory_source_ids: vec!["op1".into()],
+            },
+            AppointmentTypeRow {
+                source_id: "at_emg".into(),
+                name: "Emergency".into(),
+                color: "#cc2222".into(),
+                is_hidden: false,
+                is_emergency: true,
+                provider_role: Some("dentist".into()),
+                default_minutes: Some(30),
+                exam_minutes: None,
+                procedure_code: None,
+                operatory_source_ids: vec![],
+            },
+        ],
+    );
+
+    builder.push_rows(
+        AVAILABILITY_RULES_FILE,
+        &[
+            AvailabilityRuleRow {
+                kind: "working_hours".into(),
+                office_source_id: "o1".into(),
+                provider_source_id: None,
+                operatory_source_id: None,
+                weekday: Some(1),
+                date: None,
+                effective_from: Some("2026-01-01".into()),
+                effective_to: None,
+                repeat_weeks: Some(1),
+                start_local: "08:00:00".into(),
+                end_local: "17:00:00".into(),
+            },
+            AvailabilityRuleRow {
+                kind: "working_hours".into(),
+                office_source_id: "o1".into(),
+                provider_source_id: Some("prov1".into()),
+                operatory_source_id: None,
+                weekday: Some(2),
+                date: None,
+                effective_from: Some("2026-01-01".into()),
+                effective_to: None,
+                repeat_weeks: Some(1),
+                start_local: "09:00:00".into(),
+                end_local: "16:00:00".into(),
+            },
+            AvailabilityRuleRow {
+                kind: "blockout".into(),
+                office_source_id: "o1".into(),
+                provider_source_id: None,
+                operatory_source_id: Some("op2".into()),
+                weekday: None,
+                date: Some("2026-11-10".into()),
+                effective_from: None,
+                effective_to: None,
+                repeat_weeks: None,
+                start_local: "12:00:00".into(),
+                end_local: "13:00:00".into(),
+            },
+        ],
+    );
+
+    builder.push_rows(
+        APPOINTMENTS_FILE,
+        &[
+            // Completed historical visit with hidden provider & hidden operatory so terminations
+            // derive from its date (2026-10-15).
+            AppointmentRow {
+                source_id: "appt_done".into(),
+                patient_source_id: "pat1".into(),
+                office_source_id: "o1".into(),
+                operatory_source_id: Some("op3".into()),
+                appointment_type_source_id: Some("at_emg".into()),
+                starts_local: "2026-10-15T09:00:00".into(),
+                duration_minutes: 30,
+                status: "completed".into(),
+                confirmation: "confirmed".into(),
+                flow: "checked out".into(),
+                provider_segments: vec![ProviderSegmentRow {
+                    role: "dentist".into(),
+                    provider_source_id: "prov3".into(),
+                    offset_minutes: 0,
+                    duration_minutes: 30,
+                }],
+                events: vec![
+                    AppointmentEventRow {
+                        event_type: "booked".into(),
+                        occurred_at: "2026-10-01T15:00:00Z".into(),
+                    },
+                    AppointmentEventRow {
+                        event_type: "confirmed".into(),
+                        occurred_at: "2026-10-14T15:00:00Z".into(),
+                    },
+                    AppointmentEventRow {
+                        event_type: "arrived".into(),
+                        occurred_at: "2026-10-15T14:55:00Z".into(),
+                    },
+                    AppointmentEventRow {
+                        event_type: "seated".into(),
+                        occurred_at: "2026-10-15T15:00:00Z".into(),
+                    },
+                    AppointmentEventRow {
+                        event_type: "checked out".into(),
+                        occurred_at: "2026-10-15T15:30:00Z".into(),
+                    },
+                ],
+            },
+            // Future booked hygiene visit on capable operatory op1
+            AppointmentRow {
+                source_id: "appt_future".into(),
+                patient_source_id: "pat1".into(),
+                office_source_id: "o1".into(),
+                operatory_source_id: Some("op1".into()),
+                appointment_type_source_id: Some("at_hyg".into()),
+                starts_local: "2026-11-12T10:00:00".into(),
+                duration_minutes: 60,
+                status: "scheduled".into(),
+                confirmation: "unconfirmed".into(),
+                flow: "none".into(),
+                provider_segments: vec![
+                    ProviderSegmentRow {
+                        role: "hygienist".into(),
+                        provider_source_id: "prov2".into(),
+                        offset_minutes: 0,
+                        duration_minutes: 50,
+                    },
+                    ProviderSegmentRow {
+                        role: "dentist".into(),
+                        provider_source_id: "prov1".into(),
+                        offset_minutes: 50,
+                        duration_minutes: 10,
+                    },
+                ],
+                events: vec![AppointmentEventRow {
+                    event_type: "booked".into(),
+                    occurred_at: "2026-10-20T16:00:00Z".into(),
+                }],
+            },
+            // Cancelled visit (reservations released)
+            AppointmentRow {
+                source_id: "appt_cancel".into(),
+                patient_source_id: "pat2".into(),
+                office_source_id: "o1".into(),
+                operatory_source_id: Some("op2".into()),
+                appointment_type_source_id: None,
+                starts_local: "2026-11-12T10:00:00".into(),
+                duration_minutes: 30,
+                status: "cancelled".into(),
+                confirmation: "unconfirmed".into(),
+                flow: "none".into(),
+                provider_segments: vec![],
+                events: vec![
+                    AppointmentEventRow {
+                        event_type: "booked".into(),
+                        occurred_at: "2026-10-20T16:00:00Z".into(),
+                    },
+                    AppointmentEventRow {
+                        event_type: "cancelled".into(),
+                        occurred_at: "2026-10-25T16:00:00Z".into(),
+                    },
+                ],
+            },
+        ],
+    );
+
+    builder.push_rows(
+        COMPLETED_PROCEDURES_FILE,
+        &[
+            // W19-04: 12-year-old D2392 completed procedure
+            CompletedProcedureRow {
+                source_id: "proc_2014".into(),
+                patient_source_id: "pat1".into(),
+                office_source_id: "o1".into(),
+                provider_source_id: "prov1".into(),
+                code: "D2392".into(),
+                service_date: "2014-05-12".into(),
+                tooth: Some("14".into()),
+                surfaces: Some("MO".into()),
+                material: Some("composite".into()),
+                alloy: None,
+            },
+            // Gold crown with alloy
+            CompletedProcedureRow {
+                source_id: "proc_gold".into(),
+                patient_source_id: "pat1".into(),
+                office_source_id: "o1".into(),
+                provider_source_id: "prov1".into(),
+                code: "D2790".into(),
+                service_date: "2026-09-15".into(),
+                tooth: Some("19".into()),
+                surfaces: None,
+                material: Some("gold".into()),
+                alloy: Some("high_noble".into()),
+            },
+        ],
+    );
+
+    builder.push_rows(
+        OPENING_BALANCES_FILE,
+        &[
+            OpeningBalanceRow {
+                source_id: "ob_pos".into(),
+                patient_source_id: "pat1".into(),
+                balance_cents: 12500,
+            },
+            OpeningBalanceRow {
+                source_id: "ob_neg".into(),
+                patient_source_id: "pat2".into(),
+                balance_cents: -4500,
+            },
+            OpeningBalanceRow {
+                source_id: "ob_zero".into(),
+                patient_source_id: "pat3".into(),
+                balance_cents: 0,
+            },
+        ],
+    );
+
+    builder.push_rows(
+        HISTORICAL_CLAIMS_FILE,
+        &[HistoricalClaimRow {
+            source_id: "hc1".into(),
+            patient_source_id: "pat1".into(),
+            carrier_name: "Delta Dental".into(),
+            service_date: "2026-09-15".into(),
+            submitted_on: Some("2026-09-16".into()),
+            status: "paid".into(),
+            billed_cents: 120000,
+            paid_cents: 60000,
+            patient_cents: 60000,
+            note: Some("Crown paid".into()),
+        }],
+    );
+
+    builder.push_rows(
+        RECALL_TYPES_FILE,
+        &[RecallTypeRow {
+            source_id: "rt_prophy".into(),
+            name: "Prophy".into(),
+            interval_months: 6,
+            trigger_codes: vec!["D1110".into()],
+        }],
+    );
+
+    builder.push_rows(
+        PATIENT_RECALLS_FILE,
+        &[
+            PatientRecallRow {
+                source_id: "pr_active".into(),
+                patient_source_id: "pat1".into(),
+                recall_type_source_id: "rt_prophy".into(),
+                interval_months_override: Some(4),
+                disabled: false,
+                disabled_reason: None,
+            },
+            PatientRecallRow {
+                source_id: "pr_disabled".into(),
+                patient_source_id: "pat2".into(),
+                recall_type_source_id: "rt_prophy".into(),
+                interval_months_override: None,
+                disabled: true,
+                disabled_reason: Some("declined".into()),
+            },
+        ],
+    );
+
+    builder.push_rows(
+        EXCEPTIONS_FILE,
+        &[ImportException {
+            category: "converter".into(),
+            source_table: "legacy_docs".into(),
+            source_id: "doc-9".into(),
+            reason: "missing binary on disk".into(),
+        }],
+    );
+
+    builder.write_to(&bundle_dir);
+    // OS metadata files must be ignored during directory scan
+    fs::write(bundle_dir.join(".DS_Store"), b"mac").unwrap();
+    fs::write(bundle_dir.join("Thumbs.db"), b"win").unwrap();
+
+    let result = import_bundle(&bundle_dir, &db_path, test_clock()).unwrap();
+    assert_eq!(result.source_system, "legacy_demo");
+    assert_eq!(result.source_version, "2026.4");
+    assert_eq!(result.summary.count(keys::OFFICES), 2);
+    assert_eq!(result.summary.count(keys::PROCEDURE_CODES), 4);
+    assert_eq!(result.summary.count(keys::PROVIDERS), 3);
+    assert_eq!(result.summary.count(keys::OPERATORIES), 3);
+    assert_eq!(result.summary.count(keys::PATIENTS), 3);
+    assert_eq!(result.summary.count(keys::RESPONSIBLE_PARTIES), 3); // 1 explicit + 2 self-default
+    assert_eq!(result.summary.count(keys::APPOINTMENT_TYPES), 2);
+    assert_eq!(result.summary.count(keys::AVAILABILITY_RULES), 2);
+    assert_eq!(result.summary.count(keys::AVAILABILITY_BLOCKOUTS), 1);
+    assert_eq!(result.summary.count(keys::APPOINTMENTS), 3);
+    assert_eq!(result.summary.count(keys::PROCEDURES), 2);
+    assert_eq!(result.summary.count(keys::OPENING_BALANCES), 2); // zero skipped
+    assert_eq!(result.summary.count(keys::OPENING_BALANCE_CENTS), 8000); // 12500 - 4500
+    assert_eq!(result.summary.count(keys::HISTORICAL_CLAIMS), 1);
+    assert_eq!(result.summary.count(keys::RECALL_TYPES), 1);
+    assert_eq!(result.summary.count(keys::PATIENT_RECALLS), 2);
+    assert_eq!(result.summary.count(keys::TERMINATIONS_PROVIDERS), 1);
+    assert_eq!(result.summary.count(keys::TERMINATIONS_OPERATORIES), 1);
+    assert_eq!(result.exceptions.len(), 1);
+    assert!(result.exception_report_path.exists());
+    let tsv = fs::read_to_string(&result.exception_report_path).unwrap();
+    assert!(tsv.contains("converter\tlegacy_docs\tdoc-9\tmissing binary on disk"));
+
+    // Verify no leftover .converting file
+    let mut converting = db_path.as_os_str().to_owned();
+    converting.push(".converting");
+    assert!(!PathBuf::from(converting).exists());
+
+    // Open imported DB and inspect domain state
+    let db = Db::open_prakari(&db_path, test_clock()).unwrap();
+
+    // Practice cutover_on = cutoff_on + 1 day (2026-11-01)
+    let cutover_on: Option<String> = db
+        .conn()
+        .query_row("SELECT cutover_on FROM practice", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(cutover_on.as_deref(), Some("2026-11-01"));
+
+    // Hidden provider and operatory got terminated_on derived from 2026-10-15 visit
+    let prov3_term: Option<String> = db
+        .conn()
+        .query_row(
+            "SELECT terminated_on FROM provider WHERE name = 'Dr. Retired'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(prov3_term.as_deref(), Some("2026-10-15"));
+    let op3_term: Option<String> = db
+        .conn()
+        .query_row(
+            "SELECT terminated_on FROM operatory WHERE name = 'Old Chair'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(op3_term.as_deref(), Some("2026-10-15"));
+
+    // W19-04: every imported procedure has fee_cents = NULL and creates 2014 revision
+    let fee_count: i64 = db
+        .conn()
+        .query_row(
+            "SELECT COUNT(*) FROM procedure WHERE fee_cents IS NOT NULL",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        fee_count, 0,
+        "W19-04: imported procedures must have NULL fee_cents"
+    );
+
+    let rev_2014: i64 = db
+        .conn()
+        .query_row(
+            "SELECT COUNT(*) FROM procedurecode_revision WHERE effective_from = '2014-01-01'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(rev_2014, 1);
+
+    // W19-04: Aged Unbilled report must NOT show imported completed procedures
+    let owner_id: String = db
+        .conn()
+        .query_row(
+            "SELECT id FROM user WHERE id != ?1 LIMIT 1",
+            [prakari::db::SYSTEM_USER_ID],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let reader = Reader { user_id: &owner_id };
+    let unbilled =
+        catalog::run_report(&db, &reader, "aged_unbilled", &ReportRequest::default()).unwrap();
+    assert!(
+        unbilled.rows.is_empty(),
+        "W19-04: imported procedures must never appear on aged unbilled report"
+    );
+
+    // Negative opening balance was posted to patient_credit
+    let credit_entries: i64 = db
+        .conn()
+        .query_row(
+            "SELECT COUNT(*) FROM journal_line jl \
+             JOIN account a ON a.id = jl.account_id \
+             WHERE a.role = 'patient_credit' AND jl.credit_cents = 4500",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(credit_entries, 1);
+
+    // Historical claim stored in imported_claim
+    let claim_count: i64 = db
+        .conn()
+        .query_row(
+            "SELECT COUNT(*) FROM imported_claim WHERE source_system = 'legacy_demo' AND carrier_name = 'Delta Dental'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(claim_count, 1);
+
+    // Additional external ID recorded
+    let extra_ext: i64 = db
+        .conn()
+        .query_row(
+            "SELECT COUNT(*) FROM external_identifier \
+             WHERE source = 'legacy_demo' AND entity_type = 'legacy_account' AND raw_value = 'ACC-1'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(extra_ext, 1);
+
+    // Owner user holds ImportRun
+    assert!(
+        prakari::permissions::held_at_any_office(&db, &owner_id)
+            .unwrap()
+            .contains(&Permission::ImportRun)
+    );
+}
+
+#[test]
+fn empty_opening_balances_leaves_cutover_null() {
+    let temp = dir("no_opening_balances");
+    let bundle_dir = temp.join("bundle");
+    let db_path = temp.join("office.sqlite");
+
+    let mut builder = BundleBuilder::minimal();
+    builder.cutoff_on = None;
+    builder.write_to(&bundle_dir);
+
+    let result = import_bundle(&bundle_dir, &db_path, test_clock()).unwrap();
+    assert_eq!(result.summary.count(keys::OPENING_BALANCES), 0);
+
+    let db = Db::open_prakari(&db_path, test_clock()).unwrap();
+    let cutover_on: Option<String> = db
+        .conn()
+        .query_row("SELECT cutover_on FROM practice", [], |r| r.get(0))
+        .unwrap();
+    assert!(cutover_on.is_none());
+}
+
+#[test]
+fn preflight_refuses_bad_bundles_without_creating_output_or_staging_files() {
+    let assert_no_files = |db_path: &Path| {
+        assert!(
+            !db_path.exists(),
+            "db file must not be created on preflight failure"
+        );
+        let mut converting = db_path.as_os_str().to_owned();
+        converting.push(".converting");
+        assert!(
+            !PathBuf::from(converting).exists(),
+            ".converting file must not be created on preflight failure"
+        );
+    };
+
+    // 1. Existing output DB
+    {
+        let temp = dir("preflight_output_exists");
+        let bundle_dir = temp.join("bundle");
+        let db_path = temp.join("office.sqlite");
+        BundleBuilder::minimal().write_to(&bundle_dir);
+        fs::write(&db_path, b"existing").unwrap();
+        let err = import_bundle(&bundle_dir, &db_path, test_clock()).unwrap_err();
+        assert!(matches!(err, BundleError::OutputExists(_)));
+        assert_eq!(fs::read(&db_path).unwrap(), b"existing");
+    }
+
+    // 2. Missing manifest
+    {
+        let temp = dir("preflight_missing_manifest");
+        let bundle_dir = temp.join("bundle");
+        fs::create_dir_all(&bundle_dir).unwrap();
+        let db_path = temp.join("office.sqlite");
+        let err = import_bundle(&bundle_dir, &db_path, test_clock()).unwrap_err();
+        assert!(matches!(err, BundleError::MissingManifest(_)));
+        assert_no_files(&db_path);
+    }
+
+    // 3. Unsupported format_version
+    {
+        let temp = dir("preflight_bad_version");
+        let bundle_dir = temp.join("bundle");
+        let db_path = temp.join("office.sqlite");
+        BundleBuilder::minimal().write_to(&bundle_dir);
+        let raw = fs::read_to_string(bundle_dir.join(MANIFEST_FILE)).unwrap();
+        fs::write(
+            bundle_dir.join(MANIFEST_FILE),
+            raw.replace("\"format_version\": 1", "\"format_version\": 2"),
+        )
+        .unwrap();
+        let err = import_bundle(&bundle_dir, &db_path, test_clock()).unwrap_err();
+        assert!(matches!(err, BundleError::UnsupportedFormatVersion(2)));
+        assert_no_files(&db_path);
+    }
+
+    // 4. Invalid source_system slug
+    {
+        let temp = dir("preflight_bad_slug");
+        let bundle_dir = temp.join("bundle");
+        let db_path = temp.join("office.sqlite");
+        let mut b = BundleBuilder::minimal();
+        b.source_system = "Bad PMS!".into();
+        b.write_to(&bundle_dir);
+        let err = import_bundle(&bundle_dir, &db_path, test_clock()).unwrap_err();
+        assert!(matches!(err, BundleError::InvalidField { .. }));
+        assert_no_files(&db_path);
+    }
+
+    // 5. Unknown file listed in manifest
+    {
+        let temp = dir("preflight_unknown_manifest_file");
+        let bundle_dir = temp.join("bundle");
+        let db_path = temp.join("office.sqlite");
+        let mut b = BundleBuilder::minimal();
+        b.push_raw_line("rogue.jsonl", "{}");
+        b.write_to(&bundle_dir);
+        let err = import_bundle(&bundle_dir, &db_path, test_clock()).unwrap_err();
+        assert!(matches!(err, BundleError::UnknownManifestFile(name) if name == "rogue.jsonl"));
+        assert_no_files(&db_path);
+    }
+
+    // 6. Unlisted regular file in bundle directory
+    {
+        let temp = dir("preflight_unlisted_file");
+        let bundle_dir = temp.join("bundle");
+        let db_path = temp.join("office.sqlite");
+        BundleBuilder::minimal().write_to(&bundle_dir);
+        fs::write(bundle_dir.join("stray.txt"), b"hello").unwrap();
+        let err = import_bundle(&bundle_dir, &db_path, test_clock()).unwrap_err();
+        assert!(matches!(err, BundleError::UnlistedBundleFile(name) if name == "stray.txt"));
+        assert_no_files(&db_path);
+    }
+
+    // 7. SHA-256 mismatch
+    {
+        let temp = dir("preflight_checksum");
+        let bundle_dir = temp.join("bundle");
+        let db_path = temp.join("office.sqlite");
+        let mut b = BundleBuilder::minimal();
+        b.push_rows(
+            PROCEDURE_CODES_FILE,
+            &[ProcedureCodeRow {
+                code: "D0120".into(),
+                chart_effect: None,
+                description: "Exam".into(),
+            }],
+        );
+        b.write_to(&bundle_dir);
+        // Tamper file without updating manifest
+        fs::write(
+            bundle_dir.join(PROCEDURE_CODES_FILE),
+            "{\"code\":\"D0120\",\"description\":\"Tampered\"}\n",
+        )
+        .unwrap();
+        let err = import_bundle(&bundle_dir, &db_path, test_clock()).unwrap_err();
+        assert!(matches!(err, BundleError::ChecksumMismatch { .. }));
+        assert_no_files(&db_path);
+    }
+
+    // 8. Row count mismatch
+    {
+        let temp = dir("preflight_row_count");
+        let bundle_dir = temp.join("bundle");
+        let db_path = temp.join("office.sqlite");
+        let mut b = BundleBuilder::minimal();
+        b.push_rows(
+            PROCEDURE_CODES_FILE,
+            &[ProcedureCodeRow {
+                code: "D0120".into(),
+                chart_effect: None,
+                description: "Exam".into(),
+            }],
+        );
+        b.write_to(&bundle_dir);
+        let mut manifest: BundleManifest =
+            serde_json::from_str(&fs::read_to_string(bundle_dir.join(MANIFEST_FILE)).unwrap())
+                .unwrap();
+        manifest.files.get_mut(PROCEDURE_CODES_FILE).unwrap().rows = 99;
+        fs::write(
+            bundle_dir.join(MANIFEST_FILE),
+            serde_json::to_vec_pretty(&manifest).unwrap(),
+        )
+        .unwrap();
+        let err = import_bundle(&bundle_dir, &db_path, test_clock()).unwrap_err();
+        assert!(matches!(
+            err,
+            BundleError::RowCountMismatch {
+                expected: 99,
+                actual: 1,
+                ..
+            }
+        ));
+        assert_no_files(&db_path);
+    }
+
+    // 9. cutoff_on >= practice_today
+    {
+        let temp = dir("preflight_cutoff_today");
+        let bundle_dir = temp.join("bundle");
+        let db_path = temp.join("office.sqlite");
+        let mut b = BundleBuilder::minimal();
+        b.cutoff_on = Some("2026-11-03".into()); // same as test_clock practice today
+        b.write_to(&bundle_dir);
+        let err = import_bundle(&bundle_dir, &db_path, test_clock()).unwrap_err();
+        assert!(matches!(err, BundleError::CutoffNotInPast { .. }));
+        assert_no_files(&db_path);
+    }
+
+    // 10. Unknown JSON field in JSONL stream (e.g. fee_cents on completed_procedures)
+    {
+        let temp = dir("preflight_unknown_field");
+        let bundle_dir = temp.join("bundle");
+        let db_path = temp.join("office.sqlite");
+        let mut b = BundleBuilder::minimal();
+        b.push_raw_line(
+            COMPLETED_PROCEDURES_FILE,
+            r#"{"source_id":"p1","patient_source_id":"pat1","office_source_id":"o1","provider_source_id":"prov1","code":"D2392","service_date":"2026-01-01","fee_cents":15000}"#,
+        );
+        b.write_to(&bundle_dir);
+        let err = import_bundle(&bundle_dir, &db_path, test_clock()).unwrap_err();
+        assert!(matches!(err, BundleError::InvalidField { .. }));
+        assert_no_files(&db_path);
+    }
+
+    // 11. Structural invariant: alloy without material="gold"
+    {
+        let temp = dir("preflight_alloy_not_gold");
+        let bundle_dir = temp.join("bundle");
+        let db_path = temp.join("office.sqlite");
+        let mut b = BundleBuilder::minimal();
+        b.push_rows(
+            COMPLETED_PROCEDURES_FILE,
+            &[CompletedProcedureRow {
+                source_id: "p1".into(),
+                patient_source_id: "pat1".into(),
+                office_source_id: "o1".into(),
+                provider_source_id: "prov1".into(),
+                code: "D2392".into(),
+                service_date: "2026-01-01".into(),
+                tooth: Some("14".into()),
+                surfaces: None,
+                material: Some("composite".into()),
+                alloy: Some("high_noble".into()),
+            }],
+        );
+        b.write_to(&bundle_dir);
+        let err = import_bundle(&bundle_dir, &db_path, test_clock()).unwrap_err();
+        assert!(matches!(err, BundleError::InvalidField { .. }));
+        assert_no_files(&db_path);
+    }
+
+    // 12. Structural invariant: disabled patient_recall without disabled_reason
+    {
+        let temp = dir("preflight_recall_disabled_no_reason");
+        let bundle_dir = temp.join("bundle");
+        let db_path = temp.join("office.sqlite");
+        let mut b = BundleBuilder::minimal();
+        b.push_rows(
+            PATIENT_RECALLS_FILE,
+            &[PatientRecallRow {
+                source_id: "pr1".into(),
+                patient_source_id: "pat1".into(),
+                recall_type_source_id: "rt1".into(),
+                interval_months_override: None,
+                disabled: true,
+                disabled_reason: None,
+            }],
+        );
+        b.write_to(&bundle_dir);
+        let err = import_bundle(&bundle_dir, &db_path, test_clock()).unwrap_err();
+        assert!(matches!(err, BundleError::InvalidField { .. }));
+        assert_no_files(&db_path);
+    }
+}
+
+#[test]
+fn semantic_row_errors_are_skipped_and_recorded_in_exceptions_tsv_without_aborting() {
+    let temp = dir("semantic_skips");
+    let bundle_dir = temp.join("bundle");
+    let db_path = temp.join("office.sqlite");
+
+    let mut builder = BundleBuilder::minimal();
+    builder.push_rows(
+        PROCEDURE_CODES_FILE,
+        &[
+            ProcedureCodeRow {
+                code: "D1110".into(),
+                chart_effect: None,
+                description: "Prophy".into(),
+            },
+            ProcedureCodeRow {
+                code: "D1110".into(), // duplicate code
+                chart_effect: None,
+                description: "Duplicate Prophy".into(),
+            },
+        ],
+    );
+    builder.push_rows(
+        PROVIDERS_FILE,
+        &[
+            ProviderRow {
+                source_id: "prov1".into(),
+                name: "Dr. One".into(),
+                role: Some("dentist".into()),
+                offices: vec![ProviderOfficeMembership {
+                    office_source_id: "o1".into(),
+                    effective_from: "2020-01-01".into(),
+                    effective_to: None,
+                }],
+                terminated_on: None,
+                hidden: false,
+            },
+            ProviderRow {
+                source_id: "prov1".into(), // duplicate source_id
+                name: "Dr. Dup".into(),
+                role: Some("dentist".into()),
+                offices: vec![],
+                terminated_on: None,
+                hidden: false,
+            },
+        ],
+    );
+    builder.push_rows(
+        OPERATORIES_FILE,
+        &[
+            OperatoryRow {
+                source_id: "op1".into(),
+                office_source_id: "o1".into(),
+                name: "Op 1".into(),
+                kind: "chair".into(),
+                terminated_on: None,
+                hidden: false,
+            },
+            OperatoryRow {
+                source_id: "op2".into(),
+                office_source_id: "o1".into(),
+                name: "Op 2".into(),
+                kind: "chair".into(),
+                terminated_on: None,
+                hidden: false,
+            },
+            OperatoryRow {
+                source_id: "op_bad_office".into(),
+                office_source_id: "no_such_office".into(),
+                name: "Bad Op".into(),
+                kind: "chair".into(),
+                terminated_on: None,
+                hidden: false,
+            },
+        ],
+    );
+    builder.push_rows(
+        PATIENTS_FILE,
+        &[
+            PatientRow {
+                source_id: "pat1".into(),
+                first_name: "Alice".into(),
+                last_name: "One".into(),
+                preferred_name: None,
+                birth_date: None,
+                sex: None,
+                language: None,
+                home_office_source_id: "o1".into(),
+                provider_of_record_source_id: None,
+                chart_number: Some("DUP-CH".into()),
+                additional_external_ids: vec![],
+            },
+            PatientRow {
+                source_id: "pat2".into(),
+                first_name: "Bob".into(),
+                last_name: "Two".into(),
+                preferred_name: None,
+                birth_date: None,
+                sex: None,
+                language: None,
+                home_office_source_id: "o1".into(),
+                provider_of_record_source_id: None,
+                chart_number: Some("DUP-CH".into()), // duplicate chart_number logged, patient still imported
+                additional_external_ids: vec![],
+            },
+            PatientRow {
+                source_id: "pat_bad".into(),
+                first_name: "Ghost".into(),
+                last_name: "Office".into(),
+                preferred_name: None,
+                birth_date: None,
+                sex: None,
+                language: None,
+                home_office_source_id: "no_such_office".into(),
+                provider_of_record_source_id: None,
+                chart_number: None,
+                additional_external_ids: vec![],
+            },
+        ],
+    );
+    builder.push_rows(
+        APPOINTMENT_TYPES_FILE,
+        &[
+            AppointmentTypeRow {
+                source_id: "at_only_op1".into(),
+                name: "Op1 Only".into(),
+                color: "#112233".into(),
+                is_hidden: false,
+                is_emergency: false,
+                provider_role: Some("dentist".into()),
+                default_minutes: Some(30),
+                exam_minutes: None,
+                procedure_code: None,
+                operatory_source_ids: vec!["op1".into()],
+            },
+            AppointmentTypeRow {
+                source_id: "at_bad_mins".into(),
+                name: "Bad Mins".into(),
+                color: "#112233".into(),
+                is_hidden: false,
+                is_emergency: false,
+                provider_role: Some("dentist".into()),
+                default_minutes: Some(0), // invalid default_minutes -> imported as null + exception
+                exam_minutes: None,
+                procedure_code: None,
+                operatory_source_ids: vec![],
+            },
+            AppointmentTypeRow {
+                source_id: "at_dup_name".into(),
+                name: "Op1 Only".into(), // duplicate name -> skipped + exception
+                color: "#112233".into(),
+                is_hidden: false,
+                is_emergency: false,
+                provider_role: Some("dentist".into()),
+                default_minutes: Some(30),
+                exam_minutes: None,
+                procedure_code: None,
+                operatory_source_ids: vec![],
+            },
+        ],
+    );
+    builder.push_rows(
+        APPOINTMENTS_FILE,
+        &[
+            // Valid appointment
+            AppointmentRow {
+                source_id: "a_ok".into(),
+                patient_source_id: "pat1".into(),
+                office_source_id: "o1".into(),
+                operatory_source_id: Some("op1".into()),
+                appointment_type_source_id: Some("at_only_op1".into()),
+                starts_local: "2026-11-10T09:00:00".into(),
+                duration_minutes: 30,
+                status: "scheduled".into(),
+                confirmation: "unconfirmed".into(),
+                flow: "none".into(),
+                provider_segments: vec![],
+                events: vec![AppointmentEventRow {
+                    event_type: "booked".into(),
+                    occurred_at: "2026-10-20T12:00:00Z".into(),
+                }],
+            },
+            // Operatory not capable for at_only_op1
+            AppointmentRow {
+                source_id: "a_incapable".into(),
+                patient_source_id: "pat1".into(),
+                office_source_id: "o1".into(),
+                operatory_source_id: Some("op2".into()),
+                appointment_type_source_id: Some("at_only_op1".into()),
+                starts_local: "2026-11-10T10:00:00".into(),
+                duration_minutes: 30,
+                status: "scheduled".into(),
+                confirmation: "unconfirmed".into(),
+                flow: "none".into(),
+                provider_segments: vec![],
+                events: vec![AppointmentEventRow {
+                    event_type: "booked".into(),
+                    occurred_at: "2026-10-20T12:00:00Z".into(),
+                }],
+            },
+            // Declared status does not match folded event stream
+            AppointmentRow {
+                source_id: "a_mismatch".into(),
+                patient_source_id: "pat1".into(),
+                office_source_id: "o1".into(),
+                operatory_source_id: Some("op1".into()),
+                appointment_type_source_id: None,
+                starts_local: "2026-11-10T11:00:00".into(),
+                duration_minutes: 30,
+                status: "completed".into(),
+                confirmation: "unconfirmed".into(),
+                flow: "none".into(),
+                provider_segments: vec![],
+                events: vec![AppointmentEventRow {
+                    event_type: "booked".into(),
+                    occurred_at: "2026-10-20T12:00:00Z".into(),
+                }],
+            },
+        ],
+    );
+    builder.push_rows(
+        COMPLETED_PROCEDURES_FILE,
+        &[CompletedProcedureRow {
+            source_id: "proc_unknown_code".into(),
+            patient_source_id: "pat1".into(),
+            office_source_id: "o1".into(),
+            provider_source_id: "prov1".into(),
+            code: "D9999".into(),
+            service_date: "2026-10-01".into(),
+            tooth: None,
+            surfaces: None,
+            material: None,
+            alloy: None,
+        }],
+    );
+    builder.push_rows(
+        OPENING_BALANCES_FILE,
+        &[
+            OpeningBalanceRow {
+                source_id: "ob1".into(),
+                patient_source_id: "pat1".into(),
+                balance_cents: 5000,
+            },
+            OpeningBalanceRow {
+                source_id: "ob2_dup_chart".into(),
+                patient_source_id: "pat1".into(), // second opening balance on same chart
+                balance_cents: 1000,
+            },
+        ],
+    );
+    builder.push_rows(
+        HISTORICAL_CLAIMS_FILE,
+        &[
+            HistoricalClaimRow {
+                source_id: "hc1".into(),
+                patient_source_id: "pat1".into(),
+                carrier_name: "MetLife".into(),
+                service_date: "2026-10-01".into(),
+                submitted_on: None,
+                status: "paid".into(),
+                billed_cents: 10000,
+                paid_cents: 8000,
+                patient_cents: 2000,
+                note: None,
+            },
+            HistoricalClaimRow {
+                source_id: "hc1".into(), // duplicate claim source_id
+                patient_source_id: "pat1".into(),
+                carrier_name: "MetLife".into(),
+                service_date: "2026-10-01".into(),
+                submitted_on: None,
+                status: "paid".into(),
+                billed_cents: 10000,
+                paid_cents: 8000,
+                patient_cents: 2000,
+                note: None,
+            },
+        ],
+    );
+    builder.push_rows(
+        RECALL_TYPES_FILE,
+        &[
+            RecallTypeRow {
+                source_id: "rt1".into(),
+                name: "Prophy".into(),
+                interval_months: 6,
+                trigger_codes: vec!["D1110".into(), "D9999".into()],
+            },
+            RecallTypeRow {
+                source_id: "rt2_dup_name".into(),
+                name: "Prophy".into(),
+                interval_months: 6,
+                trigger_codes: vec![],
+            },
+        ],
+    );
+    builder.push_rows(
+        PATIENT_RECALLS_FILE,
+        &[
+            PatientRecallRow {
+                source_id: "pr1".into(),
+                patient_source_id: "pat1".into(),
+                recall_type_source_id: "rt1".into(),
+                interval_months_override: None,
+                disabled: false,
+                disabled_reason: None,
+            },
+            PatientRecallRow {
+                source_id: "pr2_dup_pair".into(),
+                patient_source_id: "pat1".into(),
+                recall_type_source_id: "rt1".into(),
+                interval_months_override: None,
+                disabled: false,
+                disabled_reason: None,
+            },
+        ],
+    );
+
+    builder.write_to(&bundle_dir);
+
+    let result = import_bundle(&bundle_dir, &db_path, test_clock()).unwrap();
+    assert_eq!(result.summary.count(keys::PROCEDURE_CODES), 1);
+    assert_eq!(result.summary.count(keys::PROCEDURE_CODES_SKIPPED), 1);
+    assert_eq!(result.summary.count(keys::PROVIDERS), 1);
+    assert_eq!(result.summary.count(keys::PROVIDERS_SKIPPED), 1);
+    assert_eq!(result.summary.count(keys::OPERATORIES), 2);
+    assert_eq!(result.summary.count(keys::OPERATORIES_SKIPPED), 1);
+    assert_eq!(result.summary.count(keys::PATIENTS), 2);
+    assert_eq!(result.summary.count(keys::PATIENTS_SKIPPED), 1);
+    assert_eq!(result.summary.count(keys::CHART_NUMBERS_DUPLICATE), 1);
+    assert_eq!(result.summary.count(keys::APPOINTMENT_TYPES), 2);
+    assert_eq!(result.summary.count(keys::APPOINTMENT_TYPES_SKIPPED), 1);
+    assert_eq!(result.summary.count(keys::APPOINTMENTS), 1);
+    assert_eq!(result.summary.count(keys::APPOINTMENTS_SKIPPED), 2);
+    assert_eq!(result.summary.count(keys::PROCEDURES), 0);
+    assert_eq!(result.summary.count(keys::PROCEDURES_SKIPPED), 1);
+    assert_eq!(result.summary.count(keys::OPENING_BALANCES), 1);
+    assert_eq!(result.summary.count(keys::OPENING_BALANCES_SKIPPED), 1);
+    assert_eq!(result.summary.count(keys::HISTORICAL_CLAIMS), 1);
+    assert_eq!(result.summary.count(keys::HISTORICAL_CLAIMS_SKIPPED), 1);
+    assert_eq!(result.summary.count(keys::RECALL_TYPES), 1);
+    assert_eq!(result.summary.count(keys::RECALL_TYPES_SKIPPED), 1);
+    assert_eq!(result.summary.count(keys::PATIENT_RECALLS), 1);
+    assert_eq!(result.summary.count(keys::PATIENT_RECALLS_SKIPPED), 1);
+
+    let tsv = fs::read_to_string(&result.exception_report_path).unwrap();
+    assert!(tsv.contains("a_incapable"));
+    assert!(tsv.contains("a_mismatch"));
+    assert!(tsv.contains("proc_unknown_code"));
+    assert!(tsv.contains("ob2_dup_chart"));
+    assert!(tsv.contains("pr2_dup_pair"));
+}
+
+#[test]
+fn cutoff_check_uses_practice_timezone_not_utc_date() {
+    let temp = dir("cutoff_tz");
+    let bundle_dir = temp.join("bundle");
+    let db_path = temp.join("office.sqlite");
+
+    // 2026-11-03 20:00 -07:00 is already 2026-11-04 03:00 UTC,
+    // so in America/Denver practice_today is still 2026-11-03.
+    // cutoff_on = 2026-11-03 must be refused even though UTC date is 2026-11-04!
+    let evening_mountain = FixedOffset::west_opt(7 * 3600)
+        .unwrap()
+        .with_ymd_and_hms(2026, 11, 3, 20, 0, 0)
+        .unwrap();
+
+    let mut b = BundleBuilder::minimal();
+    b.cutoff_on = Some("2026-11-03".into());
+    b.write_to(&bundle_dir);
+
+    let err = bundle_import::import_bundle(&bundle_dir, &db_path, Clock::Fixed(evening_mountain))
+        .unwrap_err();
+    assert!(matches!(err, BundleError::CutoffNotInPast { .. }));
+    assert!(!db_path.exists());
+}
