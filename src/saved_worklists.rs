@@ -807,7 +807,7 @@ fn validate_columns_and_predicates(
     })
 }
 
-fn shape_report(mut report: Report, worklist: &SavedWorklist) -> Report {
+pub(crate) fn shape_report(mut report: Report, worklist: &SavedWorklist) -> Report {
     report.title = worklist.name.clone();
     let col_index: BTreeMap<String, (usize, ColumnKind)> = report
         .columns

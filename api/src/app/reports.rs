@@ -11,6 +11,10 @@ use prakari::saved_worklists::{
     self, NewSavedWorklist, SavedWorklistError, SavedWorklistFilters, SavedWorklistRefusal,
     UpdateSavedWorklist,
 };
+use prakari::worklist_batch::{
+    self, WorklistBatchError, WorklistBatchExecuteRequest, WorklistBatchPreviewRequest,
+    WorklistBatchRefusal,
+};
 use serde::Deserialize;
 
 use super::ledger::money_failure;
@@ -18,8 +22,10 @@ use super::{
     ApiError, AppState, Authenticated, Params, ReportAuthenticated, payload_hash, refusal,
 };
 use crate::payload::{
-    CreateSavedWorklistRequest, ReportIndexEntryPayload, ReportPayload, RetireSavedWorklistRequest,
-    SavedWorklistPayload, UpdateSavedWorklistRequest,
+    CreateSavedWorklistRequest, ExecuteWorklistBatchRequest, PreviewWorklistBatchRequest,
+    ReportIndexEntryPayload, ReportPayload, RetireSavedWorklistRequest, SavedWorklistPayload,
+    SetWorklistBatchPolicyRequest, UpdateSavedWorklistRequest, WorklistBatchPolicyPayload,
+    WorklistBatchPreviewPayload, WorklistBatchResultPayload,
 };
 
 const EXPORT_ROW_COUNT_HEADER: HeaderName = HeaderName::from_static("x-export-row-count");
@@ -413,4 +419,151 @@ pub(super) async fn read_saved_worklist_run(
             csv_response(exported)
         }
     }
+}
+
+fn worklist_batch_failure(failure: CommandError) -> ApiError {
+    match failure {
+        CommandError::WorklistBatch(WorklistBatchError::Refused(reason)) => match reason {
+            WorklistBatchRefusal::InvalidMaxBatchSize => refusal(
+                "worklist_batch_invalid_cap",
+                "Maximum batch size must be between 1 and 500.",
+            ),
+            WorklistBatchRefusal::EmptyMessagePayload => {
+                refusal("worklist_batch_empty_message", "Message text is required.")
+            }
+            WorklistBatchRefusal::BlankTaskTitle => {
+                refusal("worklist_batch_blank_title", "Task title is required.")
+            }
+            WorklistBatchRefusal::BlankPreviewHash => refusal(
+                "worklist_batch_missing_preview_hash",
+                "Preview hash is required before executing a batch action.",
+            ),
+            WorklistBatchRefusal::PreviewHashMismatch => refusal(
+                "worklist_batch_preview_mismatch",
+                "The matched cohort changed since preview. Run preview again before executing.",
+            ),
+            WorklistBatchRefusal::ExceedsBatchCap { .. } => refusal(
+                "worklist_batch_exceeds_cap",
+                "Eligible row count exceeds the practice batch size cap. Narrow your filter before executing.",
+            ),
+            WorklistBatchRefusal::EmptyEligibleBatch => refusal(
+                "worklist_batch_empty",
+                "No eligible patients remain after consent and outreach checks.",
+            ),
+            WorklistBatchRefusal::UnknownSourceReport(_) => refusal(
+                "worklist_batch_unknown_source",
+                "Source report is not in the allowlisted report catalog.",
+            ),
+            WorklistBatchRefusal::UnknownWorklist => ApiError::NotFound,
+            WorklistBatchRefusal::UnsupportedFilter(_) => refusal(
+                "worklist_batch_unsupported_filter",
+                "Filter is not supported by the selected source report.",
+            ),
+            WorklistBatchRefusal::MissingOffice => refusal(
+                "worklist_batch_missing_office",
+                "No office could be resolved for this batch action.",
+            ),
+            WorklistBatchRefusal::ActionFailed(_) => refusal(
+                "worklist_batch_action_failed",
+                "Batch action failed and no changes were written.",
+            ),
+        },
+        other => saved_worklist_failure(other),
+    }
+}
+
+pub(super) async fn read_worklist_batch_policy(
+    State(app): State<AppState>,
+    caller: Authenticated,
+) -> Result<Json<WorklistBatchPolicyPayload>, ApiError> {
+    let policy = app
+        .store
+        .call(move |db| {
+            let reader = Reader {
+                user_id: &caller.user_id,
+            };
+            worklist_batch::worklist_batch_policy(db, &reader)
+        })
+        .await
+        .map_err(ApiError::internal)?
+        .map_err(worklist_batch_failure)?;
+    Ok(Json(policy.into()))
+}
+
+pub(super) async fn put_worklist_batch_policy(
+    State(app): State<AppState>,
+    caller: Authenticated,
+    body: Result<Json<SetWorklistBatchPolicyRequest>, JsonRejection>,
+) -> Result<Json<WorklistBatchPolicyPayload>, ApiError> {
+    let Json(body) = body.map_err(|_| ApiError::MalformedBody)?;
+    let request_hash = payload_hash(&body)?;
+    let policy = app
+        .store
+        .call(move |db| {
+            let req = CommandRequest {
+                user_id: &caller.user_id,
+                idempotency_key: &body.idempotency_key,
+                request_hash: &request_hash,
+            };
+            worklist_batch::set_worklist_batch_policy(db, &req, body.max_batch_size)
+        })
+        .await
+        .map_err(ApiError::internal)?
+        .map_err(worklist_batch_failure)?;
+    Ok(Json(policy.into()))
+}
+
+pub(super) async fn post_worklist_batch_preview(
+    State(app): State<AppState>,
+    caller: Authenticated,
+    body: Result<Json<PreviewWorklistBatchRequest>, JsonRejection>,
+) -> Result<Json<WorklistBatchPreviewPayload>, ApiError> {
+    let Json(body) = body.map_err(|_| ApiError::MalformedBody)?;
+    let action = body.action.into_core().map_err(|_| ApiError::InvalidDate)?;
+    let input = WorklistBatchPreviewRequest {
+        target: body.target.into(),
+        action,
+    };
+    let preview = app
+        .store
+        .call(move |db| {
+            let reader = Reader {
+                user_id: &caller.user_id,
+            };
+            worklist_batch::preview_worklist_batch(db, &reader, &input)
+        })
+        .await
+        .map_err(ApiError::internal)?
+        .map_err(worklist_batch_failure)?;
+    Ok(Json(preview.into()))
+}
+
+pub(super) async fn post_worklist_batch_execute(
+    State(app): State<AppState>,
+    caller: Authenticated,
+    body: Result<Json<ExecuteWorklistBatchRequest>, JsonRejection>,
+) -> Result<Json<WorklistBatchResultPayload>, ApiError> {
+    let Json(body) = body.map_err(|_| ApiError::MalformedBody)?;
+    let request_hash = payload_hash(&body)?;
+    let action = body.action.into_core().map_err(|_| ApiError::InvalidDate)?;
+    let idempotency_key = body.idempotency_key;
+    let input = WorklistBatchExecuteRequest {
+        target: body.target.into(),
+        action,
+        preview_hash: body.preview_hash,
+    };
+    let result = app
+        .store
+        .call(move |db| {
+            let req = CommandRequest {
+                user_id: &caller.user_id,
+                idempotency_key: &idempotency_key,
+                request_hash: &request_hash,
+            };
+            worklist_batch::execute_worklist_batch(db, &req, &input)
+        })
+        .await
+        .map_err(ApiError::internal)?
+        .map_err(worklist_batch_failure)?;
+    Ok(Json(result.into()))
 }

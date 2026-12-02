@@ -472,3 +472,12 @@ pub(crate) fn sample_columns(
         .map(|col| (col.key, col.kind))
         .collect())
 }
+
+pub(crate) fn run_in_tx(
+    db: &Db,
+    reader: &Reader,
+    def: &ReportDef,
+    request: &ReportRequest,
+) -> Result<Report, ReportError> {
+    run_permitted(db, reader, def, request)
+}

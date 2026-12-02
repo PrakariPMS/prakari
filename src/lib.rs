@@ -89,4 +89,5 @@ pub mod users;
 pub mod verifications;
 pub mod waitlist_policy;
 pub mod web_staging;
+pub mod worklist_batch;
 pub use prakari_rules::{finding_types, perio_rules, prescribing, task_lifecycle, visit_state};

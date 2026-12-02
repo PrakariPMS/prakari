@@ -20,6 +20,7 @@ mod tasks;
 mod tls;
 mod waitlist_policy;
 mod web_staging;
+mod worklist_batch;
 
 pub use claims::*;
 pub use exceptions::*;
@@ -43,6 +44,7 @@ pub use tasks::*;
 pub use tls::*;
 pub use waitlist_policy::*;
 pub use web_staging::*;
+pub use worklist_batch::*;
 
 use std::collections::BTreeMap;
 use std::fmt;

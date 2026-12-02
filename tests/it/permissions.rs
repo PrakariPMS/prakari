@@ -1982,6 +1982,23 @@ fn read_calls() -> Vec<(&'static str, ReadCall)> {
             prakari::saved_worklists::export_saved_worklist_csv(&books.db, reader, MISSING_ID, None)
                 .map(drop)
         }),
+        ("preview_worklist_batch", |books, reader| {
+            prakari::worklist_batch::preview_worklist_batch(
+                &books.db,
+                reader,
+                &prakari::worklist_batch::WorklistBatchPreviewRequest {
+                    target: prakari::worklist_batch::WorklistBatchTarget::BuiltIn {
+                        report_name: "unconfirmed".to_string(),
+                        filters: Box::new(prakari::saved_worklists::SavedWorklistFilters::default()),
+                    },
+                    action: prakari::worklist_batch::BatchActionSpec::RecordOutreach {
+                        purpose: prakari::outreach::ContactPurpose::Recall,
+                        outcome: prakari::outreach::ContactOutcome::LeftMessage,
+                    },
+                },
+            )
+            .map(drop)
+        }),
         ("get_task", |books, reader| {
             prakari::tasks::get_task(&books.db, reader, MISSING_ID).map(drop)
         }),

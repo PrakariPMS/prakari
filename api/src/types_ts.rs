@@ -139,6 +139,13 @@ use crate::payload::{
     TaskPriorityPayload, TaskStatePayload,
 };
 use crate::payload::{
+    BatchActionSpecPayload, BatchContactOutcomePayload, BatchContactPurposePayload,
+    BatchMessageChannelPayload, BatchMessagePurposePayload, BatchPreviewRowPayload,
+    BatchSkipReasonPayload, BatchSkippedRowPayload, ExecuteWorklistBatchRequest,
+    PreviewWorklistBatchRequest, SetWorklistBatchPolicyRequest, WorklistBatchPolicyPayload,
+    WorklistBatchPreviewPayload, WorklistBatchResultPayload, WorklistBatchTargetPayload,
+};
+use crate::payload::{
     BundleAuditEntryPayload, BundleChartStatePayload, BundleClaimLinePayload, BundleClaimPayload,
     BundleConsentPayload, BundleProcedurePayload, BundleRadiographPayload,
     BundleRegionStatePayload, BundleToothLayerPayload, BundleToothStatePayload,
@@ -870,6 +877,21 @@ pub fn render() -> String {
         CreateSavedWorklistRequest::decl(&config),
         UpdateSavedWorklistRequest::decl(&config),
         RetireSavedWorklistRequest::decl(&config),
+        WorklistBatchTargetPayload::decl(&config),
+        BatchContactPurposePayload::decl(&config),
+        BatchContactOutcomePayload::decl(&config),
+        BatchMessageChannelPayload::decl(&config),
+        BatchMessagePurposePayload::decl(&config),
+        BatchActionSpecPayload::decl(&config),
+        BatchSkipReasonPayload::decl(&config),
+        BatchPreviewRowPayload::decl(&config),
+        BatchSkippedRowPayload::decl(&config),
+        WorklistBatchPreviewPayload::decl(&config),
+        WorklistBatchResultPayload::decl(&config),
+        WorklistBatchPolicyPayload::decl(&config),
+        PreviewWorklistBatchRequest::decl(&config),
+        ExecuteWorklistBatchRequest::decl(&config),
+        SetWorklistBatchPolicyRequest::decl(&config),
     ];
     declarations
         .iter()

@@ -145,6 +145,9 @@ pub(super) fn money_failure(failure: CommandError) -> ApiError {
         CommandError::SavedWorklist(inner) => {
             ApiError::internal(CommandError::SavedWorklist(inner))
         }
+        CommandError::WorklistBatch(inner) => {
+            ApiError::internal(CommandError::WorklistBatch(inner))
+        }
         CommandError::Database(inner) => ApiError::internal(CommandError::Database(inner)),
         CommandError::FailureNotAudited { failure, audit } => {
             ApiError::internal(CommandError::FailureNotAudited { failure, audit })

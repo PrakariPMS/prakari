@@ -981,7 +981,7 @@ pub fn queue_patient_message(
     )
 }
 
-fn write_patient_message(
+pub(crate) fn write_patient_message(
     db: &Db,
     request: &CommandRequest,
     message: &NewPatientMessage,

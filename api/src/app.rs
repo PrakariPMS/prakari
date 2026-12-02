@@ -162,8 +162,9 @@ use self::referrals::{
     read_incoming_referrals, read_outgoing_referrals, read_referral_providers,
 };
 use self::reports::{
-    post_retire_saved_worklist, post_saved_worklist, put_saved_worklist, read_report,
-    read_reports_index, read_saved_worklist_run, read_saved_worklists,
+    post_retire_saved_worklist, post_saved_worklist, post_worklist_batch_execute,
+    post_worklist_batch_preview, put_saved_worklist, put_worklist_batch_policy, read_report,
+    read_reports_index, read_saved_worklist_run, read_saved_worklists, read_worklist_batch_policy,
 };
 use self::sessions::{post_end_session, read_sessions};
 use self::sign_in::{
@@ -507,6 +508,18 @@ pub fn router(state: AppState, ui_directory: Option<PathBuf>) -> Router {
         .route(
             "/worklists/saved/{worklist_id}/run",
             get(read_saved_worklist_run),
+        )
+        .route(
+            "/worklists/batch/preview",
+            post(post_worklist_batch_preview),
+        )
+        .route(
+            "/worklists/batch/execute",
+            post(post_worklist_batch_execute),
+        )
+        .route(
+            "/practice/worklist-batch-policy",
+            get(read_worklist_batch_policy).put(put_worklist_batch_policy),
         )
         .route("/deposits", post(post_deposit))
         .route("/close-period", post(post_close_period))

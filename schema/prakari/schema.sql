@@ -3617,3 +3617,39 @@ CREATE TABLE saved_worklist (
 CREATE INDEX saved_worklist_practice ON saved_worklist (practice_id);
 CREATE INDEX saved_worklist_created_by ON saved_worklist (created_by);
 CREATE INDEX saved_worklist_command ON saved_worklist (command_id);
+
+CREATE TABLE worklist_batch_policy (
+  practice_id     TEXT PRIMARY KEY REFERENCES practice (id),
+  max_batch_size  INTEGER NOT NULL CHECK (max_batch_size >= 1 AND max_batch_size <= 500),
+  updated_at      TEXT NOT NULL CHECK (updated_at <> ''),
+  updated_by      TEXT NOT NULL REFERENCES user (id),
+  command_id      TEXT NOT NULL REFERENCES command (id)
+) STRICT, WITHOUT ROWID;
+CREATE INDEX worklist_batch_policy_updated_by ON worklist_batch_policy (updated_by);
+CREATE INDEX worklist_batch_policy_command ON worklist_batch_policy (command_id);
+
+CREATE TABLE worklist_batch_run (
+  id            TEXT PRIMARY KEY,
+  practice_id   TEXT NOT NULL REFERENCES practice (id),
+  action_kind   TEXT NOT NULL CHECK (action_kind IN ('record_outreach', 'queue_message', 'create_staff_task')),
+  preview_hash  TEXT NOT NULL CHECK (preview_hash <> ''),
+  summary_json  TEXT NOT NULL CHECK (summary_json <> ''),
+  executed_by   TEXT NOT NULL REFERENCES user (id),
+  executed_at   TEXT NOT NULL CHECK (executed_at <> ''),
+  command_id    TEXT NOT NULL REFERENCES command (id)
+) STRICT, WITHOUT ROWID;
+CREATE INDEX worklist_batch_run_practice ON worklist_batch_run (practice_id);
+CREATE INDEX worklist_batch_run_executed_by ON worklist_batch_run (executed_by);
+CREATE INDEX worklist_batch_run_command ON worklist_batch_run (command_id);
+
+CREATE TRIGGER worklist_batch_run_no_update
+BEFORE UPDATE ON worklist_batch_run
+BEGIN
+  SELECT RAISE(ABORT, 'worklist batch run is immutable');
+END;
+
+CREATE TRIGGER worklist_batch_run_no_delete
+BEFORE DELETE ON worklist_batch_run
+BEGIN
+  SELECT RAISE(ABORT, 'worklist batch run is immutable');
+END;

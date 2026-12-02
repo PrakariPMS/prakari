@@ -49,3 +49,4 @@ mod sign_in;
 mod tasks;
 mod users;
 mod waitlist_policy;
+mod worklist_batch;

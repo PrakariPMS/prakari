@@ -484,7 +484,7 @@ fn matches_status_filter(task: &StaffTaskView, status: Option<TaskState>) -> boo
     }
 }
 
-fn create_task_tx(
+pub(crate) fn create_task_tx(
     db: &Db,
     request: &CommandRequest,
     input: &NewStaffTask,

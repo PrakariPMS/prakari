@@ -1227,3 +1227,33 @@ export type CreateSavedWorklistRequest = { idempotency_key: string, name: string
 export type UpdateSavedWorklistRequest = { idempotency_key: string, name: string, filters: SavedWorklistFiltersPayload, columns: Array<string>, sort_column: string | null, sort_dir: SortDirPayload, shared: boolean, };
 
 export type RetireSavedWorklistRequest = { idempotency_key: string, };
+
+export type WorklistBatchTargetPayload = { "kind": "saved", worklist_id: string, } | { "kind": "built_in", report_name: string, filters: SavedWorklistFiltersPayload, };
+
+export type BatchContactPurposePayload = "recall" | "treatment";
+
+export type BatchContactOutcomePayload = "will_call" | "left_message" | "no_answer" | "declined" | "booked";
+
+export type BatchMessageChannelPayload = "sms" | "email" | "phone";
+
+export type BatchMessagePurposePayload = "appointment_reminders" | "recall" | "marketing";
+
+export type BatchActionSpecPayload = { "kind": "record_outreach", purpose: BatchContactPurposePayload, outcome: BatchContactOutcomePayload, } | { "kind": "queue_message", channel: BatchMessageChannelPayload, purpose: BatchMessagePurposePayload, payload: string, } | { "kind": "create_staff_task", title: string, notes: string | null, priority: TaskPriorityPayload, assigned_user_id: string | null, assigned_role_id: string | null, due_on: string | null, office_id: string | null, };
+
+export type BatchSkipReasonPayload = "missing_patient" | "duplicate_patient" | "deceased" | "outreach_stop" | "consent_revoked" | "no_consent" | "missing_contact_point" | "channel_preference";
+
+export type BatchPreviewRowPayload = { row_key: string, patient_id: string | null, patient_name: string | null, office_id: string | null, summary: string, };
+
+export type BatchSkippedRowPayload = { row_key: string, patient_id: string | null, patient_name: string | null, reason: BatchSkipReasonPayload, detail: string, };
+
+export type WorklistBatchPreviewPayload = { source_title: string, action_kind: string, preview_hash: string, max_batch_size: number, exceeds_cap: boolean, total_matched: number, eligible_count: number, skipped_outreach_stop: number, skipped_consent: number, skipped_missing_contact: number, skipped_other: number, eligible: Array<BatchPreviewRowPayload>, skipped: Array<BatchSkippedRowPayload>, };
+
+export type WorklistBatchResultPayload = { batch_run_id: string, action_kind: string, preview_hash: string, succeeded: number, skipped_consent: number, skipped_outreach_stop: number, skipped_missing_contact: number, skipped_other: number, failed: number, created_ids: Array<string>, skipped: Array<BatchSkippedRowPayload>, };
+
+export type WorklistBatchPolicyPayload = { max_batch_size: number, };
+
+export type PreviewWorklistBatchRequest = { target: WorklistBatchTargetPayload, action: BatchActionSpecPayload, };
+
+export type ExecuteWorklistBatchRequest = { idempotency_key: string, target: WorklistBatchTargetPayload, action: BatchActionSpecPayload, preview_hash: string, };
+
+export type SetWorklistBatchPolicyRequest = { idempotency_key: string, max_batch_size: number, };

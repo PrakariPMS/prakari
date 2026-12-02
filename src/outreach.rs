@@ -66,7 +66,7 @@ impl OutreachReason {
         matches!(self, OutreachReason::Moved | OutreachReason::Deceased)
     }
 
-    fn refuses_contact_about(self, purpose: ContactPurpose) -> bool {
+    pub(crate) fn refuses_contact_about(self, purpose: ContactPurpose) -> bool {
         purpose == ContactPurpose::Recall || self != OutreachReason::DeclinedRecall
     }
 }
@@ -159,14 +159,14 @@ pub struct LastContact {
     pub outcome: ContactOutcome,
 }
 
-struct Subject {
-    name: String,
-    home_office_id: String,
-    stop: Option<OutreachReason>,
-    deceased_on: Option<NaiveDate>,
+pub(crate) struct Subject {
+    pub(crate) name: String,
+    pub(crate) home_office_id: String,
+    pub(crate) stop: Option<OutreachReason>,
+    pub(crate) deceased_on: Option<NaiveDate>,
 }
 
-fn active_subject(db: &Db, patient_id: &str) -> Result<Subject, PersonError> {
+pub(crate) fn active_subject(db: &Db, patient_id: &str) -> Result<Subject, PersonError> {
     let (subject, state) = db
         .conn()
         .query_row(
@@ -291,7 +291,7 @@ pub fn record_recall_contact(
     )
 }
 
-fn write_contact(
+pub(crate) fn write_contact(
     db: &Db,
     request: &CommandRequest,
     patient_id: &str,
