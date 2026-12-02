@@ -153,6 +153,18 @@ impl Db {
         Ok(reader)
     }
 
+    pub fn snapshot_to_file(&self, destination: impl AsRef<Path>) -> rusqlite::Result<()> {
+        let mut dest = Connection::open(destination)?;
+        Backup::new(&self.conn, &mut dest)?.run_to_completion(i32::MAX, Duration::ZERO, None)?;
+        Ok(())
+    }
+
+    pub fn restore_from_file(&mut self, source: impl AsRef<Path>) -> rusqlite::Result<()> {
+        let src = Connection::open_with_flags(source, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        Backup::new(&src, &mut self.conn)?.run_to_completion(i32::MAX, Duration::ZERO, None)?;
+        Ok(())
+    }
+
     pub fn create_prakari_in_memory(clock: Clock) -> rusqlite::Result<Self> {
         let db = Self::configured_prakari(Connection::open_in_memory()?, clock)?;
         db.install_prakari_schema()?;

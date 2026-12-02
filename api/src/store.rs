@@ -1,5 +1,5 @@
 use std::collections::VecDeque;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc};
 use std::thread;
 
@@ -7,7 +7,7 @@ use prakari::backup::ServerLock;
 use prakari::db::{Clock, Db, DbError};
 use tokio::sync::{oneshot, watch};
 
-type Job = Box<dyn FnOnce(&Db) + Send>;
+type Job = Box<dyn FnOnce(&mut Db) + Send>;
 type ReportJob = Box<dyn FnOnce(&ReportSource) + Send>;
 
 enum WriterJob {
@@ -122,6 +122,20 @@ impl Store {
         answer.await.map_err(|_| StoreStopped)
     }
 
+    pub async fn restore_from_file(
+        &self,
+        source: PathBuf,
+    ) -> Result<Result<(), DbError>, StoreStopped> {
+        let (reply, answer) = oneshot::channel();
+        self.jobs
+            .send(WriterJob::Office(Box::new(move |db| {
+                let outcome = db.restore_from_file(&source);
+                let _ = reply.send(outcome);
+            })))
+            .map_err(|_| StoreStopped)?;
+        answer.await.map_err(|_| StoreStopped)
+    }
+
     pub async fn report<T, E, F>(&self, work: F) -> Result<Result<T, E>, StoreStopped>
     where
         T: Send + 'static,
@@ -172,7 +186,7 @@ impl Store {
     }
 }
 
-fn run_writer(db: Db, queue: mpsc::Receiver<WriterJob>) {
+fn run_writer(mut db: Db, queue: mpsc::Receiver<WriterJob>) {
     let mut reports: VecDeque<Job> = VecDeque::new();
     loop {
         let job = if reports.is_empty() {
@@ -181,10 +195,10 @@ fn run_writer(db: Db, queue: mpsc::Receiver<WriterJob>) {
             queue.try_recv().ok()
         };
         match job {
-            Some(WriterJob::Office(job)) => job(&db),
+            Some(WriterJob::Office(job)) => job(&mut db),
             Some(WriterJob::Report(job)) => reports.push_back(job),
             None => match reports.pop_front() {
-                Some(job) => job(&db),
+                Some(job) => job(&mut db),
                 None => break,
             },
         }

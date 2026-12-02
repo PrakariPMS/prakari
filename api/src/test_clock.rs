@@ -129,6 +129,17 @@ impl TestClock {
         guard.session_mode = next_session;
         Ok(guard.snapshot())
     }
+
+    pub async fn reset(&self) -> Result<(), ClockError> {
+        self.store
+            .set_clock(Clock::System)
+            .await
+            .map_err(ClockError::Store)?;
+        let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        guard.db_clock = Clock::System;
+        guard.session_mode = SessionMode::System;
+        Ok(())
+    }
 }
 
 pub fn mount(app: Router, clock: TestClock) -> Router {

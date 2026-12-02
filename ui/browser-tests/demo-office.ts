@@ -47,7 +47,7 @@ export async function prepareDemoOffice(repoRoot: string, uiDir: string, env: No
     uiDir,
     join(repoRoot, BROWSER_TARGET, 'site-build'),
     currentBranch(repoRoot),
-    () => runInherit('npm', ['run', 'build'], uiDir, env),
+    () => runInherit('npx', ['vite', 'build', '--minify', 'false'], uiDir, env),
   );
   if (built !== 0) return built;
   return runInherit('cargo', ['build', '-p', 'api', '--bin', 'prakari-server'], repoRoot, env);
@@ -109,7 +109,7 @@ export async function waitForUrl(server: TrackedServer, url: string): Promise<vo
     }
     if (!log.includes('listening on')) {
       last = 'server has not logged that it is listening';
-      await delay(250);
+      await delay(25);
       continue;
     }
     try {
@@ -123,7 +123,7 @@ export async function waitForUrl(server: TrackedServer, url: string): Promise<vo
       if (error instanceof Error && error.message.includes('returned')) throw error;
       last = error instanceof Error ? error.message : String(error);
     }
-    await delay(250);
+    await delay(25);
   }
   throw new Error(`timed out waiting for ${url} (${last})\n${fullLog(server.logPath)}`);
 }

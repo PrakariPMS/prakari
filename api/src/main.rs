@@ -47,27 +47,28 @@ async fn main() -> ExitCode {
 
 async fn serve(config: Config) -> Result<(), String> {
     let stop = StopSignals::install()?;
-    let (store, mode) = match &config.source {
-        Source::Demo | Source::DemoEveryDay => (
-            startup::demo_store_sharing(
+    let (store, mode, demo_template) = match &config.source {
+        Source::Demo | Source::DemoEveryDay => {
+            let (store, template) = startup::demo_store_with_template(
                 config.share.as_deref(),
                 config.source.demo_open_weekdays().unwrap_or_default(),
-            ),
-            Mode::Demo,
-        ),
-        Source::Database(path) => (
-            startup::database_store(
+            )
+            .map_err(|failure| failure.to_string())?;
+            (store, Mode::Demo, Some(template))
+        }
+        Source::Database(path) => {
+            let store = startup::database_store(
                 path,
                 Clock::System,
                 migrations::STEPS,
                 config.share.as_deref(),
-            ),
-            Mode::Database,
-        ),
+            )
+            .map_err(|failure| failure.to_string())?;
+            (store, Mode::Database, None)
+        }
     };
-    let store = store.map_err(|failure| failure.to_string())?;
     let cleanup = (mode == Mode::Demo).then(|| store.workers_stopped());
-    let served = serve_store(config, store, mode, stop).await;
+    let served = serve_store(config, store, mode, demo_template, stop).await;
     if let Some(cleanup) = cleanup {
         cleanup.await;
     }
@@ -158,6 +159,7 @@ async fn serve_store(
     config: Config,
     store: api::store::Store,
     mode: Mode,
+    demo_template: Option<PathBuf>,
     stop: StopSignals,
 ) -> Result<(), String> {
     let tls_setup = load_tls_runtime(&config)?;
@@ -166,6 +168,8 @@ async fn serve_store(
         Some(clock) => clock.sessions(),
         None => Sessions::default(),
     };
+    let reset_store = store.clone();
+    let reset_sessions = sessions.clone();
     let managed_worker = match &config.managed_backup {
         Some(settings) => {
             let keys = ManagedBackupKeys::load_from_file(&settings.keys_file)
@@ -206,13 +210,43 @@ async fn serve_store(
         state = state.with_tls(runtime.clone());
     }
     let app = router(state, ui_directory);
-    let app = match test_clock {
-        Some(clock) => test_clock::mount(app, clock),
+    let app = match &test_clock {
+        Some(clock) => test_clock::mount(app, clock.clone()),
         None => app,
     };
     let app = match &peer_override {
         Some(peer) => test_peer::mount(app, peer.clone()),
         None => app,
+    };
+    let app = match (demo_template, test_clock, peer_override.clone()) {
+        (Some(template), Some(clock), Some(peer)) => {
+            let reset_route = axum::Router::new().route(
+                "/api/test/reset",
+                axum::routing::post(move || {
+                    let store = reset_store.clone();
+                    let sessions = reset_sessions.clone();
+                    let template = template.clone();
+                    let clock = clock.clone();
+                    let peer = peer.clone();
+                    async move {
+                        let restored = store.restore_from_file(template).await;
+                        match restored {
+                            Ok(Ok(())) => {
+                                sessions.clear_all();
+                                peer.set(None);
+                                match clock.reset().await {
+                                    Ok(()) => axum::http::StatusCode::NO_CONTENT,
+                                    Err(_) => axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                                }
+                            }
+                            _ => axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                        }
+                    }
+                }),
+            );
+            app.merge(reset_route)
+        }
+        _ => app,
     };
     let (stop_tx, stop_rx) = watch::channel(false);
     tokio::spawn(async move {

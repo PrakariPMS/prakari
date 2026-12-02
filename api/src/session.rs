@@ -73,6 +73,10 @@ impl Sessions {
         take_expired(&mut entries, now)
     }
 
+    pub fn clear_all(&self) {
+        self.lock().clear();
+    }
+
     pub fn check(&self, token: &str) -> SessionStatus {
         let now = (self.now)();
         let mut entries = self.lock();

@@ -104,7 +104,7 @@ test('the exit code is non-zero when any file failed and zero when all passed', 
 
 test('the runner takes its file list and exit code from the tested functions, with no list of its own', () => {
   const source = readFileSync(join(import.meta.dirname, 'run.ts'), 'utf8');
-  assert.ok(source.includes('chooseFiles(process.argv.slice(2), import.meta.dirname)'));
+  assert.ok(source.includes('chooseFiles(fileArgs, import.meta.dirname)'));
   assert.ok(source.includes('return exitCode(results);'));
   assert.ok(!source.includes('.test.ts'));
 });
@@ -113,7 +113,7 @@ test('the runner starts the demo server with every weekday open so no test depen
   const runner = readFileSync(join(import.meta.dirname, 'run.ts'), 'utf8');
   const office = readFileSync(join(import.meta.dirname, 'demo-office.ts'), 'utf8');
   assert.ok(runner.includes('demoOfficeArgs(pair.demo, demoShareDirectory)'));
-  assert.ok(runner.includes('prepareDemoOffice(repoRoot, uiDir, process.env)'));
+  assert.ok(runner.includes('prepareDemoOffice(repoRoot, uiDir, buildEnv)'));
   assert.ok(office.includes("['--demo-every-day', '--test-clock', '--bind', `127.0.0.1:${port}`, '--share', shareDirectory]"));
   assert.ok(!runner.includes("'--demo',"));
   assert.ok(!office.includes("'--demo',"));

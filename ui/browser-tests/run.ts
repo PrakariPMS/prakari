@@ -3,6 +3,7 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { TEST_LOGIN, TEST_PASSWORD } from './credentials.ts';
+import { CdpBrowserHost, findBrowserBinary } from './cdp.ts';
 import {
   BROWSER_TARGET,
   demoOfficeArgs,
@@ -55,7 +56,12 @@ const repoRoot = join(uiDir, '..');
 type Server = TrackedServer;
 
 const servers: Server[] = [];
+const browserHosts: CdpBrowserHost[] = [];
 let stopping = false;
+
+function usingCdp(): boolean {
+  return process.env.PRAKARI_BROWSER_TRANSPORT !== 'agent-browser' && findBrowserBinary() !== null;
+}
 
 function logDirectory(): string {
   const directory =
@@ -132,6 +138,7 @@ function trackTestChild(
 }
 
 function closeSession(session: string): Promise<void> {
+  if (usingCdp()) return Promise.resolve();
   const child = spawn('agent-browser', ['--session', session, 'close'], {
     env: pinnedEnv(process.env),
     stdio: 'ignore',
@@ -142,11 +149,17 @@ function closeSession(session: string): Promise<void> {
   });
 }
 
+async function closeAllBrowserHosts(): Promise<void> {
+  const hosts = browserHosts.splice(0, browserHosts.length);
+  await Promise.all(hosts.map((host) => host.close().catch(() => undefined)));
+}
+
 async function shutdown(code: number): Promise<void> {
   if (stopping) return;
   stopping = true;
   try {
     if (allocating) allocation = await allocating;
+    await closeAllBrowserHosts();
     await interrupt(servers, openedSessions, closeSession);
   } finally {
     await allocation?.release();
@@ -188,7 +201,10 @@ async function main(): Promise<number> {
   }
   const started = Date.now();
   const recordPath = commonDirectory ? durationsPath(commonDirectory) : null;
-  const files = chooseFiles(process.argv.slice(2), import.meta.dirname);
+  const rawArgs = process.argv.slice(2);
+  const skipBuild = rawArgs.includes('--no-build');
+  const fileArgs = rawArgs.filter((arg) => arg !== '--no-build');
+  const files = chooseFiles(fileArgs, import.meta.dirname);
   const weighting = buildWeighting(files, readDurations(recordPath), fileSize);
   const shards = splitShards(files, shardCount(process.env), weighting.weight);
   allocating = resolvePorts(process.env, shards.length);
@@ -212,7 +228,8 @@ async function main(): Promise<number> {
     return 1;
   }
 
-  const built = await prepareDemoOffice(repoRoot, uiDir, process.env);
+  const buildEnv = skipBuild ? { ...process.env, PRAKARI_SKIP_BUILD: '1' } : process.env;
+  const built = await prepareDemoOffice(repoRoot, uiDir, buildEnv);
   if (built !== 0) return built;
 
   const results = (await Promise.all(shards.map((shard, index) => runShard(index, pairs[index], shard)))).flat();
@@ -260,45 +277,36 @@ function keepFileEvidence(
   return kept;
 }
 
-async function runShard(worker: number, pair: PortPair, shard: string[]): Promise<FileResult[]> {
-  const results: FileResult[] = [];
-  for (const file of shard) {
-    if (stopping) break;
-    const started = Date.now();
-    const run = await runFile(worker, pair, file).catch((error: unknown) => {
-      const thrown = errorText(error);
-      console.error(`${file} failed\n${thrown}`);
-      const kept = keepFileEvidence(file, null, thrown, null, { tests: null, demo: null, database: null });
-      return { code: 1, keptDirectory: kept.directory, logs: { tests: null, demo: null, database: null }, tail: kept.tail };
+async function resetDemoServer(port: number): Promise<boolean> {
+  try {
+    const response = await fetch(`${originOf(port)}/api/test/reset`, {
+      method: 'POST',
+      signal: AbortSignal.timeout(10_000),
     });
-    results.push({
-      file,
-      code: run.code,
-      milliseconds: Date.now() - started,
-      keptDirectory: run.keptDirectory,
-      logs: run.logs,
-      tail: run.tail,
-    });
+    return response.status === 204;
+  } catch {
+    return false;
   }
-  return results;
 }
 
-async function runFile(worker: number, pair: PortPair, file: string): Promise<FileRun> {
-  const logs: FailureLogPaths = { tests: null, demo: null, database: null };
-  let code: number | null = null;
-  let runnerError: string | null = null;
-  let stopError: string | null = null;
-  const usesDatabase = readFileSync(file, 'utf8').includes('PRAKARI_DATABASE_URL');
-  const own: Server[] = [];
+async function runShard(worker: number, pair: PortPair, shard: string[]): Promise<FileResult[]> {
+  const results: FileResult[] = [];
   const demoShareDirectory = join(repoRoot, DATABASE_DIRECTORY, `share-demo-${pair.demo}`);
-  rmSync(demoShareDirectory, { recursive: true, force: true });
-  mkdirSync(demoShareDirectory, { recursive: true });
-  const shareDirectory = join(repoRoot, DATABASE_DIRECTORY, `share-${pair.database}`);
+  const shardServers: Server[] = [];
   let demo: Server | undefined;
-  let database: Server | undefined;
-  try {
+  let browserHost: CdpBrowserHost | null = null;
+
+  const ensureDemo = async (file: string, needsReset: boolean): Promise<Server> => {
+    rmSync(demoShareDirectory, { recursive: true, force: true });
+    mkdirSync(demoShareDirectory, { recursive: true });
+    if (demo && !demo.exited) {
+      if (!needsReset) return demo;
+      if (await resetDemoServer(pair.demo)) return demo;
+      await stopServers([demo]).catch(() => undefined);
+      demo = undefined;
+    }
     demo = startServer(
-      own,
+      shardServers,
       worker,
       'demo',
       pair.demo,
@@ -308,7 +316,64 @@ async function runFile(worker: number, pair: PortPair, file: string): Promise<Fi
       repoRoot,
       process.env,
     );
-    logs.demo = demo.logPath;
+    await waitForUrl(demo, `${originOf(pair.demo)}/`);
+    return demo;
+  };
+
+  if (usingCdp() && shard.length > 0 && !stopping) {
+    browserHost = await CdpBrowserHost.start(15_000, pinnedEnv(process.env));
+    browserHosts.push(browserHost);
+  }
+
+  try {
+    for (let index = 0; index < shard.length; index += 1) {
+      const file = shard[index];
+      if (stopping) break;
+      const started = Date.now();
+      const run = await runFile(worker, pair, file, demoShareDirectory, () => ensureDemo(file, index > 0), browserHost?.wsUrl ?? null).catch((error: unknown) => {
+        const thrown = errorText(error);
+        console.error(`${file} failed\n${thrown}`);
+        const kept = keepFileEvidence(file, null, thrown, null, { tests: null, demo: null, database: null });
+        return { code: 1, keptDirectory: kept.directory, logs: { tests: null, demo: null, database: null }, tail: kept.tail };
+      });
+      results.push({
+        file,
+        code: run.code,
+        milliseconds: Date.now() - started,
+        keptDirectory: run.keptDirectory,
+        logs: run.logs,
+        tail: run.tail,
+      });
+    }
+  } finally {
+    if (browserHost) {
+      const idx = browserHosts.indexOf(browserHost);
+      if (idx >= 0) browserHosts.splice(idx, 1);
+      await browserHost.close().catch(() => undefined);
+    }
+    await stopServers(shardServers).catch(() => undefined);
+  }
+  return results;
+}
+
+async function runFile(
+  worker: number,
+  pair: PortPair,
+  file: string,
+  demoShareDirectory: string,
+  ensureDemo: () => Promise<Server>,
+  cdpBrowserUrl: string | null,
+): Promise<FileRun> {
+  const logs: FailureLogPaths = { tests: null, demo: null, database: null };
+  let code: number | null = null;
+  let runnerError: string | null = null;
+  let stopError: string | null = null;
+  const usesDatabase = readFileSync(file, 'utf8').includes('PRAKARI_DATABASE_URL');
+  const own: Server[] = [];
+  const shareDirectory = join(repoRoot, DATABASE_DIRECTORY, `share-${pair.database}`);
+  let database: Server | undefined;
+  try {
+    const demoPromise = ensureDemo();
     if (usesDatabase) {
       database = startServer(
         own,
@@ -327,22 +392,25 @@ async function runFile(worker: number, pair: PortPair, file: string): Promise<Fi
       );
       logs.database = database.logPath;
     }
-    await Promise.all([
-      waitForUrl(demo, `${originOf(pair.demo)}/`),
+    const [demo] = await Promise.all([
+      demoPromise,
       ...(database ? [waitForUrl(database, `${originOf(pair.database)}/`)] : []),
     ]);
+    logs.demo = demo.logPath;
     if (!stopping) {
       const suffix = `-${pair.demo}-${process.pid}`;
       openedSessions.add(`${sessionName(file)}${suffix}`);
       const outputPath = join(logDirectory(), `prakari-output-${sessionName(file)}${suffix}.log`);
       logs.tests = outputPath;
-      code = await runCaptured('node', ['--test', '--test-concurrency=1', file], uiDir, browserTestEnv(process.env, {
+      const extraEnv: Record<string, string> = {
         PRAKARI_DEMO_URL: originOf(pair.demo),
         PRAKARI_DATABASE_URL: originOf(pair.database),
         PRAKARI_SHARE_DIR: shareDirectory,
         PRAKARI_DEMO_SHARE_DIR: demoShareDirectory,
         PRAKARI_SESSION_SUFFIX: suffix,
-      }), outputPath, (child) => trackTestChild(own, pair, file, outputPath, child));
+      };
+      if (cdpBrowserUrl !== null) extraEnv.PRAKARI_CDP_BROWSER_URL = cdpBrowserUrl;
+      code = await runCaptured('node', ['--test', '--test-concurrency=1', file], uiDir, browserTestEnv(process.env, extraEnv), outputPath, (child) => trackTestChild(own, pair, file, outputPath, child));
     } else {
       code = 1;
     }
@@ -372,6 +440,7 @@ try {
   if (!stopping) {
     stopping = true;
     try {
+      await closeAllBrowserHosts();
       await interrupt(servers, openedSessions, closeSession);
     } finally {
       await allocation?.release();

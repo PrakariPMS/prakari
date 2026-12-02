@@ -227,20 +227,199 @@ export function findBrowserBinary(): { path: string; isHeadlessShell: boolean } 
   return null;
 }
 
-const activeSessions = new Set<CdpSession>();
+const activeKillables = new Set<{ killSync(): void }>();
 let exitHookRegistered = false;
 
 function registerExitHook(): void {
   if (exitHookRegistered) return;
   exitHookRegistered = true;
   process.on('exit', () => {
-    for (const session of activeSessions) session.killSync();
+    for (const item of activeKillables) item.killSync();
   });
+}
+
+function browserLaunchArgs(binary: { path: string; isHeadlessShell: boolean }, profileDir: string): string[] {
+  const args = [
+    '--remote-debugging-port=0',
+    '--no-first-run',
+    '--no-default-browser-check',
+    '--disable-background-networking',
+    '--disable-default-apps',
+    '--disable-extensions',
+    '--disable-sync',
+    '--disable-gpu',
+    '--disable-dev-shm-usage',
+    '--disable-background-timer-throttling',
+    '--disable-renderer-backgrounding',
+    '--disable-backgrounding-occluded-windows',
+    '--mute-audio',
+    '--hide-scrollbars',
+    '--window-size=1280,720',
+    `--user-data-dir=${profileDir}`,
+  ];
+  if (!binary.isHeadlessShell) args.push('--headless=new');
+  args.push('about:blank');
+  return args;
+}
+
+async function spawnChromium(
+  timeoutMs: number,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<{ child: ChildProcess; profileDir: string; browserWsUrl: string }> {
+  const binary = findBrowserBinary();
+  if (!binary) throw new Error('no Chromium binary found for CDP session');
+  registerExitHook();
+  const profileDir = mkdtempSync(join(tmpdir(), 'prakari-cdp-'));
+  const child = spawn(binary.path, browserLaunchArgs(binary, profileDir), {
+    env,
+    stdio: ['ignore', 'ignore', 'pipe'],
+  });
+  const browserWsUrl = await new Promise<string>((resolve, reject) => {
+    let stderrText = '';
+    const timer = setTimeout(() => {
+      reject(new Error(`browser did not emit DevTools URL within ${timeoutMs}ms\n${stderrText}`));
+    }, timeoutMs);
+    child.stderr.on('data', (chunk: Buffer) => {
+      stderrText += chunk.toString('utf8');
+      const match = stderrText.match(/DevTools listening on (ws:\/\/[^\s]+)/);
+      if (match?.[1]) {
+        clearTimeout(timer);
+        resolve(match[1]);
+      }
+    });
+    child.on('error', (error) => {
+      clearTimeout(timer);
+      reject(error);
+    });
+    child.on('exit', (code) => {
+      clearTimeout(timer);
+      reject(new Error(`browser exited (${code}) before DevTools was ready\n${stderrText}`));
+    });
+  });
+  return { child, profileDir, browserWsUrl };
+}
+
+async function sendBrowserRpc(
+  browserWsUrl: string,
+  calls: Array<{ method: string; params: Record<string, unknown> }>,
+  timeoutMs: number,
+): Promise<Array<Record<string, unknown>>> {
+  const ws = new WebSocket(browserWsUrl);
+  await new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('browser CDP socket open timed out')), timeoutMs);
+    ws.addEventListener('open', () => {
+      clearTimeout(timer);
+      resolve();
+    });
+    ws.addEventListener('error', () => {
+      clearTimeout(timer);
+      reject(new Error('browser CDP socket failed to connect'));
+    });
+  });
+  try {
+    const results: Array<Record<string, unknown>> = [];
+    for (let index = 0; index < calls.length; index += 1) {
+      const id = index + 1;
+      const call = calls[index];
+      const result = await new Promise<Record<string, unknown>>((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error(`browser CDP ${call.method} timed out`)), timeoutMs);
+        const onMessage = (event: MessageEvent) => {
+          let parsed: { id?: number; result?: Record<string, unknown>; error?: { message?: string } };
+          try {
+            parsed = JSON.parse(String(event.data)) as typeof parsed;
+          } catch {
+            return;
+          }
+          if (parsed.id !== id) return;
+          ws.removeEventListener('message', onMessage);
+          clearTimeout(timer);
+          if (parsed.error) reject(new Error(parsed.error.message ?? `browser CDP ${call.method} failed`));
+          else resolve(parsed.result ?? {});
+        };
+        ws.addEventListener('message', onMessage);
+        ws.send(JSON.stringify({ id, method: call.method, params: call.params }));
+      });
+      results.push(result);
+    }
+    return results;
+  } finally {
+    try {
+      ws.close();
+    } catch {
+    }
+  }
+}
+
+export class CdpBrowserHost {
+  readonly wsUrl: string;
+  private child: ChildProcess | null;
+  private profileDir: string | null;
+
+  private constructor(child: ChildProcess, profileDir: string, wsUrl: string) {
+    this.child = child;
+    this.profileDir = profileDir;
+    this.wsUrl = wsUrl;
+    activeKillables.add(this);
+  }
+
+  static async start(timeoutMs = 15_000, env: NodeJS.ProcessEnv = process.env): Promise<CdpBrowserHost> {
+    const { child, profileDir, browserWsUrl } = await spawnChromium(timeoutMs, env);
+    return new CdpBrowserHost(child, profileDir, browserWsUrl);
+  }
+
+  killSync(): void {
+    if (this.child && !this.child.killed) {
+      try {
+        this.child.kill('SIGKILL');
+      } catch {
+      }
+    }
+    this.child = null;
+    if (this.profileDir) {
+      try {
+        rmSync(this.profileDir, { recursive: true, force: true });
+      } catch {
+      }
+      this.profileDir = null;
+    }
+  }
+
+  async close(): Promise<void> {
+    activeKillables.delete(this);
+    const child = this.child;
+    this.child = null;
+    if (child && child.exitCode === null) {
+      await new Promise<void>((resolve) => {
+        const killTimer = setTimeout(() => {
+          try {
+            child.kill('SIGKILL');
+          } catch {
+          }
+          resolve();
+        }, 1500);
+        child.once('exit', () => {
+          clearTimeout(killTimer);
+          resolve();
+        });
+        try {
+          child.kill('SIGTERM');
+        } catch {
+          clearTimeout(killTimer);
+          resolve();
+        }
+      });
+    }
+    const profileDir = this.profileDir;
+    this.profileDir = null;
+    if (profileDir) rmSync(profileDir, { recursive: true, force: true });
+  }
 }
 
 export class CdpSession {
   private child: ChildProcess | null = null;
   private profileDir: string | null = null;
+  private sharedBrowserWsUrl: string | null = null;
+  private browserContextId: string | null = null;
   private ws: WebSocket | null = null;
   private nextId = 1;
   private readonly pending = new Map<number, PendingCall>();
@@ -281,77 +460,48 @@ export class CdpSession {
   async launch(initScriptPath: string | null, timeoutMs: number): Promise<void> {
     if (this.isOpen()) return;
     await this.close();
-    const binary = findBrowserBinary();
-    if (!binary) throw new Error('no Chromium binary found for CDP session');
-    registerExitHook();
-    const profileDir = mkdtempSync(join(tmpdir(), 'prakari-cdp-'));
-    this.profileDir = profileDir;
-    const args = [
-      '--remote-debugging-port=0',
-      '--no-first-run',
-      '--no-default-browser-check',
-      '--disable-background-networking',
-      '--disable-default-apps',
-      '--disable-extensions',
-      '--disable-sync',
-      '--disable-gpu',
-      '--disable-dev-shm-usage',
-      '--disable-background-timer-throttling',
-      '--disable-renderer-backgrounding',
-      '--disable-backgrounding-occluded-windows',
-      '--mute-audio',
-      '--hide-scrollbars',
-      '--window-size=1280,720',
-      `--user-data-dir=${profileDir}`,
-    ];
-    if (!binary.isHeadlessShell) args.push('--headless=new');
-    args.push('about:blank');
 
-    const child = spawn(binary.path, args, {
-      env: process.env,
-      stdio: ['ignore', 'ignore', 'pipe'],
-    });
-    this.child = child;
-    activeSessions.add(this);
-
-    const browserWsUrl = await new Promise<string>((resolve, reject) => {
-      let stderrText = '';
-      const timer = setTimeout(() => {
-        reject(new Error(`browser did not emit DevTools URL within ${timeoutMs}ms\n${stderrText}`));
-      }, timeoutMs);
-      child.stderr.on('data', (chunk: Buffer) => {
-        stderrText += chunk.toString('utf8');
-        const match = stderrText.match(/DevTools listening on (ws:\/\/[^\s]+)/);
-        if (match?.[1]) {
-          clearTimeout(timer);
-          resolve(match[1]);
-        }
-      });
-      child.on('error', (error) => {
-        clearTimeout(timer);
-        reject(error);
-      });
-      child.on('exit', (code) => {
-        clearTimeout(timer);
-        reject(new Error(`browser exited (${code}) before DevTools was ready\n${stderrText}`));
-      });
-    });
-
-    const parsed = new URL(browserWsUrl);
-    const listUrl = `http://${parsed.host}/json/list`;
     let pageWsUrl: string | null = null;
-    const deadline = Date.now() + timeoutMs;
-    while (Date.now() < deadline) {
-      const response = await fetch(listUrl);
-      if (response.ok) {
-        const targets = (await response.json()) as Array<{ type?: string; webSocketDebuggerUrl?: string }>;
-        const page = targets.find((item) => item.type === 'page' && typeof item.webSocketDebuggerUrl === 'string');
-        if (page?.webSocketDebuggerUrl) {
-          pageWsUrl = page.webSocketDebuggerUrl;
-          break;
+    const sharedUrl = process.env.PRAKARI_CDP_BROWSER_URL ?? '';
+    if (sharedUrl !== '') {
+      const [createdContext] = await sendBrowserRpc(
+        sharedUrl,
+        [{ method: 'Target.createBrowserContext', params: {} }],
+        timeoutMs,
+      );
+      const browserContextId = String(createdContext?.browserContextId ?? '');
+      if (!browserContextId) throw new Error('Target.createBrowserContext returned no id');
+      const [createdTarget] = await sendBrowserRpc(
+        sharedUrl,
+        [{ method: 'Target.createTarget', params: { url: 'about:blank', browserContextId } }],
+        timeoutMs,
+      );
+      const targetId = String(createdTarget?.targetId ?? '');
+      if (!targetId) throw new Error('Target.createTarget returned no id');
+      this.sharedBrowserWsUrl = sharedUrl;
+      this.browserContextId = browserContextId;
+      const parsed = new URL(sharedUrl);
+      pageWsUrl = `ws://${parsed.host}/devtools/page/${targetId}`;
+    } else {
+      const { child, profileDir, browserWsUrl } = await spawnChromium(timeoutMs);
+      this.child = child;
+      this.profileDir = profileDir;
+      activeKillables.add(this);
+      const parsed = new URL(browserWsUrl);
+      const listUrl = `http://${parsed.host}/json/list`;
+      const deadline = Date.now() + timeoutMs;
+      while (Date.now() < deadline) {
+        const response = await fetch(listUrl);
+        if (response.ok) {
+          const targets = (await response.json()) as Array<{ type?: string; webSocketDebuggerUrl?: string }>;
+          const page = targets.find((item) => item.type === 'page' && typeof item.webSocketDebuggerUrl === 'string');
+          if (page?.webSocketDebuggerUrl) {
+            pageWsUrl = page.webSocketDebuggerUrl;
+            break;
+          }
         }
+        await delay(25);
       }
-      await delay(25);
     }
     if (!pageWsUrl) throw new Error('no page target found in Chromium DevTools');
 
@@ -410,7 +560,7 @@ export class CdpSession {
   }
 
   async close(): Promise<void> {
-    activeSessions.delete(this);
+    activeKillables.delete(this);
     const ws = this.ws;
     this.ws = null;
     this.rejectAll(new Error('CDP session closed'));
@@ -419,6 +569,17 @@ export class CdpSession {
         ws.close();
       } catch {
       }
+    }
+    const sharedUrl = this.sharedBrowserWsUrl;
+    const contextId = this.browserContextId;
+    this.sharedBrowserWsUrl = null;
+    this.browserContextId = null;
+    if (sharedUrl && contextId) {
+      await sendBrowserRpc(
+        sharedUrl,
+        [{ method: 'Target.disposeBrowserContext', params: { browserContextId: contextId } }],
+        3000,
+      ).catch(() => undefined);
     }
     const child = this.child;
     this.child = null;
