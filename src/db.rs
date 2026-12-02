@@ -74,6 +74,18 @@ impl Db {
         Ok(db)
     }
 
+    pub fn open_ephemeral_demo(
+        path: impl AsRef<Path>,
+        clock: Clock,
+    ) -> Result<Self, MigrationError> {
+        let db = Self::open_prakari_connection(path.as_ref(), clock)?;
+        migrations::require_current(&db.conn, migrations::STEPS)?;
+        db.conn.pragma_update(None, "synchronous", "OFF")?;
+        db.use_write_ahead_log()?;
+        require_balanced_journal(&db.conn)?;
+        Ok(db)
+    }
+
     pub fn open_prakari(path: impl AsRef<Path>, clock: Clock) -> Result<Self, MigrationError> {
         let db = Self::open_prakari_connection(path.as_ref(), clock)?;
         migrations::require_current(&db.conn, migrations::STEPS)?;
@@ -166,9 +178,9 @@ impl Db {
     }
 
     pub fn create_prakari_in_memory(clock: Clock) -> rusqlite::Result<Self> {
-        let db = Self::configured_prakari(Connection::open_in_memory()?, clock)?;
-        db.install_prakari_schema()?;
-        Ok(db)
+        let mut conn = Connection::open_in_memory()?;
+        copy_schema_template_into(&mut conn)?;
+        Self::configured_prakari(conn, clock)
     }
 
     pub fn create_prakari_file(path: impl AsRef<Path>, clock: Clock) -> rusqlite::Result<Self> {
@@ -196,10 +208,12 @@ impl Db {
     }
 
     fn install_prakari_schema(&self) -> rusqlite::Result<()> {
-        self.conn.execute_batch(PRAKARI_SCHEMA)?;
-        migrations::stamp_latest(&self.conn)?;
-        permissions::seed_role_templates(self)?;
-        require_balanced_journal(&self.conn)
+        self.in_transaction(|db| {
+            db.conn.execute_batch(PRAKARI_SCHEMA)?;
+            migrations::stamp_latest(&db.conn)?;
+            permissions::seed_role_templates(db)?;
+            require_balanced_journal(&db.conn)
+        })
     }
 
     fn configured_prakari(conn: Connection, clock: Clock) -> rusqlite::Result<Self> {
@@ -323,6 +337,23 @@ impl Db {
     pub fn offline_mode(&self) -> Option<OfflineMode> {
         self.offline_mode.borrow().as_deref().cloned()
     }
+}
+
+fn copy_schema_template_into(dest: &mut Connection) -> rusqlite::Result<()> {
+    thread_local! {
+        static SCHEMA_TEMPLATE: RefCell<Option<Connection>> = const { RefCell::new(None) };
+    }
+    SCHEMA_TEMPLATE.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        if slot.is_none() {
+            let db = Db::configured_prakari(Connection::open_in_memory()?, Clock::System)?;
+            db.install_prakari_schema()?;
+            *slot = Some(db.conn);
+        }
+        let template = slot.as_ref().expect("schema template initialized");
+        Backup::new(template, dest)?.run_to_completion(i32::MAX, Duration::ZERO, None)?;
+        Ok(())
+    })
 }
 
 fn pre_migration_copy(path: &Path, first_pending_version: i64) -> PathBuf {

@@ -446,6 +446,16 @@ async fn chart_estimate_provider_id_query_and_booking_day_book_visibility() {
     .await;
     assert_eq!(unknown_provider.status, StatusCode::NOT_FOUND);
 
+    let crown_line = |body: &Value| {
+        body["lines"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|line| line["code"] == "DEMO-CRN" && line["target"] == "14")
+            .unwrap()
+            .clone()
+    };
+
     let oon_estimate = send(
         &app,
         get(
@@ -457,7 +467,7 @@ async fn chart_estimate_provider_id_query_and_booking_day_book_visibility() {
     assert_eq!(oon_estimate.status, StatusCode::OK);
     let oon_json = parse_json(&oon_estimate.body);
     assert_eq!(oon_json["coverages"][0]["in_network"], json!(false));
-    assert_eq!(oon_json["lines"][0]["writeoff_cents"], json!(0));
+    assert_eq!(crown_line(&oon_json)["writeoff_cents"], json!(0));
 
     let in_estimate = send(
         &app,
@@ -470,7 +480,7 @@ async fn chart_estimate_provider_id_query_and_booking_day_book_visibility() {
     assert_eq!(in_estimate.status, StatusCode::OK);
     let in_json = parse_json(&in_estimate.body);
     assert_eq!(in_json["coverages"][0]["in_network"], json!(true));
-    assert!(in_json["lines"][0]["writeoff_cents"].as_i64().unwrap() > 0);
+    assert!(crown_line(&in_json)["writeoff_cents"].as_i64().unwrap() > 0);
 
     let providers_path = format!(
         "/api/booking-providers?office_id={DEMO_OFFICE}&date={today}&appointment_type_id={restorative_type_id}&patient_id={felix_patient_id}"

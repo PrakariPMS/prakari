@@ -1,8 +1,10 @@
+use std::collections::HashMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
-use chrono::Weekday;
+use chrono::{NaiveDate, Weekday};
 
 use prakari::backup::{ServerLock, SnapshotSchedule};
 use prakari::db::{Clock, Db};
@@ -14,6 +16,41 @@ use crate::store::Store;
 
 const DEFAULT_SNAPSHOT_FOLDER: &str = "snapshots";
 const SECONDS_PER_MINUTE: u64 = 60;
+
+type DemoCacheKey = (NaiveDate, Vec<Weekday>);
+type DemoCache = Mutex<HashMap<DemoCacheKey, Arc<Vec<u8>>>>;
+
+fn demo_snapshot_cache() -> &'static DemoCache {
+    static CACHE: OnceLock<DemoCache> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn demo_snapshot_bytes(today: NaiveDate, open: &[Weekday]) -> Result<Arc<Vec<u8>>, StartupError> {
+    let key = (today, open.to_vec());
+    if let Some(cached) = demo_snapshot_cache()
+        .lock()
+        .expect("demo snapshot cache lock")
+        .get(&key)
+        .cloned()
+    {
+        return Ok(cached);
+    }
+    let db = Db::create_prakari_in_memory(Clock::System).map_err(StartupError::new)?;
+    demo::seed_demo(&db, today, open).map_err(StartupError::new)?;
+    let seed_dir = tempfile::Builder::new()
+        .prefix("prakari-demo-seed-")
+        .tempdir()
+        .map_err(StartupError::new)?;
+    let seed_path = seed_dir.path().join("seed.sqlite");
+    db.snapshot_to(&seed_path).map_err(StartupError::new)?;
+    let bytes = Arc::new(std::fs::read(&seed_path).map_err(StartupError::new)?);
+    let mut cache = demo_snapshot_cache()
+        .lock()
+        .expect("demo snapshot cache lock");
+    Ok(Arc::clone(
+        cache.entry(key).or_insert_with(|| Arc::clone(&bytes)),
+    ))
+}
 
 #[derive(Debug)]
 pub struct StartupError(String);
@@ -65,16 +102,20 @@ fn demo_store_inner(
     }
     let directory = builder.tempdir().map_err(StartupError::new)?;
     let path = directory.path().join("demo.sqlite");
-    let mut db = Db::create_prakari_file(&path, Clock::System).map_err(StartupError::new)?;
-    demo::seed_demo_today(&db, open).map_err(StartupError::new)?;
+    let clock_db = Db::create_prakari_in_memory(Clock::System).map_err(StartupError::new)?;
+    let today =
+        prakari::local_time::today_in_zone(&clock_db, demo::TIMEZONE).map_err(StartupError::new)?;
+    drop(clock_db);
+    let bytes = demo_snapshot_bytes(today, open)?;
+    std::fs::write(&path, bytes.as_ref()).map_err(StartupError::new)?;
     let template = if write_template {
         let template_path = directory.path().join("template.sqlite");
-        db.snapshot_to_file(&template_path)
-            .map_err(StartupError::new)?;
+        std::fs::write(&template_path, bytes.as_ref()).map_err(StartupError::new)?;
         Some(template_path)
     } else {
         None
     };
+    let mut db = Db::open_ephemeral_demo(&path, Clock::System).map_err(StartupError::new)?;
     if let Some(share) = share {
         db.set_share_root(share.to_path_buf());
     }
