@@ -159,6 +159,10 @@ pub(crate) fn load_and_validate(
         read_optional_jsonl(bundle_dir, OPENING_BALANCES_FILE, &manifest)?;
     validate_opening_balances(&opening_balances)?;
 
+    let historical_ledger_lines: Vec<HistoricalLedgerLineRow> =
+        read_optional_jsonl(bundle_dir, HISTORICAL_LEDGER_LINES_FILE, &manifest)?;
+    validate_historical_ledger_lines(&historical_ledger_lines, manifest.cutoff_on.as_deref())?;
+
     let historical_claims: Vec<HistoricalClaimRow> =
         read_optional_jsonl(bundle_dir, HISTORICAL_CLAIMS_FILE, &manifest)?;
     validate_historical_claims(&historical_claims)?;
@@ -191,6 +195,7 @@ pub(crate) fn load_and_validate(
         appointments,
         completed_procedures,
         opening_balances,
+        historical_ledger_lines,
         historical_claims,
         recall_types,
         patient_recalls,
@@ -889,6 +894,60 @@ fn validate_opening_balances(rows: &[OpeningBalanceRow]) -> Result<(), BundleErr
             "patient_source_id",
             &row.patient_source_id,
         )?;
+    }
+    Ok(())
+}
+
+fn validate_historical_ledger_lines(
+    rows: &[HistoricalLedgerLineRow],
+    manifest_cutoff: Option<&str>,
+) -> Result<(), BundleError> {
+    let cutoff = match manifest_cutoff {
+        Some(raw) => Some(parse_iso_date(MANIFEST_FILE, None, "cutoff_on", raw)?),
+        None => None,
+    };
+    for (index, row) in rows.iter().enumerate() {
+        let line = Some(index + 1);
+        require_trimmed_non_blank(
+            HISTORICAL_LEDGER_LINES_FILE,
+            line,
+            "source_id",
+            &row.source_id,
+        )?;
+        require_trimmed_non_blank(
+            HISTORICAL_LEDGER_LINES_FILE,
+            line,
+            "patient_source_id",
+            &row.patient_source_id,
+        )?;
+        let occurred = parse_iso_date(
+            HISTORICAL_LEDGER_LINES_FILE,
+            line,
+            "occurred_on",
+            &row.occurred_on,
+        )?;
+        if let Some(cutoff_date) = cutoff
+            && occurred > cutoff_date
+        {
+            return Err(invalid(
+                HISTORICAL_LEDGER_LINES_FILE,
+                line,
+                &format!(
+                    "occurred_on {} must be on or before manifest cutoff_on {}",
+                    row.occurred_on,
+                    cutoff_date.format("%Y-%m-%d")
+                ),
+            ));
+        }
+        let one_sided = (row.debit_cents > 0 && row.credit_cents == 0)
+            || (row.credit_cents > 0 && row.debit_cents == 0);
+        if !one_sided {
+            return Err(invalid(
+                HISTORICAL_LEDGER_LINES_FILE,
+                line,
+                "historical ledger line must have either debit_cents > 0 or credit_cents > 0 (not both or neither)",
+            ));
+        }
     }
     Ok(())
 }

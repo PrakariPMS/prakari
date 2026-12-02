@@ -1827,6 +1827,7 @@ fn v2_json_schemas_match_rust_bundle_types_and_reject_unknown_properties() {
         "appointments.schema.json",
         "completed_procedures.schema.json",
         "opening_balances.schema.json",
+        "historical_ledger_lines.schema.json",
         "historical_claims.schema.json",
         "recall_types.schema.json",
         "patient_recalls.schema.json",
@@ -1911,6 +1912,20 @@ fn v2_json_schemas_match_rust_bundle_types_and_reject_unknown_properties() {
         })
         .unwrap(),
         "patient_coverages.schema.json",
+    );
+
+    let hll_schema = load_v2("historical_ledger_lines.schema.json");
+    assert_object_schema_matches_value(
+        &hll_schema,
+        &serde_json::to_value(HistoricalLedgerLineRow {
+            source_id: "hl1".into(),
+            patient_source_id: "p1".into(),
+            occurred_on: "2026-10-15".into(),
+            debit_cents: 12500,
+            credit_cents: 0,
+        })
+        .unwrap(),
+        "historical_ledger_lines.schema.json",
     );
 }
 
@@ -2274,4 +2289,173 @@ fn v2_bundle_imports_carriers_plans_primary_secondary_coverages_and_reports_exce
     assert!(tsv.contains("cov_dup_ord"));
     assert!(tsv.contains("cov_missing_sub"));
     assert!(tsv.contains("bad_month") || tsv.contains("benefit_year_start_month"));
+}
+
+#[test]
+fn v2_bundle_imports_positive_ar_negative_credit_and_historical_ledger_lines_with_cutover_guard() {
+    let temp = dir("v2_ledger");
+    let bundle_dir = temp.join("bundle");
+    let db_path = temp.join("office.sqlite");
+
+    let mut builder = BundleBuilder::minimal_v2();
+    builder.cutoff_on = Some("2026-10-31".into());
+    builder.push_rows(
+        PATIENTS_FILE,
+        &[
+            PatientRow {
+                source_id: "p_ar".into(),
+                first_name: "Nora".into(),
+                last_name: "Grant".into(),
+                preferred_name: None,
+                birth_date: Some("1980-05-01".into()),
+                sex: Some("F".into()),
+                language: Some("en".into()),
+                home_office_source_id: "o1".into(),
+                provider_of_record_source_id: None,
+                chart_number: Some("L-1".into()),
+                additional_external_ids: vec![],
+            },
+            PatientRow {
+                source_id: "p_cr".into(),
+                first_name: "Owen".into(),
+                last_name: "Hayes".into(),
+                preferred_name: None,
+                birth_date: Some("1982-06-02".into()),
+                sex: Some("M".into()),
+                language: Some("en".into()),
+                home_office_source_id: "o1".into(),
+                provider_of_record_source_id: None,
+                chart_number: Some("L-2".into()),
+                additional_external_ids: vec![],
+            },
+            PatientRow {
+                source_id: "p_hist".into(),
+                first_name: "Priya".into(),
+                last_name: "Kaur".into(),
+                preferred_name: None,
+                birth_date: Some("1984-07-03".into()),
+                sex: Some("F".into()),
+                language: Some("en".into()),
+                home_office_source_id: "o1".into(),
+                provider_of_record_source_id: None,
+                chart_number: Some("L-3".into()),
+                additional_external_ids: vec![],
+            },
+        ],
+    );
+    builder.push_rows(
+        OPENING_BALANCES_FILE,
+        &[
+            OpeningBalanceRow {
+                source_id: "ob_ar".into(),
+                patient_source_id: "p_ar".into(),
+                balance_cents: 18550,
+            },
+            OpeningBalanceRow {
+                source_id: "ob_cr".into(),
+                patient_source_id: "p_cr".into(),
+                balance_cents: -4225,
+            },
+        ],
+    );
+    builder.push_rows(
+        HISTORICAL_LEDGER_LINES_FILE,
+        &[
+            HistoricalLedgerLineRow {
+                source_id: "hl_1".into(),
+                patient_source_id: "p_hist".into(),
+                occurred_on: "2026-10-10".into(),
+                debit_cents: 30000,
+                credit_cents: 0,
+            },
+            HistoricalLedgerLineRow {
+                source_id: "hl_2".into(),
+                patient_source_id: "p_hist".into(),
+                occurred_on: "2026-10-20".into(),
+                debit_cents: 0,
+                credit_cents: 12500,
+            },
+            HistoricalLedgerLineRow {
+                source_id: "hl_mix_conflict".into(),
+                patient_source_id: "p_ar".into(),
+                occurred_on: "2026-10-15".into(),
+                debit_cents: 5000,
+                credit_cents: 0,
+            },
+        ],
+    );
+    builder.write_to(&bundle_dir);
+
+    let result = import_bundle(&bundle_dir, &db_path, test_clock()).unwrap();
+    assert_eq!(result.summary.count(keys::OPENING_BALANCES), 2);
+    assert_eq!(
+        result.summary.count(keys::OPENING_BALANCE_POSITIVE_CENTS),
+        18550
+    );
+    assert_eq!(
+        result.summary.count(keys::OPENING_BALANCE_CREDIT_CENTS),
+        4225
+    );
+    assert_eq!(result.summary.count(keys::OPENING_BALANCE_CENTS), 14325);
+    assert_eq!(result.summary.count(keys::HISTORICAL_LEDGER_LINES), 2);
+    assert_eq!(
+        result.summary.count(keys::HISTORICAL_LEDGER_LINES_SKIPPED),
+        1
+    );
+    assert_eq!(
+        result.summary.count(keys::HISTORICAL_LEDGER_DEBIT_CENTS),
+        30000
+    );
+    assert_eq!(
+        result.summary.count(keys::HISTORICAL_LEDGER_CREDIT_CENTS),
+        12500
+    );
+
+    let db = Db::open_prakari(&db_path, test_clock()).unwrap();
+    let cutover_on: Option<String> = db
+        .conn()
+        .query_row("SELECT cutover_on FROM practice LIMIT 1", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(cutover_on.as_deref(), Some("2026-11-01"));
+
+    let ar_net: i64 = db
+        .conn()
+        .query_row(
+            "SELECT COALESCE(SUM(jl.debit_cents - jl.credit_cents), 0) \
+             FROM journal_line jl JOIN account a ON a.id = jl.account_id \
+             WHERE a.role = 'accounts_receivable'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(ar_net, 18550 + 30000 - 12500);
+
+    let credit_net: i64 = db
+        .conn()
+        .query_row(
+            "SELECT COALESCE(SUM(jl.credit_cents - jl.debit_cents), 0) \
+             FROM journal_line jl JOIN account a ON a.id = jl.account_id \
+             WHERE a.role = 'patient_credit'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(credit_net, 4225);
+
+    let practice_id: String = db
+        .conn()
+        .query_row("SELECT id FROM practice LIMIT 1", [], |row| row.get(0))
+        .unwrap();
+    let pre_cutover = db.conn().execute(
+        "INSERT INTO journal_entry (id, practice_id, occurred_on, command_id, recorded_at) \
+         VALUES ('01PRE000000000000000000001', ?1, '2026-10-31', \
+                 (SELECT id FROM command LIMIT 1), '2026-11-03T17:00:00Z')",
+        [&practice_id],
+    );
+    assert!(pre_cutover.is_err());
+
+    let tsv = fs::read_to_string(&result.exception_report_path).unwrap();
+    assert!(tsv.contains("hl_mix_conflict"));
 }

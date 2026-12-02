@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{Datelike, Days, NaiveDate};
 use rusqlite::{OptionalExtension, params};
@@ -13,7 +13,7 @@ use crate::commands::{self, CommandError, CommandRequest};
 use crate::dates::{date_text, instant_text};
 use crate::db::Db;
 use crate::ids::new_ulid;
-use crate::imports::{self, OpeningBalance};
+use crate::imports::{self, HistoricalLine, HistoricalLines, OpeningBalance};
 use crate::local_time;
 use crate::permissions::{Access, Permission};
 use crate::recall_types::{MAX_RECALL_TYPE_INTERVAL_MONTHS, MIN_RECALL_TYPE_INTERVAL_MONTHS};
@@ -263,6 +263,14 @@ pub(crate) fn import_opening_balances(
             Ok(_) => {
                 summary.add(keys::OPENING_BALANCES, 1);
                 summary.add(keys::OPENING_BALANCE_CENTS, row.balance_cents);
+                if row.balance_cents > 0 {
+                    summary.add(keys::OPENING_BALANCE_POSITIVE_CENTS, row.balance_cents);
+                } else if row.balance_cents < 0 {
+                    summary.add(
+                        keys::OPENING_BALANCE_CREDIT_CENTS,
+                        row.balance_cents.saturating_neg(),
+                    );
+                }
             }
             Err(CommandError::Import(failure)) => {
                 summary.add(keys::OPENING_BALANCES_SKIPPED, 1);
@@ -272,6 +280,116 @@ pub(crate) fn import_opening_balances(
                     source_id: row.source_id.clone(),
                     reason: format!("opening balance refused: {failure:?}"),
                 });
+            }
+            Err(other) => return Err(BundleError::Command(other)),
+        }
+    }
+    Ok(summary)
+}
+
+pub(crate) fn import_historical_ledger_lines(
+    db: &Db,
+    actor: &str,
+    organization: &BundleOrganization,
+    manifest_cutoff: Option<&str>,
+    rows: &[HistoricalLedgerLineRow],
+    exceptions: &mut Vec<ImportException>,
+) -> Result<Summary, BundleError> {
+    let mut summary = Summary::default();
+    if rows.is_empty() {
+        return Ok(summary);
+    }
+    let cutoff_on = match manifest_cutoff {
+        Some(raw) => parse_iso_date(MANIFEST_FILE, None, "cutoff_on", raw)?,
+        None => {
+            let practice_today = local_time::practice_today(db, &organization.practice_id)
+                .map_err(CommandError::Zone)?;
+            practice_today
+                .checked_sub_days(Days::new(1))
+                .unwrap_or(practice_today)
+        }
+    };
+
+    let mut grouped: BTreeMap<&str, Vec<&HistoricalLedgerLineRow>> = BTreeMap::new();
+    for row in rows {
+        grouped
+            .entry(row.patient_source_id.as_str())
+            .or_default()
+            .push(row);
+    }
+
+    for (group_index, (patient_source_id, patient_rows)) in grouped.into_iter().enumerate() {
+        let Some((_patient_id, chart_id)) =
+            lookup_patient_chart(db, &organization.source_system, patient_source_id)?
+        else {
+            for row in patient_rows {
+                summary.add(keys::HISTORICAL_LEDGER_LINES_SKIPPED, 1);
+                exceptions.push(ImportException {
+                    category: "historical_ledger_line".to_string(),
+                    source_table: HISTORICAL_LEDGER_LINES_FILE.to_string(),
+                    source_id: row.source_id.clone(),
+                    reason: format!("patient {patient_source_id} not imported"),
+                });
+            }
+            continue;
+        };
+
+        let mut parsed_dates = Vec::with_capacity(patient_rows.len());
+        for row in &patient_rows {
+            let date = parse_iso_date(
+                HISTORICAL_LEDGER_LINES_FILE,
+                None,
+                "occurred_on",
+                &row.occurred_on,
+            )?;
+            parsed_dates.push(date);
+        }
+        let lines: Vec<HistoricalLine<'_>> = patient_rows
+            .iter()
+            .zip(parsed_dates.iter())
+            .map(|(row, occurred_on)| HistoricalLine {
+                external_id: row.source_id.as_str(),
+                occurred_on: *occurred_on,
+                debit_cents: row.debit_cents,
+                credit_cents: row.credit_cents,
+            })
+            .collect();
+
+        let key = format!("bundle-historical-lines-{group_index}-{patient_source_id}");
+        let ids: Vec<&str> = patient_rows.iter().map(|r| r.source_id.as_str()).collect();
+        let hash = sha256_hex(format!("{key}:{cutoff_on}:{}", ids.join(",")).as_bytes());
+        let request = CommandRequest {
+            user_id: actor,
+            idempotency_key: &key,
+            request_hash: &hash,
+        };
+        match imports::import_historical_lines(
+            db,
+            &request,
+            &HistoricalLines {
+                chart_id: &chart_id,
+                source: &organization.source_system,
+                cutoff_on,
+                lines: &lines,
+            },
+        ) {
+            Ok(_) => {
+                for row in &patient_rows {
+                    summary.add(keys::HISTORICAL_LEDGER_LINES, 1);
+                    summary.add(keys::HISTORICAL_LEDGER_DEBIT_CENTS, row.debit_cents);
+                    summary.add(keys::HISTORICAL_LEDGER_CREDIT_CENTS, row.credit_cents);
+                }
+            }
+            Err(CommandError::Import(failure)) => {
+                for row in &patient_rows {
+                    summary.add(keys::HISTORICAL_LEDGER_LINES_SKIPPED, 1);
+                    exceptions.push(ImportException {
+                        category: "historical_ledger_line".to_string(),
+                        source_table: HISTORICAL_LEDGER_LINES_FILE.to_string(),
+                        source_id: row.source_id.clone(),
+                        reason: format!("historical ledger lines refused: {failure:?}"),
+                    });
+                }
             }
             Err(other) => return Err(BundleError::Command(other)),
         }

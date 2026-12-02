@@ -24,6 +24,7 @@ pub const AVAILABILITY_RULES_FILE: &str = "availability_rules.jsonl";
 pub const APPOINTMENTS_FILE: &str = "appointments.jsonl";
 pub const COMPLETED_PROCEDURES_FILE: &str = "completed_procedures.jsonl";
 pub const OPENING_BALANCES_FILE: &str = "opening_balances.jsonl";
+pub const HISTORICAL_LEDGER_LINES_FILE: &str = "historical_ledger_lines.jsonl";
 pub const HISTORICAL_CLAIMS_FILE: &str = "historical_claims.jsonl";
 pub const RECALL_TYPES_FILE: &str = "recall_types.jsonl";
 pub const PATIENT_RECALLS_FILE: &str = "patient_recalls.jsonl";
@@ -62,6 +63,7 @@ pub const KNOWN_MANIFEST_FILES_V2: &[&str] = &[
     APPOINTMENTS_FILE,
     COMPLETED_PROCEDURES_FILE,
     OPENING_BALANCES_FILE,
+    HISTORICAL_LEDGER_LINES_FILE,
     HISTORICAL_CLAIMS_FILE,
     RECALL_TYPES_FILE,
     PATIENT_RECALLS_FILE,
@@ -105,6 +107,12 @@ pub mod keys {
     pub const OPENING_BALANCES: &str = "opening_balances";
     pub const OPENING_BALANCES_SKIPPED: &str = "opening_balances.skipped";
     pub const OPENING_BALANCE_CENTS: &str = "opening_balances.total_cents";
+    pub const OPENING_BALANCE_POSITIVE_CENTS: &str = "opening_balances.positive_cents";
+    pub const OPENING_BALANCE_CREDIT_CENTS: &str = "opening_balances.credit_cents";
+    pub const HISTORICAL_LEDGER_LINES: &str = "historical_ledger_lines";
+    pub const HISTORICAL_LEDGER_LINES_SKIPPED: &str = "historical_ledger_lines.skipped";
+    pub const HISTORICAL_LEDGER_DEBIT_CENTS: &str = "historical_ledger_lines.debit_cents";
+    pub const HISTORICAL_LEDGER_CREDIT_CENTS: &str = "historical_ledger_lines.credit_cents";
     pub const HISTORICAL_CLAIMS: &str = "historical_claims";
     pub const HISTORICAL_CLAIMS_SKIPPED: &str = "historical_claims.skipped";
     pub const RECALL_TYPES: &str = "recall_types";
@@ -519,6 +527,16 @@ pub struct OpeningBalanceRow {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct HistoricalLedgerLineRow {
+    pub source_id: String,
+    pub patient_source_id: String,
+    pub occurred_on: String,
+    pub debit_cents: i64,
+    pub credit_cents: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct HistoricalClaimRow {
     pub source_id: String,
     pub patient_source_id: String,
@@ -646,6 +664,7 @@ pub(crate) struct ValidatedBundle {
     pub appointments: Vec<AppointmentRow>,
     pub completed_procedures: Vec<CompletedProcedureRow>,
     pub opening_balances: Vec<OpeningBalanceRow>,
+    pub historical_ledger_lines: Vec<HistoricalLedgerLineRow>,
     pub historical_claims: Vec<HistoricalClaimRow>,
     pub recall_types: Vec<RecallTypeRow>,
     pub patient_recalls: Vec<PatientRecallRow>,

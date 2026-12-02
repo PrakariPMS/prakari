@@ -353,6 +353,17 @@ fn populate(
     )?);
     exceptions.extend(balance_exceptions);
 
+    let mut historical_line_exceptions = Vec::new();
+    summary.merge(clinical::import_historical_ledger_lines(
+        db,
+        &actor,
+        &organization,
+        bundle.manifest.cutoff_on.as_deref(),
+        &bundle.historical_ledger_lines,
+        &mut historical_line_exceptions,
+    )?);
+    exceptions.extend(historical_line_exceptions);
+
     for (index, chunk) in bundle
         .historical_claims
         .chunks(ROWS_PER_COMMAND)
