@@ -133,6 +133,12 @@ use crate::payload::{
     IntegrationStatePayload, IntegrationSyncRecordPayload, SyncRecordActionPayload,
 };
 use crate::payload::{
+    AssignStaffTaskRequest, CancelStaffTaskRequest, CompleteStaffTaskRequest,
+    CreateStaffTaskRequest, ReopenStaffTaskRequest, SnoozeStaffTaskRequest, StaffTaskDetailPayload,
+    StaffTaskEventPayload, StaffTaskPayload, TaskActionPayload, TaskEntityKindPayload,
+    TaskPriorityPayload, TaskStatePayload,
+};
+use crate::payload::{
     BundleAuditEntryPayload, BundleChartStatePayload, BundleClaimLinePayload, BundleClaimPayload,
     BundleConsentPayload, BundleProcedurePayload, BundleRadiographPayload,
     BundleRegionStatePayload, BundleToothLayerPayload, BundleToothStatePayload,
@@ -825,6 +831,19 @@ pub fn render() -> String {
         PracticeReplicationStatusPayload::decl(&config),
         ReplicationAlertPayload::decl(&config),
         HostedReplicationStatusPayload::decl(&config),
+        TaskPriorityPayload::decl(&config),
+        TaskStatePayload::decl(&config),
+        TaskEntityKindPayload::decl(&config),
+        TaskActionPayload::decl(&config),
+        CreateStaffTaskRequest::decl(&config),
+        AssignStaffTaskRequest::decl(&config),
+        SnoozeStaffTaskRequest::decl(&config),
+        ReopenStaffTaskRequest::decl(&config),
+        CompleteStaffTaskRequest::decl(&config),
+        CancelStaffTaskRequest::decl(&config),
+        StaffTaskPayload::decl(&config),
+        StaffTaskEventPayload::decl(&config),
+        StaffTaskDetailPayload::decl(&config),
     ];
     declarations
         .iter()

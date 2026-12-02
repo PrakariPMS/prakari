@@ -21,6 +21,7 @@ use super::model::{Cell, Column, ColumnKind, Report, ReportDef, ReportError, Rep
 use super::month_close;
 use super::new_patients;
 use super::no_shows;
+use super::overdue_tasks;
 use super::patient_audit;
 use super::payer_variance;
 use super::payment_plans;
@@ -69,6 +70,7 @@ pub const REPORTS: &[&ReportDef] = &[
     &schedule_calls::DEF,
     &prescriptions::DEF,
     &referrals::DEF,
+    &overdue_tasks::DEF,
 ];
 
 pub const DAY_END_REPORTS: &[&ReportDef] = &[&close_history::DEF, &month_close::DEF];

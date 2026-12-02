@@ -82,6 +82,7 @@ pub mod server_clock;
 pub mod sessions;
 pub mod sha256;
 pub mod staging_evidence;
+pub mod tasks;
 pub mod users;
 pub mod verifications;
 pub mod waitlist_policy;

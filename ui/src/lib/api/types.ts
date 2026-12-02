@@ -1165,3 +1165,29 @@ export type PracticeReplicationStatusPayload = { practice_id: string, s3_path: s
 export type ReplicationAlertPayload = { practice_id: string, severity: ReplicationAlertSeverityPayload, state: PracticeReplicationStatePayload, lag_seconds: number | null, message: string, };
 
 export type HostedReplicationStatusPayload = { enabled: boolean, overall_status: OverallReplicationStatusPayload, practices: Array<PracticeReplicationStatusPayload>, alerts: Array<ReplicationAlertPayload>, };
+
+export type TaskPriorityPayload = "fyi" | "important" | "urgent";
+
+export type TaskStatePayload = "open" | "snoozed" | "completed" | "cancelled";
+
+export type TaskEntityKindPayload = "patient" | "appointment" | "claim" | "treatment_plan" | "lab_case" | "web_submission" | "none";
+
+export type TaskActionPayload = "assign" | "snooze" | "reopen" | "complete" | "cancel";
+
+export type CreateStaffTaskRequest = { idempotency_key: string, office_id: string, patient_id: string | null, entity_kind: TaskEntityKindPayload | null, entity_id: string | null, title: string, notes: string | null, priority: TaskPriorityPayload | null, assigned_user_id: string | null, assigned_role_id: string | null, due_on: string | null, };
+
+export type AssignStaffTaskRequest = { idempotency_key: string, assigned_user_id: string | null, assigned_role_id: string | null, };
+
+export type SnoozeStaffTaskRequest = { idempotency_key: string, snoozed_until: string, note: string | null, };
+
+export type ReopenStaffTaskRequest = { idempotency_key: string, note: string | null, };
+
+export type CompleteStaffTaskRequest = { idempotency_key: string, completion_note: string | null, };
+
+export type CancelStaffTaskRequest = { idempotency_key: string, reason: string, };
+
+export type StaffTaskPayload = { id: string, practice_id: string, office_id: string, patient_id: string | null, patient_name: string | null, entity_kind: TaskEntityKindPayload, entity_id: string | null, title: string, notes: string | null, priority: TaskPriorityPayload, status: TaskStatePayload, actionable: boolean, overdue: boolean, assigned_user_id: string | null, assigned_user_name: string | null, assigned_role_id: string | null, assigned_role_name: string | null, due_on: string | null, snoozed_until: string | null, created_by: string, created_by_name: string, created_at: string, completed_by: string | null, completed_by_name: string | null, completed_at: string | null, completion_note: string | null, allowed_actions: Array<TaskActionPayload>, };
+
+export type StaffTaskEventPayload = { id: string, position: number, event_type: string, occurred_at: string, user_id: string, user_name: string, assigned_user_id: string | null, assigned_user_name: string | null, assigned_role_id: string | null, assigned_role_name: string | null, snoozed_until: string | null, note: string | null, };
+
+export type StaffTaskDetailPayload = { task: StaffTaskPayload, events: Array<StaffTaskEventPayload>, };

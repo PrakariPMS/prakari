@@ -51,6 +51,7 @@ mod schedule_lists;
 mod session;
 mod set_hours;
 mod sign_in;
+mod tasks;
 mod users;
 mod waitlist_policy;
 mod web_staging;

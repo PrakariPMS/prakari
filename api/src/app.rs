@@ -67,6 +67,7 @@ mod referrals;
 mod reports;
 mod sessions;
 mod sign_in;
+mod tasks;
 mod users;
 mod v1;
 mod waitlist_policy;
@@ -162,6 +163,11 @@ use self::sign_in::{
     change_own_password, create_session, delete_session, list_offices, lock_session,
     post_enroll_second_factor, put_idle_lock, read_permissions, read_session, reset_password,
     start_second_factor, unlock_session, verify_session_second_factor,
+};
+use self::tasks::{
+    post_assign_staff_task, post_cancel_staff_task, post_complete_staff_task,
+    post_create_staff_task, post_reopen_staff_task, post_snooze_staff_task, read_patient_tasks,
+    read_task, read_tasks,
 };
 use self::users::{
     post_clear_second_factor, post_deactivate_user, post_reactivate_user, post_undo_deactivation,
@@ -546,6 +552,14 @@ pub fn router(state: AppState, ui_directory: Option<PathBuf>) -> Router {
             post(post_apply_deposit),
         )
         .route("/waitlist", get(read_waitlist).post(post_waitlist_entry))
+        .route("/tasks", get(read_tasks).post(post_create_staff_task))
+        .route("/tasks/{task_id}", get(read_task))
+        .route("/tasks/{task_id}/assign", post(post_assign_staff_task))
+        .route("/tasks/{task_id}/snooze", post(post_snooze_staff_task))
+        .route("/tasks/{task_id}/reopen", post(post_reopen_staff_task))
+        .route("/tasks/{task_id}/complete", post(post_complete_staff_task))
+        .route("/tasks/{task_id}/cancel", post(post_cancel_staff_task))
+        .route("/patients/{patient_id}/tasks", get(read_patient_tasks))
         .route(
             "/waitlist/{waitlist_entry_id}/remove",
             post(post_remove_waitlist_entry),
@@ -705,13 +719,14 @@ pub fn router(state: AppState, ui_directory: Option<PathBuf>) -> Router {
     }
 }
 
-const ROUTES_WITH_QUERY_STRUCT: [&str; 35] = [
+const ROUTES_WITH_QUERY_STRUCT: [&str; 37] = [
     "/api/permissions",
     "/api/people",
     "/api/persons",
     "/api/providers",
     "/api/patients/{patient_id}/coverage-order-suggestion",
     "/api/patients/{patient_id}/record-bundle",
+    "/api/patients/{patient_id}/tasks",
     "/api/outreach/campaign-recipients",
     "/api/patients/{patient_id}/family-statement",
     "/api/day-sheet",
@@ -732,6 +747,7 @@ const ROUTES_WITH_QUERY_STRUCT: [&str; 35] = [
     "/api/charts/{chart_id}/booking-history",
     "/api/offices/{office_id}/closures/preview",
     "/api/waitlist",
+    "/api/tasks",
     "/api/online-booking/rules",
     "/api/online-booking/openings",
     "/api/online-booking/intake-requests",

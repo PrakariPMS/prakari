@@ -97,6 +97,26 @@ fn decline_web_submission_body(key: &str) -> Value {
     })
 }
 
+fn assign_task_body(key: &str) -> Value {
+    json!({ "idempotency_key": key })
+}
+
+fn snooze_task_body(key: &str) -> Value {
+    json!({ "idempotency_key": key, "snoozed_until": "2027-01-15" })
+}
+
+fn reopen_task_body(key: &str) -> Value {
+    json!({ "idempotency_key": key })
+}
+
+fn complete_task_body(key: &str) -> Value {
+    json!({ "idempotency_key": key, "completion_note": "Done" })
+}
+
+fn cancel_task_body(key: &str) -> Value {
+    json!({ "idempotency_key": key, "reason": "No longer needed" })
+}
+
 fn waive_fee_body(key: &str) -> Value {
     json!({ "idempotency_key": key, "reason": "Manager waiver" })
 }
@@ -1110,6 +1130,48 @@ static ROUTES: &[Route] = &[
         Some(decline_web_submission_body)
     ),
     route!(
+        "GET",
+        "/tasks/{task_id}",
+        ["schedule.view", "patient.view"],
+        None
+    ),
+    route!(
+        "POST",
+        "/tasks/{task_id}/assign",
+        ["patient.edit"],
+        Some(assign_task_body)
+    ),
+    route!(
+        "POST",
+        "/tasks/{task_id}/snooze",
+        ["patient.edit"],
+        Some(snooze_task_body)
+    ),
+    route!(
+        "POST",
+        "/tasks/{task_id}/reopen",
+        ["patient.edit"],
+        Some(reopen_task_body)
+    ),
+    route!(
+        "POST",
+        "/tasks/{task_id}/complete",
+        ["patient.edit"],
+        Some(complete_task_body)
+    ),
+    route!(
+        "POST",
+        "/tasks/{task_id}/cancel",
+        ["patient.edit"],
+        Some(cancel_task_body)
+    ),
+    route!(
+        "GET",
+        "/patients/{patient_id}/tasks",
+        ["schedule.view", "patient.view"],
+        None
+    ),
+    route!(
         "POST",
         "/late-cancel-fees/{fee_id}/waive",
         ["money.close_period"],
@@ -1838,6 +1900,10 @@ impl World {
         ids.insert("request_id".to_string(), request_id);
         let submission_id = self.seed_web_submission().await;
         ids.insert("submission_id".to_string(), submission_id);
+        let task_id = self
+            .seed_staff_task(&ids["office_id"], &ids["patient_id"])
+            .await;
+        ids.insert("task_id".to_string(), task_id);
         ids.insert("api_client_id".to_string(), self.created_api_client().await);
         ids.insert(
             "integration_id".to_string(),
@@ -1845,6 +1911,41 @@ impl World {
                 .await,
         );
         ids
+    }
+
+    async fn seed_staff_task(&self, office_id: &str, patient_id: &str) -> String {
+        let creator = self
+            .create_user(7_999_992, vec!["patient.edit", "patient.view"])
+            .await;
+        let office_id = office_id.to_string();
+        let patient_id = patient_id.to_string();
+        self.store
+            .call(move |db| {
+                prakari::tasks::create_staff_task(
+                    db,
+                    &prakari::commands::CommandRequest {
+                        user_id: &creator,
+                        idempotency_key: "existence-leak-staff-task",
+                        request_hash: "existence-leak-staff-task",
+                    },
+                    &prakari::tasks::NewStaffTask {
+                        office_id: &office_id,
+                        patient_id: Some(&patient_id),
+                        entity_kind: prakari::tasks::TaskEntityKind::Patient,
+                        entity_id: Some(&patient_id),
+                        title: "Existence leak task",
+                        notes: None,
+                        priority: prakari::tasks::TaskPriority::Important,
+                        assigned_user_id: Some(&creator),
+                        assigned_role_id: None,
+                        due_on: None,
+                    },
+                )
+                .map(|detail| detail.task.id)
+            })
+            .await
+            .unwrap()
+            .unwrap()
     }
 
     async fn created_api_client(&self) -> String {

@@ -2523,6 +2523,8 @@ Derived worklists remain live queries under [ADR 0012](adr/0012-reports-are-live
 
 Reopening a `completed` task clears `completed_by`, `completed_at`, and `completion_note` on `staff_task` while retaining the historical `completed` row in `staff_task_event`. A `snoozed` task whose `snoozed_until <= building_day` (office local date) is treated as actionable in open/overdue task queries without mutating stored rows.
 
+`src/tasks.rs` implements six single-transaction idempotent commands (`create_staff_task`, `assign_staff_task`, `snooze_staff_task`, `reopen_staff_task`, `complete_staff_task`, `cancel_staff_task`), each appending a `staff_task_event` and writing one `audit_event` atomically, plus three audited reads (`list_tasks`, `list_patient_tasks`, `get_task`). HTTP routes live under `/api/tasks`, `/api/tasks/{task_id}`, `/api/tasks/{task_id}/{assign,snooze,reopen,complete,cancel}`, and `/api/patients/{patient_id}/tasks`. `src/reports/overdue_tasks.rs` registers the `overdue_tasks` Worklist report (key `3`, `schedule.view`), listing actionable tasks whose `due_on < building_day` with patient names reading `Withheld` whenever the reader lacks `patient.view` for that patient.
+
 ## Cross-row consistency
 
 A foreign key says a row exists. It does not say the rows belong together. Commands validate that the rows they link belong together, and the database does not use composite keys for it. Each command checks, in its transaction:

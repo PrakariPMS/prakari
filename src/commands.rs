@@ -50,6 +50,7 @@ use crate::reports::DepositError;
 use crate::schedule::BookingError;
 use crate::second_factor::SecondFactorError;
 use crate::sessions::SessionError;
+use crate::tasks::TaskError;
 use crate::users::{self, SignInError};
 use crate::verifications::VerificationError;
 use crate::waitlist_policy::WaitlistPolicyError;
@@ -59,6 +60,7 @@ const COMMAND_TABLE: &str = "command";
 const CHART_TABLE: &str = "chart";
 const PATIENT_TABLE: &str = "patient";
 const PERSON_TABLE: &str = "person";
+const STAFF_TASK_TABLE: &str = "staff_task";
 const QUERY_TARGET_TABLE: &str = "query";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -146,6 +148,15 @@ impl ReadTarget<'_> {
                     row.get(0)
                 })
                 .optional(),
+            ReadTarget::Scope { table, id } if table == STAFF_TASK_TABLE => db
+                .conn()
+                .query_row(
+                    "SELECT patient_id FROM staff_task WHERE id = ?1",
+                    [id],
+                    |row| row.get::<_, Option<String>>(0),
+                )
+                .optional()
+                .map(Option::flatten),
             ReadTarget::Scope { .. } | ReadTarget::Query => Ok(None),
         }
     }
@@ -249,6 +260,7 @@ pub enum CommandError {
     PracticePreference(PracticePreferenceError),
     WebStaging(WebStagingError),
     RecallType(RecallTypeError),
+    Task(TaskError),
     Database(rusqlite::Error),
     FailureNotAudited {
         failure: Box<CommandError>,
@@ -1181,6 +1193,7 @@ fn audit_failure(
         | CommandError::WebStaging(_)
         | CommandError::RecallType(_)
         | CommandError::PatientMerge(_)
+        | CommandError::Task(_)
         | CommandError::Database(_) => FailureOutcome::Failed,
     };
     let target_command_id = match &failure {

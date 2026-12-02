@@ -30,6 +30,7 @@ pub mod model;
 mod month_close;
 mod new_patients;
 mod no_shows;
+mod overdue_tasks;
 mod patient_audit;
 mod payer_variance;
 mod payment_plans;

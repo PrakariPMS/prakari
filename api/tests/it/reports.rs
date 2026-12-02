@@ -295,6 +295,16 @@ async fn the_index_lists_unconfirmed_and_emergency_visits_for_a_schedule_view_ho
                 "required_filters": [],
                 "group_by": [],
             },
+            {
+                "name": "overdue_tasks",
+                "key": "3",
+                "title": "Overdue tasks",
+                "group": "worklist",
+                "default_period": null,
+                "filters": [],
+                "required_filters": [],
+                "group_by": [],
+            },
         ])
     );
 }
@@ -1262,6 +1272,7 @@ async fn associate_dentist_sees_only_own_production_and_drill_while_financial_re
             "recall_outreach",
             "schedule_calls",
             "referrals",
+            "overdue_tasks",
         ]
     );
     let hygienist_index = world.get("/api/reports", &hygienist).await;
@@ -1284,6 +1295,7 @@ async fn associate_dentist_sees_only_own_production_and_drill_while_financial_re
             "recall_outreach",
             "schedule_calls",
             "referrals",
+            "overdue_tasks",
         ]
     );
     let unlinked_index = world.get("/api/reports", &unlinked).await;

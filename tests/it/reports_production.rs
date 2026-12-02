@@ -990,6 +990,7 @@ fn the_catalog_is_exactly_these_reports_with_their_keys_groups_and_permissions()
         ("schedule_calls", 'z', "worklist", Permission::ScheduleView),
         ("prescriptions", '1', "clinical", Permission::ReportProduction),
         ("referrals", '2', "worklist", Permission::ScheduleView),
+        ("overdue_tasks", '3', "worklist", Permission::ScheduleView),
     ];
     assert_eq!(catalog, expected);
 }
@@ -1164,6 +1165,7 @@ fn an_associate_with_own_production_sees_only_linked_provider_in_summary_and_dri
             "recall_outreach",
             "schedule_calls",
             "referrals",
+            "overdue_tasks",
         ]
     );
 

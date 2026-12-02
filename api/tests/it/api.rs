@@ -1642,10 +1642,43 @@ struct DemoIds {
     plan_version: String,
     intake_request: String,
     web_submission: String,
+    staff_task: String,
 }
 
 const MISSING_EXAM: &str = "no-such-exam";
 const MISSING_DOCUMENT: &str = "no-such-document";
+
+async fn seed_staff_task(store: &Store, patient_id: &str) -> String {
+    let patient_id = patient_id.to_string();
+    store
+        .call(move |db| {
+            prakari::tasks::create_staff_task(
+                db,
+                &prakari::commands::CommandRequest {
+                    user_id: DEMO_USER_ID,
+                    idempotency_key: "query-strictness-staff-task",
+                    request_hash: "query-strictness-staff-task",
+                },
+                &prakari::tasks::NewStaffTask {
+                    office_id: DEMO_OFFICE_ID,
+                    patient_id: Some(&patient_id),
+                    entity_kind: prakari::tasks::TaskEntityKind::Patient,
+                    entity_id: Some(&patient_id),
+                    title: "Query strictness task",
+                    notes: None,
+                    priority: prakari::tasks::TaskPriority::Important,
+                    assigned_user_id: Some(DEMO_USER_ID),
+                    assigned_role_id: None,
+                    due_on: None,
+                },
+            )
+            .unwrap()
+            .task
+            .id
+        })
+        .await
+        .unwrap()
+}
 
 async fn seed_web_submission(store: &Store) -> String {
     store
@@ -1761,6 +1794,7 @@ async fn demo_ids(app: &Router, store: &Store, cookie: &str) -> DemoIds {
     let plan_version = save_plan_version(store, &chart).await;
     let intake_request = seed_intake_request(store, &appointment_type).await;
     let web_submission = seed_web_submission(store).await;
+    let staff_task = seed_staff_task(store, &patient).await;
     DemoIds {
         patient,
         person: text(&registration["person_id"]),
@@ -1774,6 +1808,7 @@ async fn demo_ids(app: &Router, store: &Store, cookie: &str) -> DemoIds {
         plan_version,
         intake_request,
         web_submission,
+        staff_task,
         chart,
         today,
     }
@@ -1800,6 +1835,11 @@ fn query_routes(ids: &DemoIds) -> Vec<(&'static str, String)> {
     vec![
         ("PermissionsQuery", format!("/api/permissions?{office}")),
         ("WaitlistQuery", format!("/api/waitlist?{office}")),
+        ("TasksQuery", format!("/api/tasks?{office}")),
+        (
+            "PatientTasksQuery",
+            format!("/api/patients/{patient}/tasks?status=open"),
+        ),
         (
             "DayBookQuery",
             format!("/api/day-book?{office}&date={today}"),
@@ -2311,7 +2351,8 @@ async fn every_get_route_without_a_query_struct_refuses_any_parameter_as_malform
             .replace("{document_id}", MISSING_DOCUMENT)
             .replace("{coverage_id}", MISSING_DOCUMENT)
             .replace("{form_signature_id}", MISSING_DOCUMENT)
-            .replace("{submission_id}", &ids.web_submission);
+            .replace("{submission_id}", &ids.web_submission)
+            .replace("{task_id}", &ids.staff_task);
         let accepted = send(&app, get(&path, Some(&cookie))).await;
         let manager_forbidden = path.ends_with("/claims/attachable-documents")
             || path == "/api/api-clients"

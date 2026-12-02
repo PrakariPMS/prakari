@@ -1956,6 +1956,16 @@ fn read_calls() -> Vec<(&'static str, ReadCall)> {
         ("get_web_submission", |books, reader| {
             prakari::web_staging::get_web_submission(&books.db, reader, MISSING_ID).map(drop)
         }),
+        ("list_tasks", |books, reader| {
+            prakari::tasks::list_tasks(&books.db, reader, &prakari::tasks::TaskFilter::default())
+                .map(drop)
+        }),
+        ("list_patient_tasks", |books, reader| {
+            prakari::tasks::list_patient_tasks(&books.db, reader, &books.patient_id, None).map(drop)
+        }),
+        ("get_task", |books, reader| {
+            prakari::tasks::get_task(&books.db, reader, MISSING_ID).map(drop)
+        }),
         ("recall_due_by_type", |books, reader| {
             prakari::recall_types::recall_due_by_type(
                 &books.db,
