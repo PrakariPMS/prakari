@@ -57,7 +57,7 @@
   }
 </script>
 
-<div class="layer" data-testid="tasks-card" role="dialog" aria-label="Staff tasks">
+<div class="layer" data-testid="tasks-card" data-phase={state.phase} role="dialog" aria-label="Staff tasks">
   <button class="scrim" type="button" aria-label="Close" onclick={onclose}></button>
   <div class="panel">
     <div class="head">

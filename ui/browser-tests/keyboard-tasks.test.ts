@@ -237,10 +237,12 @@ test('W22-02: front desk reassigns a task, snoozes an overdue task, views Snooze
 
   await page.press('4');
   await expect(page.getByTestId('tasks-tab-all')).toHaveAttribute('aria-selected', 'true');
+  await expect(page.getByTestId('tasks-card')).toHaveAttribute('data-phase', 'ready');
   await expect(page.locator(`[data-task-id="${reassignTask.task.id}"]`)).toBeVisible();
 
   await page.press('3');
   await expect(page.getByTestId('tasks-tab-overdue')).toHaveAttribute('aria-selected', 'true');
+  await expect(page.getByTestId('tasks-card')).toHaveAttribute('data-phase', 'ready');
   const snoozeRow = page.locator(`[data-task-id="${snoozeTask.task.id}"]`);
   await expect(snoozeRow).toBeVisible();
   await expect(snoozeRow.getByTestId('task-overdue-badge')).toHaveText('Overdue');
@@ -265,6 +267,7 @@ test('W22-02: front desk reassigns a task, snoozes an overdue task, views Snooze
 
   await page.press('5');
   await expect(page.getByTestId('tasks-tab-snoozed')).toHaveAttribute('aria-selected', 'true');
+  await expect(page.getByTestId('tasks-card')).toHaveAttribute('data-phase', 'ready');
   const snoozedRow = page.locator(`[data-task-id="${snoozeTask.task.id}"]`);
   await expect(snoozedRow).toBeVisible();
   await expect(snoozedRow).toContainText(`Snoozed until ${tomorrow}`);
@@ -325,10 +328,12 @@ test('W22-03: front desk completes a task with a note, inspects history on Compl
 
   await page.press('3');
   await expect(page.getByTestId('tasks-tab-overdue')).toHaveAttribute('aria-selected', 'true');
+  await expect(page.getByTestId('tasks-card')).toHaveAttribute('data-phase', 'ready');
   await expect(page.locator(`[data-task-id="${created.task.id}"]`)).toHaveCount(0);
 
   await page.press('6');
   await expect(page.getByTestId('tasks-tab-completed')).toHaveAttribute('aria-selected', 'true');
+  await expect(page.getByTestId('tasks-card')).toHaveAttribute('data-phase', 'ready');
   const completedRow = page.locator(`[data-task-id="${created.task.id}"]`);
   await expect(completedRow).toBeVisible();
   await expect(completedRow).toContainText('Confirmed by phone');

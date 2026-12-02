@@ -5,6 +5,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 
 import { waitDeadline } from './deadline.ts';
+import { CdpSession, findBrowserBinary } from './cdp.ts';
 import { commandIsIdempotent, daemonGaveNoResponse, launchNeedsRetry } from './idempotent.ts';
 import { otherStartName, removeSessionFile } from './sessions.ts';
 import { Timecop } from './timecop.ts';
@@ -305,9 +306,12 @@ function exec(
 
 class Client {
   private session: string;
+  private readonly cdp: CdpSession | null;
 
   constructor(session: string) {
     this.session = `${session}${process.env.PRAKARI_SESSION_SUFFIX ?? ''}`;
+    const forceCli = process.env.PRAKARI_BROWSER_TRANSPORT === 'agent-browser';
+    this.cdp = !forceCli && findBrowserBinary() !== null ? new CdpSession() : null;
   }
 
   get name(): string {
@@ -330,6 +334,9 @@ class Client {
   }
 
   private async execute(args: string[], timeoutMs: number, stdin?: string): Promise<Record<string, unknown>> {
+    if (this.cdp !== null) {
+      return this.cdp.execute(args, timeoutMs, stdin);
+    }
     const command = ['agent-browser', '--json', '--session', this.session, ...args];
     const head = args[0] ?? '';
     if (TIMEOUT_FLAG.has(head)) command.push('--timeout', String(timeoutMs));
