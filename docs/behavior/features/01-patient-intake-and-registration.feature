@@ -102,3 +102,11 @@ Feature: New patient intake and registration
     Then appointment, insurance and balance information is visible
     And clinical notes and uploaded radiographs are not readable
     And the attempted access is written to the audit log
+
+  @W1-11
+  Scenario: Merge two duplicate patient records without losing clinical or financial history
+    Given two duplicate patient records exist for the same person with separate clinical, form, and financial history
+    When an office manager previews both records side by side, chooses the surviving record, and confirms the merge with a reason
+    Then the surviving record shows the combined clinical, form, and financial history with unchanged balances
+    And stale links to the merged record display a redirect banner naming the surviving record with a one-step jump
+    And a staff member without patient merge permission never sees the merge control and cannot execute a merge

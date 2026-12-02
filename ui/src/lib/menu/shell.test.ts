@@ -143,6 +143,9 @@ function harness(
     recordFollowUpCall: () => {
       shellRan.push('record_follow_up_call');
     },
+    mergePatient: () => {
+      shellRan.push('merge_patient');
+    },
     ledgerOpen: () => ledgerOpen,
     ledgerRowActions: () => ledgerRowActions,
     ledgerPlanActions: () => null,
@@ -1904,6 +1907,7 @@ describe('menu shell Alt hold and execution', () => {
       manageCommunication: () => {},
       recordFollowUpCall: () => {},
       manageForms: () => {},
+      mergePatient: () => {},
       ledgerOpen: () => false,
       ledgerRowActions: () => [],
       ledgerPlanActions: () => null,
@@ -2104,6 +2108,7 @@ describe('menu shell Alt hold and execution', () => {
       manageCommunication: () => {},
       recordFollowUpCall: () => {},
       manageForms: () => {},
+      mergePatient: () => {},
       ledgerOpen: () => false,
       ledgerRowActions: () => [],
       ledgerPlanActions: () => null,

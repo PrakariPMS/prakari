@@ -159,8 +159,12 @@ import type {
   OfficePayload,
   OpenPlannedItemPayload,
   OpeningPayload,
+  PatientMergePreviewPayload,
+  PatientMergeResultPayload,
   PatientPayload,
   PeopleMatchPayload,
+  PreviewPatientMergeRequest,
+  MergePatientsRequest,
   PerioComparisonPayload,
   PerioExamExportPayload,
   PerioExamPayload,
@@ -2071,6 +2075,22 @@ export function readMenuOverlay(): Promise<MenuOverlayPayload> {
 
 export function setMenuOverlay(body: SetMenuOverlayRequest): Promise<MenuOverlayPayload> {
   return request<MenuOverlayPayload>('/api/practice/menu-overlay', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  });
+}
+
+export function previewPatientMerge(
+  body: PreviewPatientMergeRequest,
+): Promise<PatientMergePreviewPayload> {
+  return request<PatientMergePreviewPayload>('/api/patients/merge/preview', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  });
+}
+
+export function mergePatients(body: MergePatientsRequest): Promise<PatientMergeResultPayload> {
+  return request<PatientMergeResultPayload>('/api/patients/merge', {
     method: 'POST',
     body: JSON.stringify(body),
   });

@@ -297,6 +297,17 @@ export const scheduleRegistry: Registry = {
     permission: 'patient.edit',
     alsoNeeds: ['patient.view'],
   },
+  'patient.merge': {
+    key: '2',
+    glyph: 'user',
+    label: 'Merge duplicate patient',
+    aliases: ['dedup', 'deduplicate', 'combine patient', 'duplicate'],
+    run: 'merge_patient',
+    disabled: 'patient:none',
+    reason: FIND_A_PATIENT_FIRST,
+    permission: 'patient.merge',
+    alsoNeeds: ['patient.view'],
+  },
   'patient.clear': {
     key: 'x',
     glyph: 'x',

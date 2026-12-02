@@ -70,6 +70,7 @@ export type ShellDeps = {
   manageCommunication(): void;
   recordFollowUpCall(): void;
   manageForms(): void;
+  mergePatient(): void;
   ledgerOpen(): boolean;
   ledgerRowActions(): readonly string[];
   ledgerPlanActions(): readonly string[] | null;
@@ -206,6 +207,7 @@ export type ShellActions = {
   manageCommunication(): void;
   recordFollowUpCall(): void;
   manageForms(): void;
+  mergePatient(): void;
   showLedger(): void;
   manageMembership(): void;
   postLedgerCharges(): void;
@@ -302,6 +304,7 @@ export function shellRun(actions: ShellActions): Record<string, RunHandler> {
     manage_communication: { fn: actions.manageCommunication },
     record_follow_up_call: { fn: actions.recordFollowUpCall },
     manage_forms: { fn: actions.manageForms },
+    merge_patient: { fn: actions.mergePatient },
     show_ledger: { fn: actions.showLedger },
     manage_membership: { fn: actions.manageMembership },
     ledger_charge: { fn: actions.postLedgerCharges, posts: true },
@@ -445,6 +448,7 @@ export function createMenuShell(deps: ShellDeps): MenuShell {
     manageCommunication: deps.manageCommunication,
     recordFollowUpCall: deps.recordFollowUpCall,
     manageForms: deps.manageForms,
+    mergePatient: deps.mergePatient,
     showLedger: deps.showLedger,
     manageMembership: deps.manageMembership,
     postLedgerCharges: deps.postLedgerCharges,

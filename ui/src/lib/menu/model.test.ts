@@ -1217,6 +1217,7 @@ describe('schedule registry', () => {
         ['patient.estimate', 't', true, 'Find a patient first'],
         ['patient.communication', 'z', true, 'Find a patient first'],
         ['patient.forms', 'j', true, 'Find a patient first'],
+        ['patient.merge', '2', true, 'Find a patient first'],
         ['patient.clear', 'x', true, 'Find a patient first'],
       ],
     );
@@ -1256,6 +1257,7 @@ describe('schedule registry', () => {
         ['patient.estimate', undefined, undefined],
         ['patient.communication', undefined, undefined],
         ['patient.forms', undefined, undefined],
+        ['patient.merge', undefined, undefined],
         ['patient.clear', undefined, undefined],
       ],
     );
@@ -1744,6 +1746,7 @@ describe('menu keys', () => {
         'patient.estimate',
         'patient.communication',
         'patient.forms',
+        'patient.merge',
         'patient.clear',
       ],
     );
@@ -2831,7 +2834,7 @@ describe('offeredRows and offered', () => {
   };
 
   const HOME_WITH_PATIENT_LITERAL: Readonly<Record<'own' | 'acc' | 'it', readonly string[]>> = {
-    own: ['find', 'patient.chart', 'patient.schedule', 'patient.details', 'patient.ledger', 'patient.membership', 'patient.claims', 'patient.estimate', 'patient.clear', 'goto.schedule', 'goto.recall', 'goto.waitlist', 'goto.reviews', 'goto.record_bundle', 'goto.worklists', 'view.privacy', 'dayend.sheet', 'dayend.close', 'dayend.reopen', 'dayend.close_history', 'dayend.month_close', 'reports', 'setup.users', 'setup.sessions', 'setup.second_factor', 'setup.quick_buttons', 'setup.learn', 'setup.fees', 'setup.dhmo_plan', 'setup.provider_network', 'setup.idle_lock', 'setup.referral_sources', 'setup.labs', 'setup.referral_providers', 'setup.policies', 'setup.export', 'setup.api_clients', 'setup.integrations', 'help', 'signout'],
+    own: ['find', 'patient.chart', 'patient.schedule', 'patient.details', 'patient.ledger', 'patient.membership', 'patient.claims', 'patient.estimate', 'patient.merge', 'patient.clear', 'goto.schedule', 'goto.recall', 'goto.waitlist', 'goto.reviews', 'goto.record_bundle', 'goto.worklists', 'view.privacy', 'dayend.sheet', 'dayend.close', 'dayend.reopen', 'dayend.close_history', 'dayend.month_close', 'reports', 'setup.users', 'setup.sessions', 'setup.second_factor', 'setup.quick_buttons', 'setup.learn', 'setup.fees', 'setup.dhmo_plan', 'setup.provider_network', 'setup.idle_lock', 'setup.referral_sources', 'setup.labs', 'setup.referral_providers', 'setup.policies', 'setup.export', 'setup.api_clients', 'setup.integrations', 'help', 'signout'],
     acc: ['find', 'patient.details', 'patient.ledger', 'patient.membership', 'patient.clear', 'view.privacy', 'dayend.sheet', 'dayend.close_history', 'dayend.month_close', 'reports', 'setup.second_factor', 'setup.quick_buttons', 'setup.learn', 'help', 'signout'],
     it: ['patient.clear', 'setup.second_factor', 'setup.quick_buttons', 'setup.learn', 'setup.integrations', 'help', 'signout'],
   };
@@ -2921,6 +2924,7 @@ describe('offeredRows and offered', () => {
       setOutreachStop: noop,
       manageCommunication: noop,
       recordFollowUpCall: noop,
+      mergePatient: noop,
       ledgerOpen: () => false,
       ledgerRowActions: () => [],
       ledgerPlanActions: () => null,

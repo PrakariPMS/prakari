@@ -241,7 +241,7 @@ test('the scenario check passes on the repository map with one summary line', ()
   const logDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gate-scenarios-'));
   const result = gate.runnerFor('scenarios', {})(logDir);
   assert.equal(result.ok, true);
-  assert.match(result.lines[0], /^scenarios 243 rows \d+ met of \d+ target$/);
+  assert.match(result.lines[0], /^scenarios 244 rows \d+ met of \d+ target$/);
 });
 
 test('each path the lifecycle registry reads selects the lifecycle check and not the desktop tests', () => {

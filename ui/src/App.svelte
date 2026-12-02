@@ -93,6 +93,8 @@
     recordHipaaRefusal,
     listOfficeProviders,
     readRegistration,
+    previewPatientMerge,
+    mergePatients,
     recordPredetermination,
     recordRecallContact,
     correctAccumulator,
@@ -167,7 +169,7 @@
     rows as menuRowsOf,
     supplyProviderRows,
   } from './lib/menu/model';
-  import type { CurrentPatient, Overlay, Provider, Row } from './lib/menu/model';
+  import type { CurrentPatient, Overlay, Provider, Row, SelectOption } from './lib/menu/model';
   import { createPeopleSearch } from './lib/menu/people';
   import {
     createKeystrokeSearch,
@@ -311,8 +313,9 @@
   import type { CloseFollowUp, CloseRead } from './lib/menu/dayEnd';
   import { LedgerRefused, NOT_REVERSIBLE, NO_CREDIT_TO_APPLY, NO_LATE_FEE_TO_WAIVE, chargeIds, chargesPosted, creditApplied, formatCents, ledgerOffice, paymentPlanActionsOf, paymentPlanEnded, paymentPlanSetUp, paymentTaken, refundPosted, reversalPosted, reversibleRow, rowActionsOf, rowHighlight, runApplyCredit, runEndPaymentPlan, runPayment, runRefund, runReverse, runSetUpPaymentPlan, runUnapply, stepRowHighlight, unapplied } from './lib/menu/ledger';
   import PatientCard from './lib/PatientCard.svelte';
+  import PatientMergeCard from './lib/PatientMergeCard.svelte';
   import { failureText } from './lib/failureText';
-  import type { ApiClientPayload, AppointmentPayload, BreakglassReviewPayload, CreatedApiClientPayload, DaySheetPayload, FamilyStatementPayload, IntegrationPayload, LedgerPayload, ModeKind, OfficePayload, PatientClaimsPayload, PatientFormsPayload, PerioExamVersionsPayload, PracticeExportPayload, RecordBundlePayload, ReportIndexEntryPayload, RegistrationPayload, SessionPayload, TakePaymentRequest, WaitlistBoardPayload, WaitlistEntryPayload, WaitlistOfferPayload, WebIntakeRequestPayload } from './lib/api/types';
+  import type { ApiClientPayload, AppointmentPayload, BreakglassReviewPayload, CreatedApiClientPayload, DaySheetPayload, FamilyStatementPayload, IntegrationPayload, LedgerPayload, ModeKind, OfficePayload, PatientClaimsPayload, PatientFormsPayload, PatientMergePreviewPayload, PerioExamVersionsPayload, PracticeExportPayload, RecordBundlePayload, ReportIndexEntryPayload, RegistrationPayload, SessionPayload, TakePaymentRequest, WaitlistBoardPayload, WaitlistEntryPayload, WaitlistOfferPayload, WebIntakeRequestPayload } from './lib/api/types';
   import { watchIdle, type IdleWatcher } from './lib/idle';
   import LockScreen from './lib/LockScreen.svelte';
   import { clockSkewNotice, displayName, onServerNoted, serverNow, shiftDate, todayIn } from './lib/time';
@@ -536,7 +539,10 @@
     }
     try {
       const read = await readPatient(patientId);
-      if (readIsWanted(wantedRead, patientId)) adopt(patientFromRead(read));
+      if (readIsWanted(wantedRead, patientId)) {
+        adopt(patientFromRead(read));
+        if (read.merged_into_patient_id !== null) void openPatientCard();
+      }
     } catch (error) {
       if (error instanceof ApiError && error.status === 401) {
         handle401(error);
@@ -611,6 +617,7 @@
     manageCommunication: () => void startCommunication(),
     recordFollowUpCall: () => void startFollowUpCall(),
     manageForms: () => void startManageForms(),
+    mergePatient: () => void startPatientMerge(),
     ledgerOpen: () => ledgerView !== null,
     ledgerRowActions: () => rowActionsOf(highlightedLedgerRow()),
     ledgerPlanActions: () => paymentPlanActionsOf(ledgerView?.ledger ?? null),
@@ -1493,6 +1500,14 @@
   let perioHistoryCard = $state.raw<Card<PerioHistoryView>>(closedCard());
   const perioHistoryView = $derived(perioHistoryCard.view);
 
+  type PatientMergeView = {
+    preview: PatientMergePreviewPayload;
+    error: string | null;
+  };
+
+  let patientMergeCard = $state.raw<Card<PatientMergeView>>(closedCard());
+  const patientMergeView = $derived(patientMergeCard.view);
+
   const card = $derived(
     openCardOf({
       patient: patientView !== null,
@@ -1510,6 +1525,7 @@
       apiClients: apiClientsView !== null,
       integrations: integrationsView !== null,
       perioHistory: perioHistoryView !== null,
+      patientMerge: patientMergeView !== null,
     }),
   );
 
@@ -1577,6 +1593,14 @@
     patientCard = advance(patientCard, event);
   }
 
+  function closePatientMerge(): void {
+    patientMergeCard = advance(patientMergeCard, { type: 'close' });
+  }
+
+  function stepPatientMerge(event: CardEvent<PatientMergeView>): void {
+    patientMergeCard = advance(patientMergeCard, event);
+  }
+
   function closeOtherCards(keep: CardName): void {
     if (keep !== 'patient') closePatientCard();
     if (keep !== 'ledger') closeLedger();
@@ -1593,6 +1617,7 @@
     if (keep !== 'apiClients') closeApiClients();
     if (keep !== 'integrations') closeIntegrations();
     if (keep !== 'perioHistory') closePerioHistory();
+    if (keep !== 'patientMerge') closePatientMerge();
   }
 
   async function openPatientCard(): Promise<void> {
@@ -1617,6 +1642,116 @@
       const live = isLive(patientCard, token);
       stepPatientCard({ type: 'failed', token });
       if (live && current?.patientId === patient.patientId) reportFailure(error);
+    }
+  }
+
+  async function openMergedTargetPatient(targetPatientId: string): Promise<void> {
+    registrationToast = null;
+    try {
+      const target = await readPatient(targetPatientId);
+      adopt(patientFromRead(target));
+      if (screen === 'chart' && target.chart_id !== null) enterChart(target.chart_id, false);
+      else writeRoute(false);
+      await openPatientCard();
+    } catch (error) {
+      reportFailure(error);
+    }
+  }
+
+  async function openPatientMergePreview(sourcePatientId: string, targetPatientId: string): Promise<void> {
+    registrationToast = null;
+    closeOtherCards('patientMerge');
+    stepPatientMerge({ type: 'open' });
+    const token = patientMergeCard.token;
+    try {
+      const preview = await previewPatientMerge({
+        source_patient_id: sourcePatientId,
+        target_patient_id: targetPatientId,
+      });
+      if (!isLive(patientMergeCard, token)) return;
+      stepPatientMerge({ type: 'loaded', token, view: { preview, error: null } });
+    } catch (error) {
+      const live = isLive(patientMergeCard, token);
+      stepPatientMerge({ type: 'failed', token });
+      if (live) reportFailure(error);
+    }
+  }
+
+  async function startPatientMerge(): Promise<void> {
+    const source = current;
+    if (source === null) return;
+    closePatientCard();
+    registrationToast = null;
+    try {
+      const query = (await shell.input('Find duplicate patient to merge with')).trim();
+      if (query === '') {
+        showRegistrationToast('Enter a patient name to search.');
+        return;
+      }
+      const matches = await shell.wait(searchPeople(query, 8));
+      const candidates = matches.filter((person) => person.patient_id !== source.patientId);
+      if (candidates.length === 0) {
+        showRegistrationToast(`No other active patient matched "${query}".`);
+        return;
+      }
+      const options = candidates.map((person, index): SelectOption => {
+        const meta = [person.birth_date, person.chart_number ? `Chart ${person.chart_number}` : null]
+          .filter((item): item is string => item !== null && item !== '')
+          .join(' · ');
+        const option: SelectOption = {
+          id: person.patient_id,
+          label: person.display_name,
+          glyph: 'user',
+        };
+        if (meta !== '') option.description = meta;
+        if (index < 9) option.key = String(index + 1);
+        return option;
+      });
+      const picked = await shell.select(options, { prompt: 'Choose patient to merge with' });
+      if (typeof picked !== 'string') return;
+      await openPatientMergePreview(source.patientId, picked);
+    } catch (error) {
+      if (error instanceof MenuCancel) return;
+      reportFailure(error);
+    }
+  }
+
+  async function swapPatientMergeDirection(): Promise<void> {
+    const shown = patientMergeView;
+    if (shown === null || isPosting(patientMergeCard)) return;
+    await openPatientMergePreview(shown.preview.target.patient_id, shown.preview.source.patient_id);
+  }
+
+  async function confirmPatientMerge(reason: string): Promise<void> {
+    const shown = patientMergeView;
+    const posting = beginPost(patientMergeCard);
+    if (shown === null || posting === null) return;
+    patientMergeCard = posting;
+    const token = posting.token;
+    const sourceName = shown.preview.source.display_name;
+    try {
+      const result = await mergePatients({
+        idempotency_key: newIdempotencyKey(),
+        source_patient_id: shown.preview.source.patient_id,
+        target_patient_id: shown.preview.target.patient_id,
+        reason,
+      });
+      if (!isLive(patientMergeCard, token)) return;
+      closePatientMerge();
+      formsStamp += 1;
+      recallStamp += 1;
+      await openMergedTargetPatient(result.target_patient_id);
+      showRegistrationToast(
+        `Merged ${displayName(sourceName, privacy)} into ${displayName(result.target_display_name, privacy)}`,
+      );
+    } catch (error) {
+      if (!isLive(patientMergeCard, token)) return;
+      patientMergeCard = release(patientMergeCard, token);
+      stepPatientMerge({
+        type: 'settled',
+        token,
+        view: { ...shown, error: failureText(error) },
+      });
     }
   }
 
@@ -3928,7 +4063,41 @@
   function holdKeysForCard(event: KeyboardEvent): void {
     event.preventDefault();
     event.stopPropagation();
+    if (event.isComposing || event.altKey || event.metaKey || event.ctrlKey) return;
     if (event.key === 'Escape') closePatientCard();
+    else if (event.key === 'g' || event.key === 'Enter') {
+      const targetId = patientView?.registration.merged_into?.patient_id ?? null;
+      if (targetId !== null) void openMergedTargetPatient(targetId);
+    }
+  }
+
+  function isEditableTarget(target: EventTarget | null): boolean {
+    return (
+      target instanceof HTMLInputElement ||
+      target instanceof HTMLTextAreaElement ||
+      target instanceof HTMLSelectElement
+    );
+  }
+
+  function holdKeysForPatientMerge(event: KeyboardEvent): void {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      if (!isPosting(patientMergeCard)) closePatientMerge();
+      return;
+    }
+    if (isEditableTarget(event.target)) return;
+    if (event.key === 'Tab') return;
+    if (event.target instanceof HTMLButtonElement && (event.key === 'Enter' || event.key === ' ')) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (event.isComposing || event.altKey || event.metaKey || event.ctrlKey) return;
+    if (isPosting(patientMergeCard)) return;
+    if (event.key === 's') void swapPatientMergeDirection();
+    else if (event.key === 'r') {
+      const input = document.querySelector<HTMLInputElement>('[data-testid="merge-reason-input"]');
+      input?.focus();
+    } else if (event.key === '?') shell.summon('help');
   }
 
   function holdKeysForLedger(event: KeyboardEvent): void {
@@ -4395,6 +4564,9 @@
       case 'perioHistory':
         holdKeysForPerioHistory(event);
         return;
+      case 'patientMerge':
+        holdKeysForPatientMerge(event);
+        return;
     }
     if (contribution === null) return;
     if (event.isComposing) return;
@@ -4714,7 +4886,27 @@
 {/if}
 
 {#if patientView !== null}
-  <PatientCard card={patientView.registration} forms={patientView.forms} privacy={privacy} timeZone={sessionTimeZone(knownOffices, patientView.registration.home_office_id)} onclose={closePatientCard} />
+  <PatientCard
+    card={patientView.registration}
+    forms={patientView.forms}
+    privacy={privacy}
+    timeZone={sessionTimeZone(knownOffices, patientView.registration.home_office_id)}
+    onmerge={() => void startPatientMerge()}
+    onopenmerged={(targetId) => void openMergedTargetPatient(targetId)}
+    onclose={closePatientCard}
+  />
+{/if}
+
+{#if patientMergeView !== null}
+  <PatientMergeCard
+    preview={patientMergeView.preview}
+    privacy={privacy}
+    busy={isPosting(patientMergeCard)}
+    error={patientMergeView.error}
+    onswap={() => void swapPatientMergeDirection()}
+    onconfirm={(reason) => void confirmPatientMerge(reason)}
+    onclose={closePatientMerge}
+  />
 {/if}
 
 {#if ledgerView !== null}

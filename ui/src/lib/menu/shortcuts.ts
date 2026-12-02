@@ -1095,6 +1095,20 @@ export const SHIPPED_SHORTCUTS: readonly ShortcutDeclaration[] = [
     scope: 'card:patient',
     description: 'Close patient details card',
   },
+  {
+    id: 'card_patient.open_merged_target',
+    chord: 'g',
+    plane: 'screen',
+    scope: 'card:patient',
+    description: 'Open surviving patient record from merged-patient banner',
+  },
+  {
+    id: 'card_patient.open_merged_target_enter',
+    chord: 'Enter',
+    plane: 'screen',
+    scope: 'card:patient',
+    description: 'Open surviving patient record from merged-patient banner',
+  },
 
   {
     id: 'card_ledger.close',
@@ -1860,6 +1874,28 @@ export const SHIPPED_SHORTCUTS: readonly ShortcutDeclaration[] = [
     plane: 'screen',
     scope: 'card:perioHistory',
     description: 'Close periodontal exam version history card',
+  },
+
+  {
+    id: 'card_patient_merge.close',
+    chord: 'Escape',
+    plane: 'screen',
+    scope: 'card:patientMerge',
+    description: 'Close patient merge preview card',
+  },
+  {
+    id: 'card_patient_merge.swap',
+    chord: 's',
+    plane: 'screen',
+    scope: 'card:patientMerge',
+    description: 'Swap source and target patient direction',
+  },
+  {
+    id: 'card_patient_merge.reason',
+    chord: 'r',
+    plane: 'screen',
+    scope: 'card:patientMerge',
+    description: 'Focus required merge reason input',
   },
 
   ...digitShortcuts('sign_in.role', 'signIn', DIGITS_1_TO_9, (digit) => `Sign in as positional demo role ${digit}`),

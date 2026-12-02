@@ -43,6 +43,7 @@ const CARD_ORDER: readonly CardName[] = [
   'apiClients',
   'integrations',
   'perioHistory',
+  'patientMerge',
 ];
 
 export function openCardOf(open: OpenCards): CardName | null {

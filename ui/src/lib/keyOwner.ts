@@ -13,7 +13,8 @@ export type CardName =
   | 'intakeRequests'
   | 'apiClients'
   | 'integrations'
-  | 'perioHistory';
+  | 'perioHistory'
+  | 'patientMerge';
 
 export type KeyOwner = 'working' | CardName | 'menu' | 'keys' | 'screen';
 
@@ -45,6 +46,7 @@ export const KEY_OWNERS: readonly KeyRow[] = [
   cardWithOverlayClosed('apiClients'),
   cardWithOverlayClosed('integrations'),
   cardWithOverlayClosed('perioHistory'),
+  cardWithOverlayClosed('patientMerge'),
   { owner: 'menu', when: (s) => s.overlay === 'menu' },
   { owner: 'keys', when: (s) => s.overlay === 'keys' },
   { owner: 'screen', when: () => true },

@@ -53,6 +53,7 @@ const CARD_TITLES: Readonly<Record<CardName, string>> = {
   apiClients: 'API clients',
   integrations: 'Integrations',
   perioHistory: 'Perio history',
+  patientMerge: 'Merge patient',
 };
 
 const KEY_GLYPHS: Readonly<Record<string, string>> = {

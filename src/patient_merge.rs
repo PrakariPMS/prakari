@@ -352,6 +352,8 @@ fn execute_merge(
         &target.person_id,
     )?;
     copy_missing_contact_points(db, &source.person_id, &target.person_id, command_id)?;
+    copy_missing_person_contacts(db, source, target)?;
+    copy_missing_patient_recall_plan(db, &source.patient_id, &target.patient_id)?;
     copy_missing_communication_preference(db, &source.patient_id, &target.patient_id, command_id)?;
 
     commands::audit_success(
@@ -931,6 +933,62 @@ fn copy_missing_contact_points(
                 effective_from,
                 command_id,
             ],
+        )?;
+    }
+    Ok(())
+}
+
+fn copy_missing_person_contacts(
+    db: &Db,
+    source: &PatientRow,
+    target: &PatientRow,
+) -> rusqlite::Result<()> {
+    if target.mobile_phone.is_none()
+        && let Some(mobile) = &source.mobile_phone
+    {
+        db.conn().execute(
+            "UPDATE person SET mobile_phone = ?2 WHERE id = ?1 AND mobile_phone IS NULL",
+            params![&target.person_id, mobile],
+        )?;
+    }
+    if target.email.is_none()
+        && let Some(email) = &source.email
+    {
+        db.conn().execute(
+            "UPDATE person SET email = ?2 WHERE id = ?1 AND email IS NULL",
+            params![&target.person_id, email],
+        )?;
+    }
+    Ok(())
+}
+
+fn copy_missing_patient_recall_plan(
+    db: &Db,
+    source_patient_id: &str,
+    target_patient_id: &str,
+) -> rusqlite::Result<()> {
+    let target_has: bool = db.conn().query_row(
+        "SELECT recall_interval_months IS NOT NULL FROM patient WHERE id = ?1",
+        [target_patient_id],
+        |row| row.get(0),
+    )?;
+    if target_has {
+        return Ok(());
+    }
+    let source_plan: Option<(i64, String, Option<String>)> = db
+        .conn()
+        .query_row(
+            "SELECT recall_interval_months, recall_kind, recall_from \
+             FROM patient WHERE id = ?1 AND recall_interval_months IS NOT NULL",
+            [source_patient_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()?;
+    if let Some((months, kind, recall_from)) = source_plan {
+        db.conn().execute(
+            "UPDATE patient SET recall_interval_months = ?2, recall_kind = ?3, recall_from = ?4 \
+             WHERE id = ?1 AND recall_interval_months IS NULL",
+            params![target_patient_id, months, kind, recall_from],
         )?;
     }
     Ok(())

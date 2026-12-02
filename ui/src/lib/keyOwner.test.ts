@@ -5,13 +5,13 @@ import { KEY_OWNERS, keyOwner, type CardName, type KeyOwner, type KeySnapshot } 
 type Overlay = KeySnapshot['overlay'];
 
 const OVERLAYS: Overlay[] = ['closed', 'working', 'menu', 'keys'];
-const CARDS: (CardName | null)[] = [null, 'patient', 'ledger', 'daySheet', 'claims', 'reviews', 'reports', 'estimate', 'goodFaith', 'waitlist', 'export', 'recordBundle', 'intakeRequests', 'apiClients', 'integrations', 'perioHistory'];
+const CARDS: (CardName | null)[] = [null, 'patient', 'ledger', 'daySheet', 'claims', 'reviews', 'reports', 'estimate', 'goodFaith', 'waitlist', 'export', 'recordBundle', 'intakeRequests', 'apiClients', 'integrations', 'perioHistory', 'patientMerge'];
 
 const OWNERS: Record<Overlay, Record<string, KeyOwner>> = {
-  closed: { none: 'screen', patient: 'patient', ledger: 'ledger', daySheet: 'daySheet', claims: 'claims', reviews: 'reviews', reports: 'reports', estimate: 'estimate', goodFaith: 'goodFaith', waitlist: 'waitlist', export: 'export', recordBundle: 'recordBundle', intakeRequests: 'intakeRequests', apiClients: 'apiClients', integrations: 'integrations', perioHistory: 'perioHistory' },
-  working: { none: 'working', patient: 'working', ledger: 'working', daySheet: 'working', claims: 'working', reviews: 'working', reports: 'working', estimate: 'working', goodFaith: 'working', waitlist: 'working', export: 'working', recordBundle: 'working', intakeRequests: 'working', apiClients: 'working', integrations: 'working', perioHistory: 'working' },
-  menu: { none: 'menu', patient: 'patient', ledger: 'menu', daySheet: 'menu', claims: 'menu', reviews: 'menu', reports: 'menu', estimate: 'menu', goodFaith: 'menu', waitlist: 'menu', export: 'menu', recordBundle: 'menu', intakeRequests: 'menu', apiClients: 'menu', integrations: 'menu', perioHistory: 'menu' },
-  keys: { none: 'keys', patient: 'patient', ledger: 'keys', daySheet: 'keys', claims: 'keys', reviews: 'keys', reports: 'keys', estimate: 'keys', goodFaith: 'keys', waitlist: 'keys', export: 'keys', recordBundle: 'keys', intakeRequests: 'keys', apiClients: 'keys', integrations: 'keys', perioHistory: 'keys' },
+  closed: { none: 'screen', patient: 'patient', ledger: 'ledger', daySheet: 'daySheet', claims: 'claims', reviews: 'reviews', reports: 'reports', estimate: 'estimate', goodFaith: 'goodFaith', waitlist: 'waitlist', export: 'export', recordBundle: 'recordBundle', intakeRequests: 'intakeRequests', apiClients: 'apiClients', integrations: 'integrations', perioHistory: 'perioHistory', patientMerge: 'patientMerge' },
+  working: { none: 'working', patient: 'working', ledger: 'working', daySheet: 'working', claims: 'working', reviews: 'working', reports: 'working', estimate: 'working', goodFaith: 'working', waitlist: 'working', export: 'working', recordBundle: 'working', intakeRequests: 'working', apiClients: 'working', integrations: 'working', perioHistory: 'working', patientMerge: 'working' },
+  menu: { none: 'menu', patient: 'patient', ledger: 'menu', daySheet: 'menu', claims: 'menu', reviews: 'menu', reports: 'menu', estimate: 'menu', goodFaith: 'menu', waitlist: 'menu', export: 'menu', recordBundle: 'menu', intakeRequests: 'menu', apiClients: 'menu', integrations: 'menu', perioHistory: 'menu', patientMerge: 'menu' },
+  keys: { none: 'keys', patient: 'patient', ledger: 'keys', daySheet: 'keys', claims: 'keys', reviews: 'keys', reports: 'keys', estimate: 'keys', goodFaith: 'keys', waitlist: 'keys', export: 'keys', recordBundle: 'keys', intakeRequests: 'keys', apiClients: 'keys', integrations: 'keys', perioHistory: 'keys', patientMerge: 'keys' },
 };
 
 const CHAIN_LINES: Record<KeyOwner, string> = {
@@ -31,6 +31,7 @@ const CHAIN_LINES: Record<KeyOwner, string> = {
   apiClients: 'api clients card follows the other cards',
   integrations: 'integrations card follows the other cards',
   perioHistory: 'perio history card follows the other cards',
+  patientMerge: 'patient merge preview card follows the other cards',
   menu: 'App.svelte:1400 overlay.type === menu',
   keys: 'App.svelte:1404 overlay.type === keys',
   screen: 'App.svelte:1386-1416 the rest of onKeyDown',
@@ -64,6 +65,7 @@ describe('key owner', () => {
       { overlay: 'closed', card: 'apiClients', owner: 'apiClients' },
       { overlay: 'closed', card: 'integrations', owner: 'integrations' },
       { overlay: 'closed', card: 'perioHistory', owner: 'perioHistory' },
+      { overlay: 'closed', card: 'patientMerge', owner: 'patientMerge' },
       { overlay: 'working', card: null, owner: 'working' },
       { overlay: 'working', card: 'patient', owner: 'working' },
       { overlay: 'working', card: 'ledger', owner: 'working' },
@@ -80,6 +82,7 @@ describe('key owner', () => {
       { overlay: 'working', card: 'apiClients', owner: 'working' },
       { overlay: 'working', card: 'integrations', owner: 'working' },
       { overlay: 'working', card: 'perioHistory', owner: 'working' },
+      { overlay: 'working', card: 'patientMerge', owner: 'working' },
       { overlay: 'menu', card: null, owner: 'menu' },
       { overlay: 'menu', card: 'patient', owner: 'patient' },
       { overlay: 'menu', card: 'ledger', owner: 'menu' },
@@ -96,6 +99,7 @@ describe('key owner', () => {
       { overlay: 'menu', card: 'apiClients', owner: 'menu' },
       { overlay: 'menu', card: 'integrations', owner: 'menu' },
       { overlay: 'menu', card: 'perioHistory', owner: 'menu' },
+      { overlay: 'menu', card: 'patientMerge', owner: 'menu' },
       { overlay: 'keys', card: null, owner: 'keys' },
       { overlay: 'keys', card: 'patient', owner: 'patient' },
       { overlay: 'keys', card: 'ledger', owner: 'keys' },
@@ -112,6 +116,7 @@ describe('key owner', () => {
       { overlay: 'keys', card: 'apiClients', owner: 'keys' },
       { overlay: 'keys', card: 'integrations', owner: 'keys' },
       { overlay: 'keys', card: 'perioHistory', owner: 'keys' },
+      { overlay: 'keys', card: 'patientMerge', owner: 'keys' },
     ];
     assert.equal(table.length, OVERLAYS.length * CARDS.length);
     for (const row of table) {
@@ -122,7 +127,7 @@ describe('key owner', () => {
   it('the patient card owns keys over an open menu and an open key list while other cards do not', () => {
     assert.equal(keyOwner({ overlay: 'menu', card: 'patient' }), 'patient');
     assert.equal(keyOwner({ overlay: 'keys', card: 'patient' }), 'patient');
-    for (const card of ['ledger', 'daySheet', 'claims', 'reviews', 'reports', 'estimate', 'goodFaith', 'waitlist', 'export', 'recordBundle', 'intakeRequests', 'apiClients', 'integrations', 'perioHistory'] as const) {
+    for (const card of ['ledger', 'daySheet', 'claims', 'reviews', 'reports', 'estimate', 'goodFaith', 'waitlist', 'export', 'recordBundle', 'intakeRequests', 'apiClients', 'integrations', 'perioHistory', 'patientMerge'] as const) {
       assert.equal(keyOwner({ overlay: 'menu', card }), 'menu', card);
     }
   });
@@ -134,7 +139,7 @@ describe('key owner', () => {
   it('exactly one row is first for every snapshot and the rows are in the literal order', () => {
     assert.deepEqual(
       KEY_OWNERS.map((row) => row.owner),
-      ['working', 'patient', 'ledger', 'daySheet', 'claims', 'reviews', 'reports', 'estimate', 'goodFaith', 'waitlist', 'export', 'recordBundle', 'intakeRequests', 'apiClients', 'integrations', 'perioHistory', 'menu', 'keys', 'screen'],
+      ['working', 'patient', 'ledger', 'daySheet', 'claims', 'reviews', 'reports', 'estimate', 'goodFaith', 'waitlist', 'export', 'recordBundle', 'intakeRequests', 'apiClients', 'integrations', 'perioHistory', 'patientMerge', 'menu', 'keys', 'screen'],
     );
     for (const overlay of OVERLAYS) {
       for (const card of CARDS) {

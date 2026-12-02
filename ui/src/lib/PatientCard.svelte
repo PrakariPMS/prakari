@@ -18,10 +18,12 @@
     forms: PatientFormsPayload;
     privacy: boolean;
     timeZone: string;
+    onmerge: () => void;
+    onopenmerged: (targetPatientId: string) => void;
     onclose: () => void;
   };
 
-  let { card, forms, privacy, timeZone, onclose }: Props = $props();
+  let { card, forms, privacy, timeZone, onmerge, onopenmerged, onclose }: Props = $props();
 
   const name = (full: string) => displayName(full, privacy);
   const today = $derived(todayIn(timeZone, serverNow()));
@@ -30,6 +32,8 @@
   const person = $derived(personRows(card, timeZone));
   const intakeForms = $derived(formRows(forms, name));
   const incomingReferrals = $derived(incomingReferralRows(card.incoming_referrals));
+  const mergedInto = $derived(card.merged_into);
+  const canMerge = $derived(card.allowed_actions.includes('merge') && mergedInto === null);
 </script>
 
 <div class="layer" data-testid="patient-card" role="dialog" aria-label="Patient details">
@@ -37,8 +41,36 @@
   <div class="panel">
     <div class="head">
       <h2 data-testid="patient-card-name">{name(card.display_name)}</h2>
-      <button class="close" type="button" aria-label="Close" onclick={onclose}>×</button>
+      <div class="head-actions">
+        {#if canMerge}
+          <button
+            class="merge-btn"
+            type="button"
+            data-testid="patient-card-merge-button"
+            onclick={onmerge}
+          >
+            Merge duplicate patient
+          </button>
+        {/if}
+        <button class="close" type="button" aria-label="Close" onclick={onclose}>×</button>
+      </div>
     </div>
+    {#if mergedInto !== null}
+      <div class="merged-banner" role="alert" data-testid="patient-merged-banner">
+        <div class="merged-banner-copy">
+          <strong data-testid="patient-merged-title">Merged into {name(mergedInto.display_name)}</strong>
+          <span class="muted" data-testid="patient-merged-reason">{mergedInto.reason}</span>
+        </div>
+        <button
+          class="merged-jump"
+          type="button"
+          data-testid="patient-merged-jump"
+          onclick={() => onopenmerged(mergedInto.patient_id)}
+        >
+          Open surviving record (G)
+        </button>
+      </div>
+    {/if}
     <dl class="facts">
       <dt>Chart</dt>
       <dd data-testid="patient-card-chart">{valueOrDash(card.chart_number)}</dd>
@@ -202,7 +234,51 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
+    gap: 12px;
     padding: 16px 0 8px;
+  }
+
+  .head-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .merge-btn,
+  .merged-jump {
+    padding: 6px 10px;
+    border: 1px solid var(--hairline);
+    border-radius: 6px;
+    background: var(--surface);
+    color: var(--ink);
+    font-size: var(--text-sm);
+    font-weight: 600;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+
+  .merged-banner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin: 0 0 12px;
+    padding: 10px 12px;
+    border: 1px solid var(--accent);
+    border-radius: 8px;
+    background: var(--accent-soft);
+  }
+
+  .merged-banner-copy {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .merged-jump {
+    border-color: var(--accent);
+    background: var(--accent);
+    color: var(--on-accent);
   }
 
   h2 {
