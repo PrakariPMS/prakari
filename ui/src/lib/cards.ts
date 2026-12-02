@@ -16,6 +16,7 @@ export const CARD_DESCRIPTORS = [
   { name: 'perioHistory', title: 'Perio history', ownsKeysOverOverlay: false },
   { name: 'patientMerge', title: 'Merge patient', ownsKeysOverOverlay: false },
   { name: 'tasks', title: 'Staff tasks', ownsKeysOverOverlay: false },
+  { name: 'dailyExceptions', title: 'Daily exceptions', ownsKeysOverOverlay: false },
 ] as const;
 
 export type CardDescriptor = (typeof CARD_DESCRIPTORS)[number];

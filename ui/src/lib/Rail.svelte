@@ -9,6 +9,7 @@
   import { WEEKDAY_INITIALS, monthDayAriaLabel, monthGrid, monthLabel, shiftMonth } from './month';
   import { reviewsLineFor } from './menu/breakglass';
   import type { ReviewCounts } from './menu/breakglass';
+  import type { ExceptionsBadgeCounts } from './menu/exceptions';
   import { shiftDate } from './time';
   import { formatCents } from './menu/ledger';
   import { asapLabel, unscheduledLabel } from './unscheduled';
@@ -27,8 +28,10 @@
     privacy: boolean;
     canRebook: boolean;
     reviewCounts: ReviewCounts;
+    exceptionBadge?: ExceptionsBadgeCounts | null;
     permissions: readonly string[];
     onreviews: () => void;
+    onexceptions?: () => void;
     onrecall: () => void;
     onqueue: (queue: AttentionQueue | null) => void;
     onchoosecancelled: (row: CancelledVisitPayload) => void;
@@ -49,8 +52,10 @@
     privacy,
     canRebook,
     reviewCounts,
+    exceptionBadge = null,
     permissions,
     onreviews,
+    onexceptions,
     onrecall,
     onqueue,
     onchoosecancelled,
@@ -220,6 +225,27 @@
         <span>{reviewsText}</span>
       </button>
     {/if}
+    {#if onexceptions && permissions.includes('schedule.view')}
+      <button
+        type="button"
+        class="btn row"
+        data-testid="daily-exceptions-open"
+        data-urgent={exceptionBadge?.urgent ?? 0}
+        data-total={exceptionBadge?.total ?? 0}
+        onclick={onexceptions}
+      >
+        <span>Daily exceptions</span>
+        {#if exceptionBadge !== null}
+          <span
+            class="mono"
+            class:urgent-count={exceptionBadge.urgent > 0}
+            data-testid="daily-exceptions-badge"
+          >
+            {exceptionBadge.urgent > 0 ? `${exceptionBadge.urgent} urgent` : exceptionBadge.total}
+          </span>
+        {/if}
+      </button>
+    {/if}
   </section>
   <section class="stats" aria-label="Unscheduled and ASAP">
     <h3 class="panel-title">Unscheduled</h3>
@@ -305,6 +331,11 @@
     min-height: 32px;
     padding: 4px 10px;
     text-align: left;
+  }
+
+  .urgent-count {
+    color: var(--danger);
+    font-weight: 600;
   }
 
   .btn.on {

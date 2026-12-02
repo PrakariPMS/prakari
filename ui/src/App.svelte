@@ -283,6 +283,17 @@
   import { keyOwner } from './lib/keyOwner';
   import { createPatientMergeController, type PatientMergeView } from './lib/patientMergeController';
   import { createTasksController } from './lib/tasksController';
+  import { createExceptionsController } from './lib/exceptionsController';
+  import DailyExceptionsCard from './lib/DailyExceptionsCard.svelte';
+  import {
+    allowedActions as exceptionsCardActions,
+    closedExceptionsCard,
+    selectedItemOf as selectedExceptionOf,
+    transition as stepExceptionsCard,
+    type ExceptionsCardEvent,
+    type ExceptionsCardState,
+  } from './lib/exceptionsCardState';
+  import type { ExceptionsBadgeCounts } from './lib/menu/exceptions';
   import { DaySheetRefused, daySheetOffice } from './lib/menu/daySheet';
   import { CLOSE_HISTORY_ENTRY, MONTH_CLOSE_ENTRY, NOTHING_TO_OPEN, NO_PATIENT_ON_ROW, WORKLIST_GROUP, dispositionFilename, downloadCsv, drillRequest, exportFilename, exportToast, highlightedReportRow, keepHighlight, openingRequest, pickFilter, pickPeriod, pickReport, reportFilterable, reportParams, reportRowActions, stepReportHighlight } from './lib/menu/reports';
   import type { ReportRequest, ReportView } from './lib/menu/reports';
@@ -750,6 +761,8 @@
       const task = selectedTaskOf(tasksState);
       if (task !== null) void startCancelTask(task);
     },
+    openDailyExceptions: () => void openDailyExceptions(),
+    openExceptionThresholds: () => void openExceptionThresholds(),
   });
 
   const TOAST_MS = 6000;
@@ -1479,6 +1492,9 @@
   let patientCard = $state.raw<Card<PatientCardView>>(closedCard());
   const patientView = $derived(patientCard.view);
   let tasksState = $state.raw<TasksCardState>(closedTasksCard());
+  let exceptionsState = $state.raw<ExceptionsCardState>(closedExceptionsCard());
+  let exceptionBadge = $state<ExceptionsBadgeCounts | null>(null);
+  let lastBadgeOffice: string | null = null;
   const activeOfficePerms = $derived(
     contribution?.ctx().officePermissions ?? contribution?.ctx().permissions ?? sessionHeldAnywhere,
   );
@@ -1486,6 +1502,10 @@
     activeOfficePerms.includes('schedule.view') && activeOfficePerms.includes('patient.view'),
   );
   const canWriteTasks = $derived(activeOfficePerms.includes('patient.edit'));
+  const canViewDailyExceptions = $derived(activeOfficePerms.includes('schedule.view'));
+  const canEditExceptionThresholds = $derived(
+    activeOfficePerms.includes('setup.office') || sessionHeldAnywhere.includes('setup.office'),
+  );
 
   type WaitlistView = {
     officeId: string;
@@ -1569,6 +1589,7 @@
       perioHistory: perioHistoryView !== null,
       patientMerge: patientMergeView !== null,
       tasks: tasksState.phase !== 'closed',
+      dailyExceptions: exceptionsState.phase !== 'closed',
     }),
   );
 
@@ -1652,6 +1673,14 @@
     stepTasks({ type: 'close' });
   }
 
+  function stepExceptions(event: ExceptionsCardEvent): void {
+    exceptionsState = stepExceptionsCard(exceptionsState, event);
+  }
+
+  function closeExceptions(): void {
+    stepExceptions({ type: 'close' });
+  }
+
   function closeOtherCards(keep: CardName): void {
     closeOtherCardsFrom(
       {
@@ -1672,6 +1701,7 @@
         perioHistory: closePerioHistory,
         patientMerge: closePatientMerge,
         tasks: closeTasks,
+        dailyExceptions: closeExceptions,
       },
       keep,
     );
@@ -1714,6 +1744,61 @@
     startReopen: startReopenTask,
     startCancel: startCancelTask,
   } = tasksController;
+
+  const exceptionsController = createExceptionsController({
+    getState: () => exceptionsState,
+    step: stepExceptions,
+    closeOtherCards: () => closeOtherCards('dailyExceptions'),
+    clearToast: () => {
+      registrationToast = null;
+    },
+    showToast: showRegistrationToast,
+    getOfficeId: () => officeId,
+    getKnownOffices: () => knownOffices,
+    setKnownOffices: (offices) => {
+      knownOffices = offices;
+    },
+    canViewSchedule: () => canViewDailyExceptions,
+    onBadgeChange: (counts) => {
+      exceptionBadge = counts;
+    },
+    adoptPatientRead: (read) => adopt(patientFromRead(read)),
+    writeRoute: () => writeRoute(false),
+    openPatientCard,
+    openClaims,
+    openLedger,
+    openChart: (targetChartId) => enterChart(targetChartId, true),
+    openTasksOverdue: () => openTasks('overdue'),
+    openIntegrations,
+    startVerifyCoverage,
+    bumpScheduleStamp: () => {
+      formsStamp += 1;
+    },
+    handle401,
+    reportFailure,
+  });
+
+  const {
+    open: openDailyExceptions,
+    openThresholds: openExceptionThresholds,
+    refresh: refreshDailyExceptions,
+    refreshBadge: refreshDailyExceptionsBadge,
+    takeAction: takeExceptionAction,
+    saveThresholds: saveDailyExceptionThresholds,
+  } = exceptionsController;
+
+  $effect(() => {
+    if (screen !== 'day-book' || officeId === null || !canViewDailyExceptions) {
+      if (!canViewDailyExceptions) {
+        lastBadgeOffice = null;
+        exceptionBadge = null;
+      }
+      return;
+    }
+    if (lastBadgeOffice === officeId) return;
+    lastBadgeOffice = officeId;
+    void refreshDailyExceptionsBadge();
+  });
 
   async function openPatientCard(): Promise<void> {
     registrationToast = null;
@@ -4180,6 +4265,44 @@
     }
   }
 
+  function holdKeysForDailyExceptions(event: KeyboardEvent): void {
+    if (fieldKind(event.target) === 'text' && event.key !== 'Escape') return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (event.isComposing || event.altKey || event.metaKey || event.ctrlKey) return;
+    if (event.key === 'Escape') {
+      closeExceptions();
+      return;
+    }
+    if (event.key === '?') {
+      shell.summon('help');
+      return;
+    }
+    const actions = exceptionsCardActions(exceptionsState);
+    if (event.key === 'r' && actions.includes('refresh')) {
+      void refreshDailyExceptions();
+      return;
+    }
+    if (event.key === 't' && canEditExceptionThresholds && actions.includes('toggle_settings')) {
+      stepExceptions({ type: 'toggle_settings' });
+      return;
+    }
+    if (actions.includes('move')) {
+      if (event.key === 'j' || event.key === 'ArrowDown') {
+        stepExceptions({ type: 'move', delta: 1 });
+        return;
+      }
+      if (event.key === 'k' || event.key === 'ArrowUp') {
+        stepExceptions({ type: 'move', delta: -1 });
+        return;
+      }
+    }
+    if (event.key === 'Enter' && actions.includes('take_action')) {
+      const selected = selectedExceptionOf(exceptionsState);
+      if (selected !== null) void takeExceptionAction(selected);
+    }
+  }
+
   function holdKeysForLedger(event: KeyboardEvent): void {
     event.preventDefault();
     event.stopPropagation();
@@ -4650,6 +4773,9 @@
       case 'tasks':
         holdKeysForTasks(event);
         return;
+      case 'dailyExceptions':
+        holdKeysForDailyExceptions(event);
+        return;
     }
     if (contribution === null) return;
     if (event.isComposing) return;
@@ -4931,7 +5057,7 @@
 {:else if screen === 'chart' && chartId}
   <Chart bind:this={chartScreen} oncommandcontent={setCommandContent} onmenu={setMenu} {chartId} onback={() => leaveChart(false, true)} onrecall={() => leaveChart(true)} onopenchart={enterChart} onwithheld={bounceChart} onintent={requestIntent} onsignedout={handleScreenSignedOut} onopenperiohistory={(targetChartId, examId, patientName, timeZone) => void openPerioHistory(targetChartId, examId, patientName, timeZone)} {summaryStamp} />
 {:else if screen === 'day-book'}
-  <DayBook {placedVisit} {recallStamp} {formsStamp} onmenu={setMenu} menuOpen={overlay.type === 'menu'} {recallFirst} {intent} onintentdone={() => (intent = null)} onsignedout={handleScreenSignedOut} onopenchart={enterChart} onshowledger={(patient) => void openLedger(patient)} ongoodfaith={(visit) => void openGoodFaith(visit)} onscancard={(visit) => void startScanInsuranceCard(visit)} {reviewCounts} onshowreviews={() => void openReviews()} onresubmitpredetermination={resubmitPredetermination} initialPlace={schedulePlace} onplace={(place) => (schedulePlace = place)} />
+  <DayBook {placedVisit} {recallStamp} {formsStamp} onmenu={setMenu} menuOpen={overlay.type === 'menu'} {recallFirst} {intent} onintentdone={() => (intent = null)} onsignedout={handleScreenSignedOut} onopenchart={enterChart} onshowledger={(patient) => void openLedger(patient)} ongoodfaith={(visit) => void openGoodFaith(visit)} onscancard={(visit) => void startScanInsuranceCard(visit)} {reviewCounts} onshowreviews={() => void openReviews()} {exceptionBadge} onshowexceptions={() => void openDailyExceptions()} onresubmitpredetermination={resubmitPredetermination} initialPlace={schedulePlace} onplace={(place) => (schedulePlace = place)} />
 {/if}
 
 {#if menuView}
@@ -5003,6 +5129,23 @@
     onsnooze={(task) => void startSnoozeTask(task)}
     onreopen={(task) => void startReopenTask(task)}
     oncancel={(task) => void startCancelTask(task)}
+  />
+{/if}
+
+{#if exceptionsState.phase !== 'closed'}
+  <DailyExceptionsCard
+    card={exceptionsState}
+    officeName={knownOffices.find((office) => office.id === officeId)?.name ?? knownOffices[0]?.name ?? 'Office'}
+    privacy={privacy}
+    permissions={activeOfficePerms}
+    canEditThresholds={canEditExceptionThresholds}
+    onclose={closeExceptions}
+    onrefresh={() => void refreshDailyExceptions()}
+    onfilter={(kindFilter) => stepExceptions({ type: 'set_filter', kindFilter })}
+    ontogglesettings={() => stepExceptions({ type: 'toggle_settings' })}
+    onselect={(itemKey) => stepExceptions({ type: 'select', itemKey })}
+    ontakeaction={(item, action) => void takeExceptionAction(item, action)}
+    onsavethresholds={(updates) => void saveDailyExceptionThresholds(updates)}
   />
 {/if}
 

@@ -798,15 +798,18 @@ fn collect_unconfirmed_visits(
         if days_until < 0 {
             continue;
         }
+        let Some(flow) = visit_state::parse_flow_column(&flow_raw) else {
+            continue;
+        };
+        if flow.is_some() {
+            continue;
+        }
         let Some(severity) = threshold.classify(days_until) else {
             continue;
         };
         let mut actions = Vec::new();
         if perms.schedule_book.contains(&office_id)
-            && let (Some(confirmation), Some(flow)) = (
-                AppointmentConfirmation::from_stored(&conf_raw),
-                visit_state::parse_flow_column(&flow_raw),
-            )
+            && let Some(confirmation) = AppointmentConfirmation::from_stored(&conf_raw)
             && visit_state::allowed_actions(
                 VisitState {
                     status: AppointmentStatus::Scheduled,

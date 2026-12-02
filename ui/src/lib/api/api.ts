@@ -6,6 +6,11 @@ import type {
   CancelStaffTaskRequest,
   CompleteStaffTaskRequest,
   CreateStaffTaskRequest,
+  DailyExceptionsFeedPayload,
+  ExceptionKindPayload,
+  ExceptionSeverityPayload,
+  ExceptionThresholdPayload,
+  SetExceptionThresholdsRequest,
   ReopenStaffTaskRequest,
   SnoozeStaffTaskRequest,
   StaffTaskDetailPayload,
@@ -2197,6 +2202,38 @@ export function cancelStaffTask(
 ): Promise<StaffTaskDetailPayload> {
   return request<StaffTaskDetailPayload>(`/api/tasks/${encodeURIComponent(taskId)}/cancel`, {
     method: 'POST',
+    body: JSON.stringify(body),
+  });
+}
+
+export type DailyExceptionsParams = {
+  office_id?: string;
+  kind?: ExceptionKindPayload;
+  severity?: ExceptionSeverityPayload;
+};
+
+export function readDailyExceptions(
+  params: DailyExceptionsParams = {},
+): Promise<DailyExceptionsFeedPayload> {
+  const query = new URLSearchParams();
+  if (params.office_id) query.set('office_id', params.office_id);
+  if (params.kind) query.set('kind', params.kind);
+  if (params.severity) query.set('severity', params.severity);
+  const qs = query.toString();
+  return request<DailyExceptionsFeedPayload>(
+    qs ? `/api/daily-exceptions?${qs}` : '/api/daily-exceptions',
+  );
+}
+
+export function readExceptionThresholds(): Promise<ExceptionThresholdPayload[]> {
+  return request<ExceptionThresholdPayload[]>('/api/practice/exception-thresholds');
+}
+
+export function saveExceptionThresholds(
+  body: SetExceptionThresholdsRequest,
+): Promise<ExceptionThresholdPayload[]> {
+  return request<ExceptionThresholdPayload[]>('/api/practice/exception-thresholds', {
+    method: 'PUT',
     body: JSON.stringify(body),
   });
 }

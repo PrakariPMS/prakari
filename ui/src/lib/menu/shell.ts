@@ -173,6 +173,8 @@ export type ShellDeps = {
   snoozeTask?: () => void;
   reopenTask?: () => void;
   cancelTask?: () => void;
+  openDailyExceptions?: () => void;
+  openExceptionThresholds?: () => void;
 };
 
 export type MenuShell = MenuSurface & {
@@ -296,6 +298,8 @@ export type ShellActions = {
   snoozeTask?: () => void;
   reopenTask?: () => void;
   cancelTask?: () => void;
+  openDailyExceptions?: () => void;
+  openExceptionThresholds?: () => void;
 };
 
 export function shellRun(actions: ShellActions): Record<string, RunHandler> {
@@ -400,6 +404,8 @@ export function shellRun(actions: ShellActions): Record<string, RunHandler> {
     snooze_task: { fn: () => actions.snoozeTask?.() },
     reopen_task: { fn: () => actions.reopenTask?.() },
     cancel_task: { fn: () => actions.cancelTask?.() },
+    open_daily_exceptions: { fn: () => actions.openDailyExceptions?.() },
+    open_exception_thresholds: { fn: () => actions.openExceptionThresholds?.() },
   };
 }
 
@@ -551,6 +557,8 @@ export function createMenuShell(deps: ShellDeps): MenuShell {
     snoozeTask: deps.snoozeTask,
     reopenTask: deps.reopenTask,
     cancelTask: deps.cancelTask,
+    openDailyExceptions: deps.openDailyExceptions,
+    openExceptionThresholds: deps.openExceptionThresholds,
   });
 
   function ctx(): MenuContext {

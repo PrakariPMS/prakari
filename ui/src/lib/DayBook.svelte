@@ -81,6 +81,7 @@
   import { runLabPatientContact, runLabTryIn } from './menu/labCase';
   import { runShiftDay, shiftedSummary } from './menu/shiftDay';
   import type { ReviewCounts } from './menu/breakglass';
+  import type { ExceptionsBadgeCounts } from './menu/exceptions';
   import { MenuCancel, menu as commandMenu } from './menu/controller';
   import { patientFromVisit, UNNAMED_PATIENT_LABEL, type ScheduleIntent } from './menu/currentPatient';
   import { BREAK_GLASS_RUN, groupKeybindings, permissionsForPatient, reasonChoices, spanLabel, stepVisit } from './menu/model';
@@ -154,6 +155,8 @@
     onscancard: (visit: AppointmentPayload) => void;
     reviewCounts: ReviewCounts;
     onshowreviews: () => void;
+    exceptionBadge?: ExceptionsBadgeCounts | null;
+    onshowexceptions?: () => void;
     recallFirst: boolean;
     intent: ScheduleIntent | null;
     onintentdone: () => void;
@@ -165,7 +168,7 @@
     onplace?: (place: SchedulePlace) => void;
   };
 
-  let { onsignedout, onopenchart, onshowledger, ongoodfaith, onscancard, onshowreviews, reviewCounts, onmenu, menuOpen, recallFirst, intent, onintentdone, placedVisit, recallStamp, formsStamp, onresubmitpredetermination, initialPlace = null, onplace = undefined }: Props = $props();
+  let { onsignedout, onopenchart, onshowledger, ongoodfaith, onscancard, onshowreviews, reviewCounts, exceptionBadge = null, onshowexceptions = undefined, onmenu, menuOpen, recallFirst, intent, onintentdone, placedVisit, recallStamp, formsStamp, onresubmitpredetermination, initialPlace = null, onplace = undefined }: Props = $props();
 
   let seenPlacedStamp = untrack(() => placedVisit?.stamp ?? 0);
   let seenRecallStamp = untrack(() => recallStamp);
@@ -2330,8 +2333,10 @@
           {privacy}
           canRebook={held.includes('schedule.book')}
           {reviewCounts}
+          {exceptionBadge}
           permissions={[...held, ...heldAnywhere]}
           onreviews={onshowreviews}
+          onexceptions={onshowexceptions}
           onrecall={() => (recallOpen = true)}
           onqueue={(queue) => (attention = queue)}
           onchoosecancelled={(row) => void chooseCancelled(row)}
