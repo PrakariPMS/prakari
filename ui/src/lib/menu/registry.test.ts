@@ -181,8 +181,8 @@ describe('merged registry', () => {
   it('lists the same root rows on every screen that the screen can use', () => {
     const handlers = mergedHandlers();
     const ids = (screen: string) => rows(registry, '', { permissions: [], screen }, handlers).map((row) => row.id);
-    assert.deepEqual(ids('schedule'), ['find', 'patient', 'opening', 'goto', 'view', 'dayend', 'reports', 'setup', 'help', 'signout']);
-    assert.deepEqual(ids('chart'), ['find', 'patient', 'goto', 'view', 'dayend', 'reports', 'setup', 'help', 'signout', 'record']);
+    assert.deepEqual(ids('schedule'), ['find', 'patient', 'opening', 'goto', 'view', 'dayend', 'reports', 'setup', 'help', 'tasks', 'signout']);
+    assert.deepEqual(ids('chart'), ['find', 'patient', 'goto', 'view', 'dayend', 'reports', 'setup', 'help', 'tasks', 'signout', 'record']);
   });
 
   it('lists the undo row at the root of every screen only once an undoable action is tracked', () => {
@@ -191,8 +191,8 @@ describe('merged registry', () => {
       rows(registry, '', { permissions: [], screen, undoAvailable }, handlers).map((row) => row.id);
     assert.equal(ids('schedule', false).includes('undo'), false);
     assert.equal(ids('chart', false).includes('undo'), false);
-    assert.deepEqual(ids('schedule', true), ['find', 'patient', 'opening', 'goto', 'view', 'dayend', 'reports', 'setup', 'help', 'undo', 'signout']);
-    assert.deepEqual(ids('chart', true), ['find', 'patient', 'goto', 'view', 'dayend', 'reports', 'setup', 'help', 'undo', 'signout', 'record']);
+    assert.deepEqual(ids('schedule', true), ['find', 'patient', 'opening', 'goto', 'view', 'dayend', 'reports', 'setup', 'help', 'tasks', 'undo', 'signout']);
+    assert.deepEqual(ids('chart', true), ['find', 'patient', 'goto', 'view', 'dayend', 'reports', 'setup', 'help', 'tasks', 'undo', 'signout', 'record']);
     assert.equal(registry.undo?.key, 'u');
   });
 
@@ -446,6 +446,7 @@ describe('permission scope of every schedule row', () => {
     'goto.schedule': anywhere('schedule.view'),
     'goto.recall': anywhere('schedule.view'),
     'goto.waitlist': anywhere('schedule.view'),
+    'goto.tasks': anywhere('schedule.view'),
     'goto.intake_requests': { anywhere: ['patient.edit'], office: ['schedule.book'] },
     'goto.chart': anywhere('chart.view'),
     'goto.attention': office('schedule.view'),
@@ -521,6 +522,13 @@ describe('permission scope of every schedule row', () => {
     [PERIO_REVISE]: anywhere('chart.correct_own', 'chart.view'),
     [PERIO_EXAM_ERROR]: anywhere('chart.correct_own', 'chart.view'),
     'estimate.correct_max': anywhere('patient.edit', 'patient.view', 'chart.view'),
+    'tasks.open': anywhere('schedule.view'),
+    'tasks.new': anywhere('patient.edit', 'patient.view'),
+    'tasks.complete': anywhere('patient.edit'),
+    'tasks.reassign': anywhere('patient.edit'),
+    'tasks.snooze': anywhere('patient.edit'),
+    'tasks.reopen': anywhere('patient.edit'),
+    'tasks.cancel': anywhere('patient.edit'),
   };
   const openCtx: MenuContext = {
     permissions: [],
@@ -536,6 +544,8 @@ describe('permission scope of every schedule row', () => {
     daySheetOpen: true,
     estimateOpen: true,
     goodFaithOpen: true,
+    tasksOpen: true,
+    taskActions: ['complete', 'assign', 'snooze', 'reopen', 'cancel'],
     current: {
       patientId: 'p',
       chartId: 'c',
@@ -720,13 +730,13 @@ describe('every role template against root, patient, goto and dayend rows', () =
 
   const EXPECTED_ENABLED: Readonly<Record<string, { root: readonly string[]; patient: readonly string[]; goto: readonly string[]; dayend: readonly string[] }>> = {
     own: {
-      root: ['find', 'patient', 'opening', 'goto', 'view', 'dayend', 'reports', 'setup', 'help', 'signout'],
+      root: ['find', 'patient', 'opening', 'goto', 'view', 'dayend', 'reports', 'setup', 'help', 'tasks', 'signout'],
       patient: ['patient.chart', 'patient.next', 'patient.schedule', 'patient.details', 'patient.ledger', 'patient.membership', 'patient.claims', 'patient.estimate', 'patient.merge', 'patient.clear'],
-      goto: ['goto.schedule', 'goto.today', 'goto.next', 'goto.previous', 'goto.recall', 'goto.waitlist', 'goto.attention', 'goto.reviews', 'goto.record_bundle', 'goto.worklists', 'goto.office', 'goto.chart', 'goto.next_visit', 'goto.previous_visit'],
+      goto: ['goto.schedule', 'goto.today', 'goto.next', 'goto.previous', 'goto.recall', 'goto.waitlist', 'goto.tasks', 'goto.attention', 'goto.reviews', 'goto.record_bundle', 'goto.worklists', 'goto.office', 'goto.chart', 'goto.next_visit', 'goto.previous_visit'],
       dayend: ['dayend.sheet', 'dayend.close', 'dayend.reopen', 'dayend.close_history', 'dayend.month_close'],
     },
     dds: {
-      root: ['find', 'patient', 'opening', 'goto', 'view', 'dayend', 'reports', 'setup', 'help', 'signout'],
+      root: ['find', 'patient', 'opening', 'goto', 'view', 'dayend', 'reports', 'setup', 'help', 'tasks', 'signout'],
       patient: [
         'patient.chart',
         'patient.book',
@@ -755,29 +765,29 @@ describe('every role template against root, patient, goto and dayend rows', () =
         'patient.forms',
         'patient.clear',
       ],
-      goto: ['goto.schedule', 'goto.today', 'goto.next', 'goto.previous', 'goto.recall', 'goto.waitlist', 'goto.intake_requests', 'goto.attention', 'goto.unscheduled', 'goto.worklists', 'goto.office', 'goto.chart', 'goto.next_visit', 'goto.previous_visit'],
+      goto: ['goto.schedule', 'goto.today', 'goto.next', 'goto.previous', 'goto.recall', 'goto.waitlist', 'goto.tasks', 'goto.intake_requests', 'goto.attention', 'goto.unscheduled', 'goto.worklists', 'goto.office', 'goto.chart', 'goto.next_visit', 'goto.previous_visit'],
       dayend: [],
     },
     hyg: {
-      root: ['find', 'patient', 'opening', 'goto', 'view', 'dayend', 'reports', 'setup', 'help', 'signout'],
+      root: ['find', 'patient', 'opening', 'goto', 'view', 'dayend', 'reports', 'setup', 'help', 'tasks', 'signout'],
       patient: ['patient.chart', 'patient.book', 'patient.book_plan', 'patient.emergency', 'patient.next', 'patient.schedule', 'patient.details', 'patient.estimate', 'patient.clear'],
-      goto: ['goto.schedule', 'goto.today', 'goto.next', 'goto.previous', 'goto.recall', 'goto.waitlist', 'goto.attention', 'goto.unscheduled', 'goto.worklists', 'goto.office', 'goto.chart', 'goto.next_visit', 'goto.previous_visit'],
+      goto: ['goto.schedule', 'goto.today', 'goto.next', 'goto.previous', 'goto.recall', 'goto.waitlist', 'goto.tasks', 'goto.attention', 'goto.unscheduled', 'goto.worklists', 'goto.office', 'goto.chart', 'goto.next_visit', 'goto.previous_visit'],
       dayend: [],
     },
     ef: {
-      root: ['find', 'patient', 'opening', 'goto', 'view', 'dayend', 'reports', 'setup', 'help', 'signout'],
+      root: ['find', 'patient', 'opening', 'goto', 'view', 'dayend', 'reports', 'setup', 'help', 'tasks', 'signout'],
       patient: ['patient.chart', 'patient.next', 'patient.schedule', 'patient.details', 'patient.estimate', 'patient.clear'],
-      goto: ['goto.schedule', 'goto.today', 'goto.next', 'goto.previous', 'goto.recall', 'goto.waitlist', 'goto.attention', 'goto.worklists', 'goto.office', 'goto.chart', 'goto.next_visit', 'goto.previous_visit'],
+      goto: ['goto.schedule', 'goto.today', 'goto.next', 'goto.previous', 'goto.recall', 'goto.waitlist', 'goto.tasks', 'goto.attention', 'goto.worklists', 'goto.office', 'goto.chart', 'goto.next_visit', 'goto.previous_visit'],
       dayend: [],
     },
     ast: {
-      root: ['find', 'patient', 'opening', 'goto', 'view', 'dayend', 'reports', 'setup', 'help', 'signout'],
+      root: ['find', 'patient', 'opening', 'goto', 'view', 'dayend', 'reports', 'setup', 'help', 'tasks', 'signout'],
       patient: ['patient.chart', 'patient.next', 'patient.schedule', 'patient.details', 'patient.estimate', 'patient.clear'],
-      goto: ['goto.schedule', 'goto.today', 'goto.next', 'goto.previous', 'goto.recall', 'goto.waitlist', 'goto.attention', 'goto.worklists', 'goto.office', 'goto.chart', 'goto.next_visit', 'goto.previous_visit'],
+      goto: ['goto.schedule', 'goto.today', 'goto.next', 'goto.previous', 'goto.recall', 'goto.waitlist', 'goto.tasks', 'goto.attention', 'goto.worklists', 'goto.office', 'goto.chart', 'goto.next_visit', 'goto.previous_visit'],
       dayend: [],
     },
     fd: {
-      root: ['find', 'patient', 'opening', 'goto', 'view', 'dayend', 'reports', 'setup', 'help', 'signout'],
+      root: ['find', 'patient', 'opening', 'goto', 'view', 'dayend', 'reports', 'setup', 'help', 'tasks', 'signout'],
       patient: [
         'patient.book',
         'patient.book_plan',
@@ -802,11 +812,11 @@ describe('every role template against root, patient, goto and dayend rows', () =
         'patient.forms',
         'patient.clear',
       ],
-      goto: ['goto.schedule', 'goto.today', 'goto.next', 'goto.previous', 'goto.recall', 'goto.waitlist', 'goto.intake_requests', 'goto.attention', 'goto.unscheduled', 'goto.worklists', 'goto.office', 'goto.next_visit', 'goto.previous_visit'],
+      goto: ['goto.schedule', 'goto.today', 'goto.next', 'goto.previous', 'goto.recall', 'goto.waitlist', 'goto.tasks', 'goto.intake_requests', 'goto.attention', 'goto.unscheduled', 'goto.worklists', 'goto.office', 'goto.next_visit', 'goto.previous_visit'],
       dayend: [],
     },
     bil: {
-      root: ['find', 'patient', 'opening', 'goto', 'view', 'dayend', 'reports', 'setup', 'help', 'signout'],
+      root: ['find', 'patient', 'opening', 'goto', 'view', 'dayend', 'reports', 'setup', 'help', 'tasks', 'signout'],
       patient: [
         'patient.next',
         'patient.schedule',
@@ -828,11 +838,11 @@ describe('every role template against root, patient, goto and dayend rows', () =
         'patient.forms',
         'patient.clear',
       ],
-      goto: ['goto.schedule', 'goto.today', 'goto.next', 'goto.previous', 'goto.recall', 'goto.waitlist', 'goto.attention', 'goto.worklists', 'goto.import', 'goto.office', 'goto.next_visit', 'goto.previous_visit'],
+      goto: ['goto.schedule', 'goto.today', 'goto.next', 'goto.previous', 'goto.recall', 'goto.waitlist', 'goto.tasks', 'goto.attention', 'goto.worklists', 'goto.import', 'goto.office', 'goto.next_visit', 'goto.previous_visit'],
       dayend: ['dayend.close_history', 'dayend.month_close'],
     },
     tc: {
-      root: ['find', 'patient', 'opening', 'goto', 'view', 'dayend', 'reports', 'setup', 'help', 'signout'],
+      root: ['find', 'patient', 'opening', 'goto', 'view', 'dayend', 'reports', 'setup', 'help', 'tasks', 'signout'],
       patient: [
         'patient.chart',
         'patient.book',
@@ -861,11 +871,11 @@ describe('every role template against root, patient, goto and dayend rows', () =
         'patient.forms',
         'patient.clear',
       ],
-      goto: ['goto.schedule', 'goto.today', 'goto.next', 'goto.previous', 'goto.recall', 'goto.waitlist', 'goto.intake_requests', 'goto.attention', 'goto.unscheduled', 'goto.worklists', 'goto.office', 'goto.chart', 'goto.next_visit', 'goto.previous_visit'],
+      goto: ['goto.schedule', 'goto.today', 'goto.next', 'goto.previous', 'goto.recall', 'goto.waitlist', 'goto.tasks', 'goto.intake_requests', 'goto.attention', 'goto.unscheduled', 'goto.worklists', 'goto.office', 'goto.chart', 'goto.next_visit', 'goto.previous_visit'],
       dayend: [],
     },
     om: {
-      root: ['find', 'patient', 'opening', 'goto', 'view', 'dayend', 'reports', 'setup', 'help', 'signout'],
+      root: ['find', 'patient', 'opening', 'goto', 'view', 'dayend', 'reports', 'setup', 'help', 'tasks', 'signout'],
       patient: [
         'patient.book',
         'patient.book_plan',
@@ -891,25 +901,25 @@ describe('every role template against root, patient, goto and dayend rows', () =
         'patient.merge',
         'patient.clear',
       ],
-      goto: ['goto.schedule', 'goto.today', 'goto.next', 'goto.previous', 'goto.recall', 'goto.waitlist', 'goto.intake_requests', 'goto.attention', 'goto.unscheduled', 'goto.reviews', 'goto.record_bundle', 'goto.worklists', 'goto.office', 'goto.next_visit', 'goto.previous_visit'],
+      goto: ['goto.schedule', 'goto.today', 'goto.next', 'goto.previous', 'goto.recall', 'goto.waitlist', 'goto.tasks', 'goto.intake_requests', 'goto.attention', 'goto.unscheduled', 'goto.reviews', 'goto.record_bundle', 'goto.worklists', 'goto.office', 'goto.next_visit', 'goto.previous_visit'],
       dayend: ['dayend.sheet', 'dayend.deposit', 'dayend.close', 'dayend.reopen', 'dayend.close_history', 'dayend.month_close'],
     },
     acc: {
-      root: ['find', 'patient', 'opening', 'goto', 'view', 'dayend', 'reports', 'setup', 'help', 'signout'],
+      root: ['find', 'patient', 'opening', 'goto', 'view', 'dayend', 'reports', 'setup', 'help', 'tasks', 'signout'],
       patient: ['patient.details', 'patient.ledger', 'patient.membership', 'patient.clear'],
       goto: [...GOTO_VIEW_ROWS],
       dayend: ['dayend.sheet', 'dayend.close_history', 'dayend.month_close'],
     },
     it: {
-      root: ['patient', 'opening', 'goto', 'view', 'dayend', 'setup', 'help', 'signout'],
+      root: ['patient', 'opening', 'goto', 'view', 'dayend', 'setup', 'help', 'tasks', 'signout'],
       patient: ['patient.clear'],
       goto: [...GOTO_VIEW_ROWS],
       dayend: [],
     },
     agent_read_only: {
-      root: ['find', 'patient', 'opening', 'goto', 'view', 'dayend', 'reports', 'setup', 'help', 'signout'],
+      root: ['find', 'patient', 'opening', 'goto', 'view', 'dayend', 'reports', 'setup', 'help', 'tasks', 'signout'],
       patient: ['patient.next', 'patient.schedule', 'patient.details', 'patient.clear'],
-      goto: ['goto.schedule', 'goto.today', 'goto.next', 'goto.previous', 'goto.recall', 'goto.waitlist', 'goto.attention', 'goto.worklists', 'goto.office', 'goto.next_visit', 'goto.previous_visit'],
+      goto: ['goto.schedule', 'goto.today', 'goto.next', 'goto.previous', 'goto.recall', 'goto.waitlist', 'goto.tasks', 'goto.attention', 'goto.worklists', 'goto.office', 'goto.next_visit', 'goto.previous_visit'],
       dayend: [],
     },
   };
@@ -1022,6 +1032,7 @@ describe('every registry row that reads or posts declares a permission', () => {
     'goto.schedule': 'day_book',
     'goto.recall': 'due_recall',
     'goto.waitlist': 'list_waitlist',
+    'goto.tasks': 'list_tasks',
     'goto.intake_requests': 'list_web_intake_requests',
     'goto.attention': 'day_book',
     'goto.unscheduled': 'cancelled_visits',
@@ -1102,6 +1113,13 @@ describe('every registry row that reads or posts declares a permission', () => {
     'view.print_exam': 'current_perio_exam',
     'view.exam_versions': 'perio_exam_versions',
     'view.tooth': 'chart_documents',
+    'tasks.open': 'list_tasks',
+    'tasks.new': 'create_staff_task',
+    'tasks.complete': 'complete_staff_task',
+    'tasks.reassign': 'assign_staff_task',
+    'tasks.snooze': 'snooze_staff_task',
+    'tasks.reopen': 'reopen_staff_task',
+    'tasks.cancel': 'cancel_staff_task',
   };
 
   const CLIENT_OR_SCOPED_ROWS: Readonly<Record<string, string>> = {

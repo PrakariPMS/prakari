@@ -193,7 +193,7 @@ async function snapshotUi(page: Browser): Promise<UiSnapshot> {
     const crumbs = menu
       ? Array.from(menu.querySelectorAll('.crumb')).map((node) => (node.textContent ?? '').trim())
       : [];
-    const cardIds = ['patient-card', 'ledger-card', 'claims-card', 'reviews-card', 'daysheet-card', 'report-card', 'estimate-card', 'gfe-card', 'waitlist-card', 'export-card', 'record-bundle-card', 'intake-requests-card', 'api-clients-card', 'integrations-card', 'perio-history-card'];
+    const cardIds = ['patient-card', 'patient-merge-card', 'tasks-card', 'ledger-card', 'claims-card', 'reviews-card', 'daysheet-card', 'report-card', 'estimate-card', 'gfe-card', 'waitlist-card', 'export-card', 'record-bundle-card', 'intake-requests-card', 'api-clients-card', 'integrations-card', 'perio-history-card', 'quick-buttons-settings', 'learn-card'];
     const openCards = cardIds.filter((id) => Boolean(document.querySelector(`[data-testid="${id}"]`)));
     const appointmentToast = document.querySelector('[data-testid="appointment-toast"]');
     const toasts = Array.from(

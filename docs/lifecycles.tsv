@@ -39,6 +39,7 @@ machine	staff task	server	crates/rules/src/task_lifecycle.rs	transition	tests/it
 machine	probe queue	ui	ui/src/lib/chart/probeQueue.ts	transition	ui/src/lib/chart/probeQueue.test.ts "every accepted state and event pair leads to the literal target state"	allowedActions	-
 machine	card request	ui	ui/src/lib/cardRequest.ts	transition	ui/src/lib/cardRequest.test.ts "every phase and event pair has exactly the outcome in the literal table"	allowedActions	-
 machine	key owner	ui	ui/src/lib/keyOwner.ts	keyOwner	ui/src/lib/keyOwner.test.ts "every overlay and card snapshot is owned by the literal owner written out for it"	- it routes keys and offers no server action	-
+machine	tasks card	ui	ui/src/lib/tasksCardState.ts	transition	ui/src/lib/tasksCardState.test.ts "every tasks card phase and event pair follows the literal transition table"	allowedActions	-
 machine	menu overlay	ui	ui/src/lib/menu/model.ts	pressMenu	no-table-test	- the overlay offers rows, not actions	-
 machine	break-glass reviews card	ui	ui/src/lib/menu/breakglass.ts	afterReviewPost	no-table-test	- each use carries the server allowed_actions	-
 machine	quick line queue	ui	ui/src/lib/chart/quickLineQueue.ts	queueEnter	no-table-test	- internal to the quick line	-

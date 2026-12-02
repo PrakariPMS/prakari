@@ -14,7 +14,8 @@ export type CardName =
   | 'apiClients'
   | 'integrations'
   | 'perioHistory'
-  | 'patientMerge';
+  | 'patientMerge'
+  | 'tasks';
 
 export type KeyOwner = 'working' | CardName | 'menu' | 'keys' | 'screen';
 
@@ -47,6 +48,7 @@ export const KEY_OWNERS: readonly KeyRow[] = [
   cardWithOverlayClosed('integrations'),
   cardWithOverlayClosed('perioHistory'),
   cardWithOverlayClosed('patientMerge'),
+  cardWithOverlayClosed('tasks'),
   { owner: 'menu', when: (s) => s.overlay === 'menu' },
   { owner: 'keys', when: (s) => s.overlay === 'keys' },
   { owner: 'screen', when: () => true },

@@ -2,6 +2,15 @@ import type {
   AccumulatorCorrectionPayload,
   ActiveSessionPayload,
   AddCoverageRequest,
+  AssignStaffTaskRequest,
+  CancelStaffTaskRequest,
+  CompleteStaffTaskRequest,
+  CreateStaffTaskRequest,
+  ReopenStaffTaskRequest,
+  SnoozeStaffTaskRequest,
+  StaffTaskDetailPayload,
+  StaffTaskPayload,
+  TaskStatePayload,
   DecideSrpRecommendationRequest,
   SrpDecisionOutcomePayload,
   ScanInsuranceCardRequest,
@@ -2091,6 +2100,102 @@ export function previewPatientMerge(
 
 export function mergePatients(body: MergePatientsRequest): Promise<PatientMergeResultPayload> {
   return request<PatientMergeResultPayload>('/api/patients/merge', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  });
+}
+
+export type TaskListParams = {
+  mine?: boolean;
+  unassigned?: boolean;
+  role_id?: string;
+  office_id?: string;
+  patient_id?: string;
+  status?: TaskStatePayload;
+  overdue_only?: boolean;
+  due_on_or_before?: string;
+};
+
+export function listTasks(params: TaskListParams = {}): Promise<StaffTaskPayload[]> {
+  const query = new URLSearchParams();
+  if (params.mine) query.set('mine', 'true');
+  if (params.unassigned) query.set('unassigned', 'true');
+  if (params.role_id) query.set('role_id', params.role_id);
+  if (params.office_id) query.set('office_id', params.office_id);
+  if (params.patient_id) query.set('patient_id', params.patient_id);
+  if (params.status) query.set('status', params.status);
+  if (params.overdue_only) query.set('overdue_only', 'true');
+  if (params.due_on_or_before) query.set('due_on_or_before', params.due_on_or_before);
+  const qs = query.toString();
+  return request<StaffTaskPayload[]>(qs ? `/api/tasks?${qs}` : '/api/tasks');
+}
+
+export function listPatientTasks(
+  patientId: string,
+  status?: TaskStatePayload,
+): Promise<StaffTaskPayload[]> {
+  const qs = status ? `?status=${encodeURIComponent(status)}` : '';
+  return request<StaffTaskPayload[]>(
+    `/api/patients/${encodeURIComponent(patientId)}/tasks${qs}`,
+  );
+}
+
+export function readTask(taskId: string): Promise<StaffTaskDetailPayload> {
+  return request<StaffTaskDetailPayload>(`/api/tasks/${encodeURIComponent(taskId)}`);
+}
+
+export function createStaffTask(body: CreateStaffTaskRequest): Promise<StaffTaskDetailPayload> {
+  return request<StaffTaskDetailPayload>('/api/tasks', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  });
+}
+
+export function assignStaffTask(
+  taskId: string,
+  body: AssignStaffTaskRequest,
+): Promise<StaffTaskDetailPayload> {
+  return request<StaffTaskDetailPayload>(`/api/tasks/${encodeURIComponent(taskId)}/assign`, {
+    method: 'POST',
+    body: JSON.stringify(body),
+  });
+}
+
+export function snoozeStaffTask(
+  taskId: string,
+  body: SnoozeStaffTaskRequest,
+): Promise<StaffTaskDetailPayload> {
+  return request<StaffTaskDetailPayload>(`/api/tasks/${encodeURIComponent(taskId)}/snooze`, {
+    method: 'POST',
+    body: JSON.stringify(body),
+  });
+}
+
+export function reopenStaffTask(
+  taskId: string,
+  body: ReopenStaffTaskRequest,
+): Promise<StaffTaskDetailPayload> {
+  return request<StaffTaskDetailPayload>(`/api/tasks/${encodeURIComponent(taskId)}/reopen`, {
+    method: 'POST',
+    body: JSON.stringify(body),
+  });
+}
+
+export function completeStaffTask(
+  taskId: string,
+  body: CompleteStaffTaskRequest,
+): Promise<StaffTaskDetailPayload> {
+  return request<StaffTaskDetailPayload>(`/api/tasks/${encodeURIComponent(taskId)}/complete`, {
+    method: 'POST',
+    body: JSON.stringify(body),
+  });
+}
+
+export function cancelStaffTask(
+  taskId: string,
+  body: CancelStaffTaskRequest,
+): Promise<StaffTaskDetailPayload> {
+  return request<StaffTaskDetailPayload>(`/api/tasks/${encodeURIComponent(taskId)}/cancel`, {
     method: 'POST',
     body: JSON.stringify(body),
   });

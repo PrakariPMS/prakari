@@ -164,6 +164,15 @@ export type ShellDeps = {
   goodFaithGiven(): boolean;
   giveGoodFaith(): void;
   printGoodFaith(): void;
+  tasksOpen?: () => boolean;
+  taskActions?: () => readonly string[];
+  openTasks?: () => void;
+  newTask?: () => void;
+  completeTask?: () => void;
+  reassignTask?: () => void;
+  snoozeTask?: () => void;
+  reopenTask?: () => void;
+  cancelTask?: () => void;
 };
 
 export type MenuShell = MenuSurface & {
@@ -280,6 +289,13 @@ export type ShellActions = {
   correctAnnualMax(): void;
   giveGoodFaith(): void;
   printGoodFaith(): void;
+  openTasks?: () => void;
+  newTask?: () => void;
+  completeTask?: () => void;
+  reassignTask?: () => void;
+  snoozeTask?: () => void;
+  reopenTask?: () => void;
+  cancelTask?: () => void;
 };
 
 export function shellRun(actions: ShellActions): Record<string, RunHandler> {
@@ -377,6 +393,13 @@ export function shellRun(actions: ShellActions): Record<string, RunHandler> {
     correct_annual_max: { fn: actions.correctAnnualMax },
     give_good_faith_estimate: { fn: actions.giveGoodFaith },
     print_good_faith_estimate: { fn: actions.printGoodFaith },
+    open_tasks: { fn: () => actions.openTasks?.() },
+    new_task: { fn: () => actions.newTask?.() },
+    complete_task: { fn: () => actions.completeTask?.() },
+    reassign_task: { fn: () => actions.reassignTask?.() },
+    snooze_task: { fn: () => actions.snoozeTask?.() },
+    reopen_task: { fn: () => actions.reopenTask?.() },
+    cancel_task: { fn: () => actions.cancelTask?.() },
   };
 }
 
@@ -521,13 +544,20 @@ export function createMenuShell(deps: ShellDeps): MenuShell {
     correctAnnualMax: deps.correctAnnualMax,
     giveGoodFaith: deps.giveGoodFaith,
     printGoodFaith: deps.printGoodFaith,
+    openTasks: deps.openTasks,
+    newTask: deps.newTask,
+    completeTask: deps.completeTask,
+    reassignTask: deps.reassignTask,
+    snoozeTask: deps.snoozeTask,
+    reopenTask: deps.reopenTask,
+    cancelTask: deps.cancelTask,
   });
 
   function ctx(): MenuContext {
     const screen = deps.contribution();
     const base: MenuContext = screen === null ? { permissions: [] } : screen.ctx();
     const current = deps.current();
-    return { ...base, officeId: deps.officeId(), current, patientId: current?.patientId ?? null, privacy: deps.privacy(), ledgerOpen: deps.ledgerOpen(), ledgerRowActions: deps.ledgerRowActions(), ledgerPlanActions: deps.ledgerPlanActions(), ledgerApplicableCredit: deps.ledgerApplicableCredit(), daySheetOpen: deps.daySheetOpen(), reportOpen: deps.reportOpen(), reportRowActions: deps.reportRowActions(), reportDrilled: deps.reportDrilled(), reportFilterable: deps.reportFilterable(), estimateOpen: deps.estimateOpen(), goodFaithOpen: deps.goodFaithOpen(), goodFaithActions: deps.goodFaithActions(), goodFaithGiven: deps.goodFaithGiven(), claimsOpen: deps.claimsOpen(), claimActions: deps.claimActions(), claimFixable: deps.claimFixable(), claimRecoupable: deps.claimRecoupable(), reviewsOpen: deps.reviewsOpen(), reviewActions: deps.reviewActions(), reviewUndoable: deps.reviewUndoable(), reviewCounts: deps.reviewCounts(), emergencyTypes: deps.emergencyTypes() };
+    return { ...base, officeId: deps.officeId(), current, patientId: current?.patientId ?? null, privacy: deps.privacy(), ledgerOpen: deps.ledgerOpen(), ledgerRowActions: deps.ledgerRowActions(), ledgerPlanActions: deps.ledgerPlanActions(), ledgerApplicableCredit: deps.ledgerApplicableCredit(), daySheetOpen: deps.daySheetOpen(), reportOpen: deps.reportOpen(), reportRowActions: deps.reportRowActions(), reportDrilled: deps.reportDrilled(), reportFilterable: deps.reportFilterable(), estimateOpen: deps.estimateOpen(), goodFaithOpen: deps.goodFaithOpen(), goodFaithActions: deps.goodFaithActions(), goodFaithGiven: deps.goodFaithGiven(), claimsOpen: deps.claimsOpen(), claimActions: deps.claimActions(), claimFixable: deps.claimFixable(), claimRecoupable: deps.claimRecoupable(), reviewsOpen: deps.reviewsOpen(), reviewActions: deps.reviewActions(), reviewUndoable: deps.reviewUndoable(), reviewCounts: deps.reviewCounts(), tasksOpen: deps.tasksOpen?.() ?? false, taskActions: deps.taskActions?.() ?? [], emergencyTypes: deps.emergencyTypes() };
   }
 
   function handlers(): Handlers {

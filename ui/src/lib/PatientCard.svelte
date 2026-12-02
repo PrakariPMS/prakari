@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { PatientFormsPayload, RegistrationPayload } from './api/types';
+  import type { PatientFormsPayload, RegistrationPayload, StaffTaskPayload } from './api/types';
   import {
     NOT_SET,
     contactLabel,
@@ -16,14 +16,36 @@
   type Props = {
     card: RegistrationPayload;
     forms: PatientFormsPayload;
+    tasks?: readonly StaffTaskPayload[];
+    canWriteTasks?: boolean;
     privacy: boolean;
     timeZone: string;
     onmerge: () => void;
     onopenmerged: (targetPatientId: string) => void;
+    onnewtask?: () => void;
+    oncompletetask?: (task: StaffTaskPayload) => void;
+    onreassigntask?: (task: StaffTaskPayload) => void;
+    onsnoozetask?: (task: StaffTaskPayload) => void;
+    onreopentask?: (task: StaffTaskPayload) => void;
     onclose: () => void;
   };
 
-  let { card, forms, privacy, timeZone, onmerge, onopenmerged, onclose }: Props = $props();
+  let {
+    card,
+    forms,
+    tasks = [],
+    canWriteTasks = false,
+    privacy,
+    timeZone,
+    onmerge,
+    onopenmerged,
+    onnewtask,
+    oncompletetask,
+    onreassigntask,
+    onsnoozetask,
+    onreopentask,
+    onclose,
+  }: Props = $props();
 
   const name = (full: string) => displayName(full, privacy);
   const today = $derived(todayIn(timeZone, serverNow()));
@@ -34,6 +56,14 @@
   const incomingReferrals = $derived(incomingReferralRows(card.incoming_referrals));
   const mergedInto = $derived(card.merged_into);
   const canMerge = $derived(card.allowed_actions.includes('merge') && mergedInto === null);
+  const openTasks = $derived(tasks.filter((task) => task.actionable || task.snoozed_until !== null));
+  const completedTasks = $derived(tasks.filter((task) => task.completed_at !== null));
+
+  function taskAssignee(task: StaffTaskPayload): string {
+    if (task.assigned_user_name) return task.assigned_user_name;
+    if (task.assigned_role_name) return `Role: ${task.assigned_role_name}`;
+    return 'Unassigned';
+  }
 </script>
 
 <div class="layer" data-testid="patient-card" role="dialog" aria-label="Patient details">
@@ -188,6 +218,75 @@
               <td data-field="reason">{entry.reason}</td>
               <td data-field="received">{entry.receivedOn}</td>
               <td data-field="consult">{entry.consultStatus}</td>
+            </tr>
+          {/each}
+        </tbody>
+      </table>
+    {/if}
+    <div class="section-head">
+      <h3>Follow-up tasks</h3>
+      {#if canWriteTasks && onnewtask}
+        <button type="button" class="task-btn" data-testid="patient-card-new-task" onclick={onnewtask}>
+          New task
+        </button>
+      {/if}
+    </div>
+    {#if openTasks.length === 0}
+      <p class="muted" data-testid="patient-card-no-tasks">No open follow-up tasks.</p>
+    {:else}
+      <table data-testid="patient-card-tasks">
+        <thead>
+          <tr>
+            <th>Priority</th><th>Task</th><th>Assignee</th><th>Due</th><th>Actions</th>
+          </tr>
+        </thead>
+        <tbody>
+          {#each openTasks as task (task.id)}
+            <tr data-testid="patient-task-row" data-task-id={task.id} data-overdue={task.overdue ? 'true' : 'false'}>
+              <td data-field="priority">{task.priority === 'urgent' ? 'Urgent' : task.priority === 'important' ? 'Important' : 'FYI'}</td>
+              <td data-field="title">
+                {task.title}
+                {#if task.snoozed_until}
+                  <span class="muted"> · Snoozed until {task.snoozed_until}</span>
+                {/if}
+              </td>
+              <td data-field="assignee">{taskAssignee(task)}</td>
+              <td data-field="due">{task.due_on ?? NOT_SET}</td>
+              <td class="task-actions">
+                {#if canWriteTasks && oncompletetask && task.allowed_actions.includes('complete')}
+                  <button type="button" class="task-btn" data-testid="patient-task-complete" onclick={() => oncompletetask(task)}>Complete</button>
+                {/if}
+                {#if canWriteTasks && onreassigntask && task.allowed_actions.includes('assign')}
+                  <button type="button" class="task-btn" data-testid="patient-task-reassign" onclick={() => onreassigntask(task)}>Reassign</button>
+                {/if}
+                {#if canWriteTasks && onsnoozetask && task.allowed_actions.includes('snooze')}
+                  <button type="button" class="task-btn" data-testid="patient-task-snooze" onclick={() => onsnoozetask(task)}>Snooze</button>
+                {/if}
+              </td>
+            </tr>
+          {/each}
+        </tbody>
+      </table>
+    {/if}
+    {#if completedTasks.length > 0}
+      <h3>Completed tasks</h3>
+      <table data-testid="patient-card-completed-tasks">
+        <thead>
+          <tr>
+            <th>Task</th><th>Completed by</th><th>Note</th><th>Actions</th>
+          </tr>
+        </thead>
+        <tbody>
+          {#each completedTasks as task (task.id)}
+            <tr data-testid="patient-completed-task-row" data-task-id={task.id}>
+              <td data-field="title">{task.title}</td>
+              <td data-field="completed-by">{task.completed_by_name ?? NOT_SET}</td>
+              <td data-field="note">{task.completion_note ?? NOT_SET}</td>
+              <td class="task-actions">
+                {#if canWriteTasks && onreopentask && task.allowed_actions.includes('reopen')}
+                  <button type="button" class="task-btn" data-testid="patient-task-reopen" onclick={() => onreopentask(task)}>Reopen</button>
+                {/if}
+              </td>
             </tr>
           {/each}
         </tbody>
@@ -360,5 +459,27 @@
     font-size: var(--text-xs);
     font-weight: 600;
     white-space: nowrap;
+  }
+
+  .section-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .task-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .task-btn {
+    padding: 2px 8px;
+    border: 1px solid var(--hairline);
+    border-radius: 6px;
+    background: var(--surface);
+    color: var(--ink);
+    font-size: var(--text-sm);
   }
 </style>

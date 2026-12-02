@@ -135,6 +135,8 @@ export type MenuContext = {
   visitTime?: string;
   openingMinutes?: number | null;
   attention?: string | null;
+  tasksOpen?: boolean;
+  taskActions?: readonly string[];
   teeth?: readonly number[];
   route?: string;
   recallOpen?: boolean;

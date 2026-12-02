@@ -1182,6 +1182,7 @@ describe('schedule registry', () => {
         ['reports', 't'],
         ['setup', 's'],
         ['help', '?'],
+        ['tasks', 'w'],
         ['signout', 'q'],
       ],
     );
@@ -1337,6 +1338,7 @@ describe('schedule registry', () => {
         ['goto.previous', `Previous ${span}`],
         ['goto.recall', 'Recall list'],
         ['goto.waitlist', 'Waitlist'],
+        ['goto.tasks', 'Tasks'],
         ['goto.intake_requests', 'Intake requests'],
         ['goto.attention', 'Needs attention'],
         ['goto.unscheduled', 'Unscheduled and ASAP'],
@@ -1781,6 +1783,7 @@ describe('menu keys', () => {
         'help',
         'find',
         'opening',
+        'tasks',
         'view.density',
         'setup.dhmo_plan',
         'patient.register',
@@ -1788,6 +1791,7 @@ describe('menu keys', () => {
         'goto.today',
         'goto.next',
         'goto.previous',
+        'goto.tasks',
         'goto.attention',
         'goto.unscheduled',
         'goto.import',
@@ -1799,6 +1803,8 @@ describe('menu keys', () => {
         'setup.referral_providers',
         'setup.policies',
         'setup.export',
+        'tasks.open',
+        'tasks.new',
       ],
     );
     assert.equal(first.rows.find((row) => row.highlighted)?.id, 'help');
@@ -1813,15 +1819,16 @@ describe('menu keys', () => {
     assert.equal(afterOne.rows.find((row) => row.highlighted)?.id, 'opening');
     const twice = pressMenu(menu(once?.overlay ?? { type: 'closed' }), 'ArrowDown', filterRegistry, context(), registered());
     const thrice = pressMenu(menu(twice?.overlay ?? { type: 'closed' }), 'ArrowDown', filterRegistry, context(), registered());
+    const fourth = pressMenu(menu(thrice?.overlay ?? { type: 'closed' }), 'ArrowDown', filterRegistry, context(), registered());
     const screen = menuScreen(
       filterRegistry,
-      menu(thrice?.overlay ?? { type: 'closed' }),
+      menu(fourth?.overlay ?? { type: 'closed' }),
       context(),
       registered(),
       scheduleRootTitle,
     );
     assert.equal(screen.rows.find((row) => row.highlighted)?.id, 'goto.today');
-    const chosen = pressMenu(menu(thrice?.overlay ?? { type: 'closed' }), 'Enter', filterRegistry, context(), registered());
+    const chosen = pressMenu(menu(fourth?.overlay ?? { type: 'closed' }), 'Enter', filterRegistry, context(), registered());
     assert.deepEqual(chosen, { overlay: { type: 'closed' }, run: 'goto_today', route: 'goto.today' });
   });
 
@@ -2828,13 +2835,13 @@ describe('offeredRows and offered', () => {
   }
 
   const HOME_LITERAL: Readonly<Record<'own' | 'acc' | 'it', readonly string[]>> = {
-    own: ['find', 'goto.schedule', 'goto.recall', 'goto.waitlist', 'goto.reviews', 'goto.worklists', 'view.privacy', 'dayend.sheet', 'dayend.close', 'dayend.reopen', 'dayend.close_history', 'dayend.month_close', 'reports', 'setup.users', 'setup.sessions', 'setup.second_factor', 'setup.quick_buttons', 'setup.learn', 'setup.fees', 'setup.dhmo_plan', 'setup.provider_network', 'setup.idle_lock', 'setup.referral_sources', 'setup.labs', 'setup.referral_providers', 'setup.policies', 'setup.export', 'setup.api_clients', 'setup.integrations', 'help', 'signout'],
+    own: ['find', 'goto.schedule', 'goto.recall', 'goto.waitlist', 'goto.tasks', 'goto.reviews', 'goto.worklists', 'view.privacy', 'dayend.sheet', 'dayend.close', 'dayend.reopen', 'dayend.close_history', 'dayend.month_close', 'reports', 'setup.users', 'setup.sessions', 'setup.second_factor', 'setup.quick_buttons', 'setup.learn', 'setup.fees', 'setup.dhmo_plan', 'setup.provider_network', 'setup.idle_lock', 'setup.referral_sources', 'setup.labs', 'setup.referral_providers', 'setup.policies', 'setup.export', 'setup.api_clients', 'setup.integrations', 'help', 'tasks.open', 'signout'],
     acc: ['find', 'view.privacy', 'dayend.sheet', 'dayend.close_history', 'dayend.month_close', 'reports', 'setup.second_factor', 'setup.quick_buttons', 'setup.learn', 'help', 'signout'],
     it: ['setup.second_factor', 'setup.quick_buttons', 'setup.learn', 'setup.integrations', 'help', 'signout'],
   };
 
   const HOME_WITH_PATIENT_LITERAL: Readonly<Record<'own' | 'acc' | 'it', readonly string[]>> = {
-    own: ['find', 'patient.chart', 'patient.schedule', 'patient.details', 'patient.ledger', 'patient.membership', 'patient.claims', 'patient.estimate', 'patient.merge', 'patient.clear', 'goto.schedule', 'goto.recall', 'goto.waitlist', 'goto.reviews', 'goto.record_bundle', 'goto.worklists', 'view.privacy', 'dayend.sheet', 'dayend.close', 'dayend.reopen', 'dayend.close_history', 'dayend.month_close', 'reports', 'setup.users', 'setup.sessions', 'setup.second_factor', 'setup.quick_buttons', 'setup.learn', 'setup.fees', 'setup.dhmo_plan', 'setup.provider_network', 'setup.idle_lock', 'setup.referral_sources', 'setup.labs', 'setup.referral_providers', 'setup.policies', 'setup.export', 'setup.api_clients', 'setup.integrations', 'help', 'signout'],
+    own: ['find', 'patient.chart', 'patient.schedule', 'patient.details', 'patient.ledger', 'patient.membership', 'patient.claims', 'patient.estimate', 'patient.merge', 'patient.clear', 'goto.schedule', 'goto.recall', 'goto.waitlist', 'goto.tasks', 'goto.reviews', 'goto.record_bundle', 'goto.worklists', 'view.privacy', 'dayend.sheet', 'dayend.close', 'dayend.reopen', 'dayend.close_history', 'dayend.month_close', 'reports', 'setup.users', 'setup.sessions', 'setup.second_factor', 'setup.quick_buttons', 'setup.learn', 'setup.fees', 'setup.dhmo_plan', 'setup.provider_network', 'setup.idle_lock', 'setup.referral_sources', 'setup.labs', 'setup.referral_providers', 'setup.policies', 'setup.export', 'setup.api_clients', 'setup.integrations', 'help', 'tasks.open', 'signout'],
     acc: ['find', 'patient.details', 'patient.ledger', 'patient.membership', 'patient.clear', 'view.privacy', 'dayend.sheet', 'dayend.close_history', 'dayend.month_close', 'reports', 'setup.second_factor', 'setup.quick_buttons', 'setup.learn', 'help', 'signout'],
     it: ['patient.clear', 'setup.second_factor', 'setup.quick_buttons', 'setup.learn', 'setup.integrations', 'help', 'signout'],
   };

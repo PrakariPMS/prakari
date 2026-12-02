@@ -456,6 +456,7 @@ test('billing, which holds no chart permission, opens the card from the registra
   assert.deepEqual([...urls].sort(), [
     `/api/patients/${patient.patient_id}/forms`,
     `/api/patients/${patient.patient_id}/registration`,
+    `/api/patients/${patient.patient_id}/tasks`,
   ]);
   assert.equal(urls.some((url) => url.startsWith('/api/charts/')), false);
   await closeCard();
