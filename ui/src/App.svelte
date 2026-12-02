@@ -93,8 +93,6 @@
     recordHipaaRefusal,
     listOfficeProviders,
     readRegistration,
-    previewPatientMerge,
-    mergePatients,
     recordPredetermination,
     recordRecallContact,
     correctAccumulator,
@@ -122,15 +120,7 @@
     setProviderPlanNetwork,
     setTreatmentFollowUpOwner,
     listStaff,
-    listTasks,
     listPatientTasks,
-    createStaffTask,
-    assignStaffTask,
-    snoozeStaffTask,
-    reopenStaffTask,
-    completeStaffTask,
-    cancelStaffTask,
-    type TaskListParams,
     listReportProcedureCodes,
     setRecallPlan,
     signOut,
@@ -289,7 +279,10 @@
   import { startLeaving } from './lib/leaving';
   import { closedCard, type Card, type CardEvent } from './lib/cardRequest';
   import { advance, beginPost, canPost, isLive, isPosting, openCardOf, release } from './lib/cardUse';
-  import { keyOwner, type CardName } from './lib/keyOwner';
+  import { closeOtherCardsFrom, type CardName } from './lib/cards';
+  import { keyOwner } from './lib/keyOwner';
+  import { createPatientMergeController, type PatientMergeView } from './lib/patientMergeController';
+  import { createTasksController } from './lib/tasksController';
   import { DaySheetRefused, daySheetOffice } from './lib/menu/daySheet';
   import { CLOSE_HISTORY_ENTRY, MONTH_CLOSE_ENTRY, NOTHING_TO_OPEN, NO_PATIENT_ON_ROW, WORKLIST_GROUP, dispositionFilename, downloadCsv, drillRequest, exportFilename, exportToast, highlightedReportRow, keepHighlight, openingRequest, pickFilter, pickPeriod, pickReport, reportFilterable, reportParams, reportRowActions, stepReportHighlight } from './lib/menu/reports';
   import type { ReportRequest, ReportView } from './lib/menu/reports';
@@ -332,19 +325,10 @@
     transition as stepTasksCard,
     type TasksCardEvent,
     type TasksCardState,
-    type TaskTab,
   } from './lib/tasksCardState';
-  import {
-    TaskFlowStopped,
-    runCancelTask,
-    runCompleteTask,
-    runNewTask,
-    runReassignTask,
-    runReopenTask,
-    runSnoozeTask,
-  } from './lib/menu/tasks';
+  import { TaskFlowStopped } from './lib/menu/tasks';
   import { failureText } from './lib/failureText';
-  import type { ApiClientPayload, AppointmentPayload, BreakglassReviewPayload, CreatedApiClientPayload, DaySheetPayload, FamilyStatementPayload, IntegrationPayload, LedgerPayload, ModeKind, OfficePayload, PatientClaimsPayload, PatientFormsPayload, PatientMergePreviewPayload, PerioExamVersionsPayload, PracticeExportPayload, RecordBundlePayload, ReportIndexEntryPayload, RegistrationPayload, SessionPayload, StaffTaskPayload, TakePaymentRequest, WaitlistBoardPayload, WaitlistEntryPayload, WaitlistOfferPayload, WebIntakeRequestPayload } from './lib/api/types';
+  import type { ApiClientPayload, AppointmentPayload, BreakglassReviewPayload, CreatedApiClientPayload, DaySheetPayload, FamilyStatementPayload, IntegrationPayload, LedgerPayload, ModeKind, OfficePayload, PatientClaimsPayload, PatientFormsPayload, PerioExamVersionsPayload, PracticeExportPayload, RecordBundlePayload, ReportIndexEntryPayload, RegistrationPayload, SessionPayload, StaffTaskPayload, TakePaymentRequest, WaitlistBoardPayload, WaitlistEntryPayload, WaitlistOfferPayload, WebIntakeRequestPayload } from './lib/api/types';
   import { watchIdle, type IdleWatcher } from './lib/idle';
   import LockScreen from './lib/LockScreen.svelte';
   import { clockSkewNotice, displayName, onServerNoted, serverNow, shiftDate, todayIn } from './lib/time';
@@ -1563,11 +1547,6 @@
   let perioHistoryCard = $state.raw<Card<PerioHistoryView>>(closedCard());
   const perioHistoryView = $derived(perioHistoryCard.view);
 
-  type PatientMergeView = {
-    preview: PatientMergePreviewPayload;
-    error: string | null;
-  };
-
   let patientMergeCard = $state.raw<Card<PatientMergeView>>(closedCard());
   const patientMergeView = $derived(patientMergeCard.view);
 
@@ -1674,268 +1653,67 @@
   }
 
   function closeOtherCards(keep: CardName): void {
-    if (keep !== 'patient') closePatientCard();
-    if (keep !== 'ledger') closeLedger();
-    if (keep !== 'daySheet') closeDaySheet();
-    if (keep !== 'claims') closeClaims();
-    if (keep !== 'reviews') closeReviews();
-    if (keep !== 'reports') closeReport();
-    if (keep !== 'estimate') closeEstimate();
-    if (keep !== 'goodFaith') closeGoodFaith();
-    if (keep !== 'waitlist') closeWaitlist();
-    if (keep !== 'export') closeExport();
-    if (keep !== 'recordBundle') closeRecordBundle();
-    if (keep !== 'intakeRequests') closeIntakeRequests();
-    if (keep !== 'apiClients') closeApiClients();
-    if (keep !== 'integrations') closeIntegrations();
-    if (keep !== 'perioHistory') closePerioHistory();
-    if (keep !== 'patientMerge') closePatientMerge();
-    if (keep !== 'tasks') closeTasks();
+    closeOtherCardsFrom(
+      {
+        patient: closePatientCard,
+        ledger: closeLedger,
+        daySheet: closeDaySheet,
+        claims: closeClaims,
+        reviews: closeReviews,
+        reports: closeReport,
+        estimate: closeEstimate,
+        goodFaith: closeGoodFaith,
+        waitlist: closeWaitlist,
+        export: closeExport,
+        recordBundle: closeRecordBundle,
+        intakeRequests: closeIntakeRequests,
+        apiClients: closeApiClients,
+        integrations: closeIntegrations,
+        perioHistory: closePerioHistory,
+        patientMerge: closePatientMerge,
+        tasks: closeTasks,
+      },
+      keep,
+    );
   }
 
-  async function resolveTaskOffice(): Promise<OfficePayload> {
-    const offices = knownOffices.length > 0 ? knownOffices : await listOffices();
-    if (knownOffices.length === 0) knownOffices = offices;
-    const match = offices.find((office) => office.id === officeId) ?? offices[0];
-    if (match === undefined) throw new TaskFlowStopped('No office is configured.');
-    return match;
-  }
+  const tasksController = createTasksController({
+    getState: () => tasksState,
+    step: stepTasks,
+    closeOtherCards: () => closeOtherCards('tasks'),
+    clearToast: () => {
+      registrationToast = null;
+    },
+    showToast: showRegistrationToast,
+    getOfficeId: () => officeId,
+    getKnownOffices: () => knownOffices,
+    setKnownOffices: (offices) => {
+      knownOffices = offices;
+    },
+    getSessionUser: () => ({ id: sessionUserId, name: sessionUserName }),
+    getCurrentPatient: () => current,
+    getOpenPatientId: () => patientView?.registration.patient_id ?? null,
+    closePatientCard,
+    openPatientCard,
+    refreshOpenPatientCard,
+    adoptPatientRead: (read) => adopt(patientFromRead(read)),
+    writeRoute: () => writeRoute(false),
+    menu: shell,
+    handle401,
+    reportFailure,
+  });
 
-  function taskListParams(tab: TaskTab, targetOfficeId: string): TaskListParams {
-    switch (tab) {
-      case 'mine':
-        return { office_id: targetOfficeId, mine: true };
-      case 'unassigned':
-        return { office_id: targetOfficeId, unassigned: true };
-      case 'overdue':
-        return { office_id: targetOfficeId, overdue_only: true };
-      case 'all':
-        return { office_id: targetOfficeId };
-      case 'snoozed':
-        return { office_id: targetOfficeId, status: 'snoozed' };
-      case 'completed':
-        return { office_id: targetOfficeId, status: 'completed' };
-    }
-  }
-
-  async function fetchTasksForTab(tab: TaskTab): Promise<StaffTaskPayload[]> {
-    const office = await resolveTaskOffice();
-    return listTasks(taskListParams(tab, office.id));
-  }
-
-  async function openTasks(tab?: TaskTab): Promise<void> {
-    registrationToast = null;
-    closeOtherCards('tasks');
-    stepTasks({ type: 'open', tab });
-    const token = tasksState.token;
-    const targetTab = tasksState.tab;
-    try {
-      const tasks = await fetchTasksForTab(targetTab);
-      stepTasks({ type: 'loaded', token, tasks });
-    } catch (error) {
-      if (error instanceof ApiError && error.status === 401) {
-        handle401(error);
-        return;
-      }
-      stepTasks({ type: 'failed', token, message: failureText(error) });
-    }
-  }
-
-  async function switchTasksTab(tab: TaskTab): Promise<void> {
-    if (tasksState.phase === 'closed' || tasksState.phase === 'posting') return;
-    stepTasks({ type: 'switch_tab', tab });
-    const token = tasksState.token;
-    try {
-      const tasks = await fetchTasksForTab(tab);
-      stepTasks({ type: 'loaded', token, tasks });
-    } catch (error) {
-      if (error instanceof ApiError && error.status === 401) {
-        handle401(error);
-        return;
-      }
-      stepTasks({ type: 'failed', token, message: failureText(error) });
-    }
-  }
-
-  async function openTaskPatient(task: StaffTaskPayload): Promise<void> {
-    if (task.patient_id === null) return;
-    registrationToast = null;
-    closeTasks();
-    try {
-      const read = await readPatient(task.patient_id);
-      adopt(patientFromRead(read));
-      writeRoute(false);
-      await openPatientCard();
-    } catch (error) {
-      reportFailure(error);
-    }
-  }
-
-  async function runTaskMutation<T>(
-    mutate: () => Promise<T>,
-  ): Promise<T> {
-    const postingOpen = tasksState.phase === 'ready';
-    if (postingOpen) stepTasks({ type: 'begin_action' });
-    const token = tasksState.token;
-    try {
-      const result = await mutate();
-      if (postingOpen && tasksState.phase === 'posting' && tasksState.token === token) {
-        const refreshed = await fetchTasksForTab(tasksState.tab);
-        stepTasks({ type: 'action_done', token, tasks: refreshed });
-      }
-      return result;
-    } catch (error) {
-      if (postingOpen && tasksState.phase === 'posting' && tasksState.token === token) {
-        stepTasks({ type: 'action_failed', token, message: failureText(error) });
-      }
-      throw error;
-    }
-  }
-
-  async function syncPatientAfterTask(patientId: string | null, reopenPatientId: string | null): Promise<void> {
-    if (reopenPatientId !== null && current?.patientId === reopenPatientId) {
-      await openPatientCard();
-    } else if (patientId !== null) {
-      void refreshOpenPatientCard(patientId);
-    }
-  }
-
-  async function startNewTask(): Promise<void> {
-    registrationToast = null;
-    const reopenPatientId = patientView?.registration.patient_id ?? null;
-    if (reopenPatientId !== null) closePatientCard();
-    try {
-      const office = await shell.wait(resolveTaskOffice());
-      const detail = await runNewTask({
-        officeId: office.id,
-        currentUserId: sessionUserId,
-        currentUserName: sessionUserName,
-        currentPatient: current,
-        menu: shell,
-        staff: () => listStaff(),
-        findPeople: (query, limit) => searchPeople(query, limit),
-        create: (body) => runTaskMutation(() => createStaffTask(body)),
-        newKey: newIdempotencyKey,
-      });
-      showRegistrationToast(`Created task: ${detail.task.title}.`);
-      await syncPatientAfterTask(detail.task.patient_id, reopenPatientId);
-    } catch (error) {
-      reportFailure(error);
-      if (reopenPatientId !== null && current?.patientId === reopenPatientId) {
-        void openPatientCard();
-      }
-    }
-  }
-
-  async function startReassignTask(task: StaffTaskPayload): Promise<void> {
-    registrationToast = null;
-    const reopenPatientId = patientView?.registration.patient_id ?? null;
-    if (reopenPatientId !== null) closePatientCard();
-    try {
-      const detail = await runReassignTask({
-        task,
-        menu: shell,
-        staff: () => listStaff(),
-        assign: (taskId, body) => runTaskMutation(() => assignStaffTask(taskId, body)),
-        newKey: newIdempotencyKey,
-      });
-      const who = detail.task.assigned_user_name ?? detail.task.assigned_role_name ?? 'Unassigned';
-      showRegistrationToast(`Assigned "${detail.task.title}" to ${who}.`);
-      await syncPatientAfterTask(detail.task.patient_id, reopenPatientId);
-    } catch (error) {
-      reportFailure(error);
-      if (reopenPatientId !== null && current?.patientId === reopenPatientId) {
-        void openPatientCard();
-      }
-    }
-  }
-
-  async function startSnoozeTask(task: StaffTaskPayload): Promise<void> {
-    registrationToast = null;
-    const reopenPatientId = patientView?.registration.patient_id ?? null;
-    if (reopenPatientId !== null) closePatientCard();
-    try {
-      const office = await shell.wait(resolveTaskOffice());
-      const defaultDate = shiftDate(todayIn(office.timezone, serverNow()), 1);
-      const detail = await runSnoozeTask({
-        task,
-        defaultDate,
-        menu: shell,
-        snooze: (taskId, body) => runTaskMutation(() => snoozeStaffTask(taskId, body)),
-        newKey: newIdempotencyKey,
-      });
-      showRegistrationToast(`Snoozed "${detail.task.title}" until ${detail.task.snoozed_until ?? defaultDate}.`);
-      await syncPatientAfterTask(detail.task.patient_id, reopenPatientId);
-    } catch (error) {
-      reportFailure(error);
-      if (reopenPatientId !== null && current?.patientId === reopenPatientId) {
-        void openPatientCard();
-      }
-    }
-  }
-
-  async function startCompleteTask(task: StaffTaskPayload): Promise<void> {
-    registrationToast = null;
-    const reopenPatientId = patientView?.registration.patient_id ?? null;
-    if (reopenPatientId !== null) closePatientCard();
-    try {
-      const detail = await runCompleteTask({
-        task,
-        menu: shell,
-        complete: (taskId, body) => runTaskMutation(() => completeStaffTask(taskId, body)),
-        newKey: newIdempotencyKey,
-      });
-      showRegistrationToast(`Completed "${detail.task.title}".`);
-      await syncPatientAfterTask(detail.task.patient_id, reopenPatientId);
-    } catch (error) {
-      reportFailure(error);
-      if (reopenPatientId !== null && current?.patientId === reopenPatientId) {
-        void openPatientCard();
-      }
-    }
-  }
-
-  async function startReopenTask(task: StaffTaskPayload): Promise<void> {
-    registrationToast = null;
-    const reopenPatientId = patientView?.registration.patient_id ?? null;
-    if (reopenPatientId !== null) closePatientCard();
-    try {
-      const detail = await runReopenTask({
-        task,
-        menu: shell,
-        reopen: (taskId, body) => runTaskMutation(() => reopenStaffTask(taskId, body)),
-        newKey: newIdempotencyKey,
-      });
-      showRegistrationToast(`Reopened "${detail.task.title}".`);
-      await syncPatientAfterTask(detail.task.patient_id, reopenPatientId);
-    } catch (error) {
-      reportFailure(error);
-      if (reopenPatientId !== null && current?.patientId === reopenPatientId) {
-        void openPatientCard();
-      }
-    }
-  }
-
-  async function startCancelTask(task: StaffTaskPayload): Promise<void> {
-    registrationToast = null;
-    const reopenPatientId = patientView?.registration.patient_id ?? null;
-    if (reopenPatientId !== null) closePatientCard();
-    try {
-      const detail = await runCancelTask({
-        task,
-        menu: shell,
-        cancel: (taskId, body) => runTaskMutation(() => cancelStaffTask(taskId, body)),
-        newKey: newIdempotencyKey,
-      });
-      showRegistrationToast(`Cancelled "${detail.task.title}".`);
-      await syncPatientAfterTask(detail.task.patient_id, reopenPatientId);
-    } catch (error) {
-      reportFailure(error);
-      if (reopenPatientId !== null && current?.patientId === reopenPatientId) {
-        void openPatientCard();
-      }
-    }
-  }
+  const {
+    open: openTasks,
+    switchTab: switchTasksTab,
+    openPatient: openTaskPatient,
+    startNew: startNewTask,
+    startReassign: startReassignTask,
+    startSnooze: startSnoozeTask,
+    startComplete: startCompleteTask,
+    startReopen: startReopenTask,
+    startCancel: startCancelTask,
+  } = tasksController;
 
   async function openPatientCard(): Promise<void> {
     registrationToast = null;
@@ -1976,102 +1754,35 @@
     }
   }
 
-  async function openPatientMergePreview(sourcePatientId: string, targetPatientId: string): Promise<void> {
-    registrationToast = null;
-    closeOtherCards('patientMerge');
-    stepPatientMerge({ type: 'open' });
-    const token = patientMergeCard.token;
-    try {
-      const preview = await previewPatientMerge({
-        source_patient_id: sourcePatientId,
-        target_patient_id: targetPatientId,
-      });
-      if (!isLive(patientMergeCard, token)) return;
-      stepPatientMerge({ type: 'loaded', token, view: { preview, error: null } });
-    } catch (error) {
-      const live = isLive(patientMergeCard, token);
-      stepPatientMerge({ type: 'failed', token });
-      if (live) reportFailure(error);
-    }
-  }
-
-  async function startPatientMerge(): Promise<void> {
-    const source = current;
-    if (source === null) return;
-    closePatientCard();
-    registrationToast = null;
-    try {
-      const query = (await shell.input('Find duplicate patient to merge with')).trim();
-      if (query === '') {
-        showRegistrationToast('Enter a patient name to search.');
-        return;
-      }
-      const matches = await shell.wait(searchPeople(query, 8));
-      const candidates = matches.filter((person) => person.patient_id !== source.patientId);
-      if (candidates.length === 0) {
-        showRegistrationToast(`No other active patient matched "${query}".`);
-        return;
-      }
-      const options = candidates.map((person, index): SelectOption => {
-        const meta = [person.birth_date, person.chart_number ? `Chart ${person.chart_number}` : null]
-          .filter((item): item is string => item !== null && item !== '')
-          .join(' · ');
-        const option: SelectOption = {
-          id: person.patient_id,
-          label: person.display_name,
-          glyph: 'user',
-        };
-        if (meta !== '') option.description = meta;
-        if (index < 9) option.key = String(index + 1);
-        return option;
-      });
-      const picked = await shell.select(options, { prompt: 'Choose patient to merge with' });
-      if (typeof picked !== 'string') return;
-      await openPatientMergePreview(source.patientId, picked);
-    } catch (error) {
-      if (error instanceof MenuCancel) return;
-      reportFailure(error);
-    }
-  }
-
-  async function swapPatientMergeDirection(): Promise<void> {
-    const shown = patientMergeView;
-    if (shown === null || isPosting(patientMergeCard)) return;
-    await openPatientMergePreview(shown.preview.target.patient_id, shown.preview.source.patient_id);
-  }
-
-  async function confirmPatientMerge(reason: string): Promise<void> {
-    const shown = patientMergeView;
-    const posting = beginPost(patientMergeCard);
-    if (shown === null || posting === null) return;
-    patientMergeCard = posting;
-    const token = posting.token;
-    const sourceName = shown.preview.source.display_name;
-    try {
-      const result = await mergePatients({
-        idempotency_key: newIdempotencyKey(),
-        source_patient_id: shown.preview.source.patient_id,
-        target_patient_id: shown.preview.target.patient_id,
-        reason,
-      });
-      if (!isLive(patientMergeCard, token)) return;
-      closePatientMerge();
+  const patientMergeController = createPatientMergeController({
+    getCard: () => patientMergeCard,
+    setCard: (next) => {
+      patientMergeCard = next;
+    },
+    step: stepPatientMerge,
+    close: closePatientMerge,
+    closeOtherCards: () => closeOtherCards('patientMerge'),
+    closePatientCard,
+    getCurrentPatient: () => current,
+    getPrivacy: () => privacy,
+    clearToast: () => {
+      registrationToast = null;
+    },
+    showToast: showRegistrationToast,
+    bumpAfterMerge: () => {
       formsStamp += 1;
       recallStamp += 1;
-      await openMergedTargetPatient(result.target_patient_id);
-      showRegistrationToast(
-        `Merged ${displayName(sourceName, privacy)} into ${displayName(result.target_display_name, privacy)}`,
-      );
-    } catch (error) {
-      if (!isLive(patientMergeCard, token)) return;
-      patientMergeCard = release(patientMergeCard, token);
-      stepPatientMerge({
-        type: 'settled',
-        token,
-        view: { ...shown, error: failureText(error) },
-      });
-    }
-  }
+    },
+    openMergedTargetPatient,
+    menu: shell,
+    reportFailure,
+  });
+
+  const {
+    start: startPatientMerge,
+    swapDirection: swapPatientMergeDirection,
+    confirm: confirmPatientMerge,
+  } = patientMergeController;
 
   function closeLedger(): void {
     closedStatementThrough = null;

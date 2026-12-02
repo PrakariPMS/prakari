@@ -1,4 +1,4 @@
-import type { CardName } from '../keyOwner.ts';
+import { CARD_TITLES, type CardName } from '../cards.ts';
 import { SHIPPED_SHORTCUTS, normalizeChord, type ShortcutPlatform, type ShortcutScope } from './shortcuts.ts';
 
 export type KeyHintItem = {
@@ -35,26 +35,6 @@ export type ViewKeyHintsInput = {
   menuRows: readonly MenuHintRow[];
   rootRows: readonly MenuHintRow[];
   platform: ShortcutPlatform;
-};
-
-const CARD_TITLES: Readonly<Record<CardName, string>> = {
-  patient: 'Patient card',
-  ledger: 'Ledger',
-  daySheet: 'Day sheet',
-  claims: 'Claims',
-  reviews: 'Break-glass reviews',
-  reports: 'Reports',
-  estimate: 'Treatment estimate',
-  goodFaith: 'Good faith estimate',
-  waitlist: 'Waitlist',
-  export: 'Practice export',
-  recordBundle: 'Record bundle',
-  intakeRequests: 'Intake requests',
-  apiClients: 'API clients',
-  integrations: 'Integrations',
-  perioHistory: 'Perio history',
-  patientMerge: 'Merge patient',
-  tasks: 'Staff tasks',
 };
 
 const KEY_GLYPHS: Readonly<Record<string, string>> = {
