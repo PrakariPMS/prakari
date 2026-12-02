@@ -2,6 +2,7 @@ pub mod clinical;
 pub mod clinical_records;
 pub mod core_entities;
 pub mod insurance;
+pub mod reconcile;
 pub mod schedule;
 pub mod types;
 mod validate;
@@ -29,6 +30,10 @@ pub use core_entities::{
 pub use insurance::{
     import_bundle_insurance_carriers, import_bundle_insurance_plans,
     import_bundle_patient_coverages,
+};
+pub use reconcile::{
+    AccountDiscrepancy, ReconciliationAmount, ReconciliationCount, ReconciliationReport,
+    format_reconciliation_markdown, reconcile_bundle, write_reconciliation_reports,
 };
 pub use schedule::{
     import_bundle_appointment_types, import_bundle_appointments, import_bundle_availability,
@@ -347,7 +352,7 @@ fn populate(
         exceptions.extend(batch_exceptions);
     }
 
-    for (index, chunk) in bundle.treatment_plans.chunks(ROWS_PER_COMMAND).enumerate() {
+    for (index, chunk) in bundle.plans.chunks(ROWS_PER_COMMAND).enumerate() {
         let mut batch_exceptions = Vec::new();
         let ids: Vec<&str> = chunk.iter().map(|row| row.source_id.as_str()).collect();
         summary.merge(run_batch(

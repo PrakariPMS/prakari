@@ -27,6 +27,14 @@ pub(crate) fn count_all(db: &Db) -> rusqlite::Result<i64> {
         .query_row("SELECT COUNT(*) FROM treatment_plan", [], |row| row.get(0))
 }
 
+pub(crate) fn count_active_plans(db: &Db) -> rusqlite::Result<i64> {
+    db.conn().query_row(
+        "SELECT COUNT(DISTINCT plan_id) FROM treatment_plan_version WHERE status = ?1",
+        [PlanVersionState::Current.as_str()],
+        |row| row.get(0),
+    )
+}
+
 pub(crate) fn replay(db: &Db, plan_id: &str) -> rusqlite::Result<Option<PlanProjection>> {
     read_stream(db, StreamType::TreatmentPlan, plan_id)?
         .iter()

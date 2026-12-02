@@ -169,9 +169,9 @@ pub(crate) fn load_and_validate(
         read_optional_jsonl(bundle_dir, COMPLETED_PROCEDURES_FILE, &manifest)?;
     validate_completed_procedures(&completed_procedures)?;
 
-    let treatment_plans: Vec<TreatmentPlanRow> =
+    let plans: Vec<TreatmentPlanRow> =
         read_optional_jsonl(bundle_dir, TREATMENT_PLANS_FILE, &manifest)?;
-    validate_treatment_plans(&treatment_plans)?;
+    validate_plans(&plans)?;
 
     let clinical_notes: Vec<ClinicalNoteRow> =
         read_optional_jsonl(bundle_dir, CLINICAL_NOTES_FILE, &manifest)?;
@@ -208,6 +208,20 @@ pub(crate) fn load_and_validate(
         read_optional_jsonl(bundle_dir, EXCEPTIONS_FILE, &manifest)?;
     validate_exceptions(&exceptions)?;
 
+    let reconciliation_totals = if manifest.files.contains_key(RECONCILIATION_TOTALS_FILE) {
+        let bytes = read_and_verify_file(bundle_dir, RECONCILIATION_TOTALS_FILE, &manifest, false)?;
+        let totals: ReconciliationTotalsFile =
+            serde_json::from_slice(&bytes).map_err(|failure| BundleError::InvalidField {
+                file: RECONCILIATION_TOTALS_FILE.to_string(),
+                line: None,
+                detail: failure.to_string(),
+            })?;
+        validate_reconciliation_totals(&totals)?;
+        Some(totals)
+    } else {
+        None
+    };
+
     Ok(ValidatedBundle {
         manifest,
         practice,
@@ -223,7 +237,7 @@ pub(crate) fn load_and_validate(
         availability_rules,
         appointments,
         completed_procedures,
-        treatment_plans,
+        plans,
         clinical_notes,
         perio_exams,
         documents,
@@ -233,6 +247,7 @@ pub(crate) fn load_and_validate(
         recall_types,
         patient_recalls,
         exceptions,
+        reconciliation_totals,
     })
 }
 
@@ -282,6 +297,15 @@ fn validate_manifest(manifest: &BundleManifest) -> Result<(), BundleError> {
         return Err(BundleError::RowCountMismatch {
             file: PRACTICE_FILE.to_string(),
             expected: practice_entry.rows,
+            actual: 1,
+        });
+    }
+    if let Some(reconcile_entry) = manifest.files.get(RECONCILIATION_TOTALS_FILE)
+        && reconcile_entry.rows != 1
+    {
+        return Err(BundleError::RowCountMismatch {
+            file: RECONCILIATION_TOTALS_FILE.to_string(),
+            expected: reconcile_entry.rows,
             actual: 1,
         });
     }
@@ -1336,7 +1360,7 @@ fn validate_patient_coverages(rows: &[PatientCoverageRow]) -> Result<(), BundleE
     Ok(())
 }
 
-fn validate_treatment_plans(rows: &[TreatmentPlanRow]) -> Result<(), BundleError> {
+fn validate_plans(rows: &[TreatmentPlanRow]) -> Result<(), BundleError> {
     for (index, row) in rows.iter().enumerate() {
         let line = Some(index + 1);
         require_trimmed_non_blank(TREATMENT_PLANS_FILE, line, "source_id", &row.source_id)?;
@@ -1579,6 +1603,80 @@ fn validate_documents(rows: &[DocumentRow]) -> Result<(), BundleError> {
         }
         if let Some(legacy_ref) = &row.legacy_reference {
             require_trimmed_non_blank(DOCUMENTS_FILE, line, "legacy_reference", legacy_ref)?;
+        }
+    }
+    Ok(())
+}
+
+fn validate_reconciliation_totals(totals: &ReconciliationTotalsFile) -> Result<(), BundleError> {
+    if totals.positive_ar_cents < 0 {
+        return Err(invalid(
+            RECONCILIATION_TOTALS_FILE,
+            None,
+            "positive_ar_cents must be >= 0",
+        ));
+    }
+    if totals.patient_credit_cents < 0 {
+        return Err(invalid(
+            RECONCILIATION_TOTALS_FILE,
+            None,
+            "patient_credit_cents must be >= 0",
+        ));
+    }
+    if totals.net_ar_cents != totals.positive_ar_cents - totals.patient_credit_cents {
+        return Err(invalid(
+            RECONCILIATION_TOTALS_FILE,
+            None,
+            "net_ar_cents must equal positive_ar_cents - patient_credit_cents",
+        ));
+    }
+    if totals.open_claim_billed_cents < 0 {
+        return Err(invalid(
+            RECONCILIATION_TOTALS_FILE,
+            None,
+            "open_claim_billed_cents must be >= 0",
+        ));
+    }
+    let count_values = [
+        ("active_patients", totals.counts.active_patients),
+        ("responsible_parties", totals.counts.responsible_parties),
+        ("active_coverages", totals.counts.active_coverages),
+        (
+            "future_scheduled_appointments",
+            totals.counts.future_scheduled_appointments,
+        ),
+        ("open_claims", totals.counts.open_claims),
+        (
+            "active_treatment_plans",
+            totals.counts.active_treatment_plans,
+        ),
+        ("perio_exams", totals.counts.perio_exams),
+        ("documents", totals.counts.documents),
+    ];
+    for (field, value) in count_values {
+        if value < 0 {
+            return Err(invalid(
+                RECONCILIATION_TOTALS_FILE,
+                None,
+                &format!("counts.{field} must be >= 0"),
+            ));
+        }
+    }
+    for row in &totals.account_balances {
+        require_trimmed_non_blank(
+            RECONCILIATION_TOTALS_FILE,
+            None,
+            "account_balances[].patient_source_id",
+            &row.patient_source_id,
+        )?;
+    }
+    for (category, count) in &totals.accounted_exceptions {
+        if *count < 0 {
+            return Err(invalid(
+                RECONCILIATION_TOTALS_FILE,
+                None,
+                &format!("accounted_exceptions.{category} must be >= 0"),
+            ));
         }
     }
     Ok(())

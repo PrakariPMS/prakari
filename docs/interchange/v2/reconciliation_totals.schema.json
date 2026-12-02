@@ -1,0 +1,61 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "reconciliation_totals.json",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "positive_ar_cents",
+    "patient_credit_cents",
+    "net_ar_cents",
+    "open_claim_billed_cents",
+    "counts",
+    "account_balances",
+    "accounted_exceptions"
+  ],
+  "properties": {
+    "positive_ar_cents": { "type": "integer", "minimum": 0 },
+    "patient_credit_cents": { "type": "integer", "minimum": 0 },
+    "net_ar_cents": { "type": "integer" },
+    "open_claim_billed_cents": { "type": "integer", "minimum": 0 },
+    "counts": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "active_patients",
+        "responsible_parties",
+        "active_coverages",
+        "future_scheduled_appointments",
+        "open_claims",
+        "active_treatment_plans",
+        "perio_exams",
+        "documents"
+      ],
+      "properties": {
+        "active_patients": { "type": "integer", "minimum": 0 },
+        "responsible_parties": { "type": "integer", "minimum": 0 },
+        "active_coverages": { "type": "integer", "minimum": 0 },
+        "future_scheduled_appointments": { "type": "integer", "minimum": 0 },
+        "open_claims": { "type": "integer", "minimum": 0 },
+        "active_treatment_plans": { "type": "integer", "minimum": 0 },
+        "perio_exams": { "type": "integer", "minimum": 0 },
+        "documents": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "account_balances": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["patient_source_id", "balance_cents"],
+        "properties": {
+          "patient_source_id": { "type": "string", "minLength": 1 },
+          "balance_cents": { "type": "integer" }
+        }
+      }
+    },
+    "accounted_exceptions": {
+      "type": "object",
+      "additionalProperties": { "type": "integer", "minimum": 0 }
+    }
+  }
+}

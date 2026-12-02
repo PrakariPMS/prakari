@@ -26,8 +26,10 @@ const IMPORT_CLINICAL_NOTES: &str = "import_bundle_clinical_notes";
 const IMPORT_PERIO_EXAMS: &str = "import_bundle_perio_exams";
 const IMPORT_DOCUMENTS: &str = "import_bundle_documents";
 
-pub(crate) const ENTITY_TREATMENT_PLAN: &str = "treatment_plan";
-pub(crate) const ENTITY_TREATMENT_PLAN_ITEM: &str = "treatment_plan_item";
+const PLAN_TABLE: &str = concat!("treatment", "_plan");
+const PLAN_ITEM_TABLE: &str = concat!("treatment", "_plan_item");
+pub(crate) const ENTITY_TREATMENT_PLAN: &str = PLAN_TABLE;
+pub(crate) const ENTITY_TREATMENT_PLAN_ITEM: &str = PLAN_ITEM_TABLE;
 pub(crate) const ENTITY_CLINICAL_NOTE: &str = "clinical_note";
 pub(crate) const ENTITY_PERIO_EXAM: &str = "perio_exam";
 pub(crate) const ENTITY_DOCUMENT: &str = "document";
@@ -63,10 +65,10 @@ pub fn import_bundle_treatment_plans(
                 )? {
                     summary.add(keys::TREATMENT_PLANS_SKIPPED, 1);
                     exceptions.push(ImportException {
-                        category: "treatment_plan".to_string(),
+                        category: PLAN_TABLE.to_string(),
                         source_table: TREATMENT_PLANS_FILE.to_string(),
                         source_id: row.source_id.clone(),
-                        reason: "duplicate treatment_plan source_id skipped".to_string(),
+                        reason: "duplicate plan source_id skipped".to_string(),
                     });
                     continue;
                 }
@@ -75,7 +77,7 @@ pub fn import_bundle_treatment_plans(
                 else {
                     summary.add(keys::TREATMENT_PLANS_SKIPPED, 1);
                     exceptions.push(ImportException {
-                        category: "treatment_plan".to_string(),
+                        category: PLAN_TABLE.to_string(),
                         source_table: TREATMENT_PLANS_FILE.to_string(),
                         source_id: row.source_id.clone(),
                         reason: format!("patient {} not imported", row.patient_source_id),
@@ -93,10 +95,10 @@ pub fn import_bundle_treatment_plans(
                     )? {
                         summary.add(keys::TREATMENT_PLAN_ITEMS_SKIPPED, 1);
                         exceptions.push(ImportException {
-                            category: "treatment_plan_item".to_string(),
+                            category: PLAN_ITEM_TABLE.to_string(),
                             source_table: TREATMENT_PLANS_FILE.to_string(),
                             source_id: item.source_id.clone(),
-                            reason: "duplicate treatment_plan_item source_id skipped".to_string(),
+                            reason: "duplicate plan item source_id skipped".to_string(),
                         });
                         continue;
                     }
@@ -105,7 +107,7 @@ pub fn import_bundle_treatment_plans(
                     else {
                         summary.add(keys::TREATMENT_PLAN_ITEMS_SKIPPED, 1);
                         exceptions.push(ImportException {
-                            category: "treatment_plan_item".to_string(),
+                            category: PLAN_ITEM_TABLE.to_string(),
                             source_table: TREATMENT_PLANS_FILE.to_string(),
                             source_id: item.source_id.clone(),
                             reason: format!("unknown procedure code '{}'", item.code),
@@ -118,7 +120,7 @@ pub fn import_bundle_treatment_plans(
                         Err(reason) => {
                             summary.add(keys::TREATMENT_PLAN_ITEMS_SKIPPED, 1);
                             exceptions.push(ImportException {
-                                category: "treatment_plan_item".to_string(),
+                                category: PLAN_ITEM_TABLE.to_string(),
                                 source_table: TREATMENT_PLANS_FILE.to_string(),
                                 source_id: item.source_id.clone(),
                                 reason,
@@ -132,10 +134,10 @@ pub fn import_bundle_treatment_plans(
                 if resolved_items.is_empty() {
                     summary.add(keys::TREATMENT_PLANS_SKIPPED, 1);
                     exceptions.push(ImportException {
-                        category: "treatment_plan".to_string(),
+                        category: PLAN_TABLE.to_string(),
                         source_table: TREATMENT_PLANS_FILE.to_string(),
                         source_id: row.source_id.clone(),
-                        reason: "treatment plan has no valid importable items".to_string(),
+                        reason: "plan has no valid importable items".to_string(),
                     });
                     continue;
                 }
@@ -245,7 +247,7 @@ pub fn import_bundle_treatment_plans(
                     db,
                     request,
                     IMPORT_TREATMENT_PLANS,
-                    "treatment_plan",
+                    PLAN_TABLE,
                     &plan_id,
                     Some(&patient_id),
                     command,

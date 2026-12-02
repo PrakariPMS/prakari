@@ -31,6 +31,8 @@ A `v2` bundle is a UTF-8 directory containing:
   20. `recall_types.jsonl`
   21. `patient_recalls.jsonl`
   22. `exceptions.jsonl`
+- Optional pre-cutover summary (`v2`):
+  - `reconciliation_totals.json` — expected source financial totals (positive AR, patient credit, net AR, open claim billed cents, per-account balances), operational counts, and accounted exception counts verified by `prakari-admin reconcile --db <file> --from <bundle-dir>`.
 
 ## Validation guarantees
 

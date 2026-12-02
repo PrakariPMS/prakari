@@ -65,7 +65,10 @@ const API_POST_COMMAND_UNDOABLE_READS: [&str; 3] = [
     "reader_can_undo_creating_command",
 ];
 const API_REPORT_READS: [&str; 1] = ["read_for_audit"];
-const API_EXPORT_READS: [&str; 1] = ["accounts_receivable_by_responsible_unaudited"];
+const API_EXPORT_READS: [&str; 2] = [
+    "accounts_receivable_by_responsible_unaudited",
+    "reconcile_bundle",
+];
 const API_SOURCES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/api/src");
 const COMMAND_RUNNER_SOURCE: &str = "commands.rs";
 const SOURCES_OUTSIDE_THE_DOMAIN: &[&str] =

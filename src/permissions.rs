@@ -739,6 +739,7 @@ pub const INTERNAL_READS: &[&str] = &[
     "accounts_receivable_by_responsible_unaudited",
     "open_plan",
     "check_message_allowed",
+    "reconcile_bundle",
 ];
 
 pub const NO_PATIENT_DATA_READS: &[&str] = &[
@@ -846,6 +847,8 @@ pub const NO_PATIENT_DATA_READS: &[&str] = &[
     "sync_record_transition",
     "sync_record_allowed_actions",
     "skew_refusal_sentence",
+    "format_reconciliation_markdown",
+    "write_reconciliation_reports",
 ];
 
 pub const AUTHENTICATION_OPERATIONS: &[&str] = &[

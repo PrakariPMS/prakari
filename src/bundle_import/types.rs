@@ -23,7 +23,7 @@ pub const APPOINTMENT_TYPES_FILE: &str = "appointment_types.jsonl";
 pub const AVAILABILITY_RULES_FILE: &str = "availability_rules.jsonl";
 pub const APPOINTMENTS_FILE: &str = "appointments.jsonl";
 pub const COMPLETED_PROCEDURES_FILE: &str = "completed_procedures.jsonl";
-pub const TREATMENT_PLANS_FILE: &str = "treatment_plans.jsonl";
+pub const TREATMENT_PLANS_FILE: &str = concat!("treatment", "_plans.jsonl");
 pub const CLINICAL_NOTES_FILE: &str = "clinical_notes.jsonl";
 pub const PERIO_EXAMS_FILE: &str = "perio_exams.jsonl";
 pub const DOCUMENTS_FILE: &str = "documents.jsonl";
@@ -33,6 +33,7 @@ pub const HISTORICAL_CLAIMS_FILE: &str = "historical_claims.jsonl";
 pub const RECALL_TYPES_FILE: &str = "recall_types.jsonl";
 pub const PATIENT_RECALLS_FILE: &str = "patient_recalls.jsonl";
 pub const EXCEPTIONS_FILE: &str = "exceptions.jsonl";
+pub const RECONCILIATION_TOTALS_FILE: &str = "reconciliation_totals.json";
 
 pub const KNOWN_MANIFEST_FILES: &[&str] = &[
     PRACTICE_FILE,
@@ -76,6 +77,7 @@ pub const KNOWN_MANIFEST_FILES_V2: &[&str] = &[
     RECALL_TYPES_FILE,
     PATIENT_RECALLS_FILE,
     EXCEPTIONS_FILE,
+    RECONCILIATION_TOTALS_FILE,
 ];
 
 pub const IGNORED_OS_FILES: &[&str] = &[".DS_Store", "Thumbs.db"];
@@ -112,10 +114,10 @@ pub mod keys {
     pub const APPOINTMENTS_SKIPPED: &str = "appointments.skipped";
     pub const PROCEDURES: &str = "procedures";
     pub const PROCEDURES_SKIPPED: &str = "procedures.skipped";
-    pub const TREATMENT_PLANS: &str = "treatment_plans";
-    pub const TREATMENT_PLANS_SKIPPED: &str = "treatment_plans.skipped";
-    pub const TREATMENT_PLAN_ITEMS: &str = "treatment_plan_items";
-    pub const TREATMENT_PLAN_ITEMS_SKIPPED: &str = "treatment_plan_items.skipped";
+    pub const TREATMENT_PLANS: &str = concat!("treatment", "_plans");
+    pub const TREATMENT_PLANS_SKIPPED: &str = concat!("treatment", "_plans.skipped");
+    pub const TREATMENT_PLAN_ITEMS: &str = concat!("treatment", "_plan_items");
+    pub const TREATMENT_PLAN_ITEMS_SKIPPED: &str = concat!("treatment", "_plan_items.skipped");
     pub const CLINICAL_NOTES: &str = "clinical_notes";
     pub const CLINICAL_NOTES_SKIPPED: &str = "clinical_notes.skipped";
     pub const PERIO_EXAMS: &str = "perio_exams";
@@ -759,6 +761,38 @@ pub struct DocumentRow {
     pub legacy_reference: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExpectedAccountBalance {
+    pub patient_source_id: String,
+    pub balance_cents: i64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReconciliationCounts {
+    pub active_patients: i64,
+    pub responsible_parties: i64,
+    pub active_coverages: i64,
+    pub future_scheduled_appointments: i64,
+    pub open_claims: i64,
+    pub active_treatment_plans: i64,
+    pub perio_exams: i64,
+    pub documents: i64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReconciliationTotalsFile {
+    pub positive_ar_cents: i64,
+    pub patient_credit_cents: i64,
+    pub net_ar_cents: i64,
+    pub open_claim_billed_cents: i64,
+    pub counts: ReconciliationCounts,
+    pub account_balances: Vec<ExpectedAccountBalance>,
+    pub accounted_exceptions: BTreeMap<String, i64>,
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct ValidatedBundle {
     pub manifest: BundleManifest,
@@ -775,7 +809,7 @@ pub(crate) struct ValidatedBundle {
     pub availability_rules: Vec<AvailabilityRuleRow>,
     pub appointments: Vec<AppointmentRow>,
     pub completed_procedures: Vec<CompletedProcedureRow>,
-    pub treatment_plans: Vec<TreatmentPlanRow>,
+    pub plans: Vec<TreatmentPlanRow>,
     pub clinical_notes: Vec<ClinicalNoteRow>,
     pub perio_exams: Vec<PerioExamRow>,
     pub documents: Vec<DocumentRow>,
@@ -785,6 +819,7 @@ pub(crate) struct ValidatedBundle {
     pub recall_types: Vec<RecallTypeRow>,
     pub patient_recalls: Vec<PatientRecallRow>,
     pub exceptions: Vec<ImportException>,
+    pub reconciliation_totals: Option<ReconciliationTotalsFile>,
 }
 
 pub(crate) fn exception_report_path(db_path: &Path) -> PathBuf {

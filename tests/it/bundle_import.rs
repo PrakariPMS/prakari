@@ -1836,6 +1836,7 @@ fn v2_json_schemas_match_rust_bundle_types_and_reject_unknown_properties() {
         "recall_types.schema.json",
         "patient_recalls.schema.json",
         "exceptions.schema.json",
+        "reconciliation_totals.schema.json",
     ]
     .into_iter()
     .collect();
@@ -2012,6 +2013,34 @@ fn v2_json_schemas_match_rust_bundle_types_and_reject_unknown_properties() {
         })
         .unwrap(),
         "documents.schema.json",
+    );
+
+    let rec_schema = load_v2("reconciliation_totals.schema.json");
+    assert_object_schema_matches_value(
+        &rec_schema,
+        &serde_json::to_value(ReconciliationTotalsFile {
+            positive_ar_cents: 10000,
+            patient_credit_cents: 2500,
+            net_ar_cents: 7500,
+            open_claim_billed_cents: 5000,
+            counts: ReconciliationCounts {
+                active_patients: 2,
+                responsible_parties: 1,
+                active_coverages: 1,
+                future_scheduled_appointments: 1,
+                open_claims: 1,
+                active_treatment_plans: 1,
+                perio_exams: 1,
+                documents: 1,
+            },
+            account_balances: vec![ExpectedAccountBalance {
+                patient_source_id: "p1".into(),
+                balance_cents: 10000,
+            }],
+            accounted_exceptions: BTreeMap::from([("patient".into(), 1)]),
+        })
+        .unwrap(),
+        "reconciliation_totals.schema.json",
     );
 }
 
@@ -2812,4 +2841,180 @@ fn v2_bundle_imports_treatment_plans_clinical_notes_perio_exams_and_documents() 
     assert!(tsv.contains("tpi_missing_code"));
     assert!(tsv.contains("invalid furcation"));
     assert!(tsv.contains("doc3_dup_path"));
+}
+
+#[test]
+fn v2_reconciliation_ties_out_exact_cents_and_flags_one_cent_discrepancy() {
+    let temp = dir("v2_reconcile");
+    let bundle_dir = temp.join("bundle");
+    let db_path = temp.join("office.sqlite");
+
+    let mut builder = BundleBuilder::minimal_v2();
+    builder.cutoff_on = Some("2026-10-31".into());
+    builder.push_rows(
+        PATIENTS_FILE,
+        &[
+            PatientRow {
+                source_id: "p1".into(),
+                first_name: "Alice".into(),
+                last_name: "Tieout".into(),
+                preferred_name: None,
+                birth_date: Some("1985-01-01".into()),
+                sex: Some("F".into()),
+                language: Some("en".into()),
+                home_office_source_id: "o1".into(),
+                provider_of_record_source_id: None,
+                chart_number: Some("R-1".into()),
+                additional_external_ids: vec![],
+            },
+            PatientRow {
+                source_id: "p2".into(),
+                first_name: "Bob".into(),
+                last_name: "Credit".into(),
+                preferred_name: None,
+                birth_date: Some("1987-02-02".into()),
+                sex: Some("M".into()),
+                language: Some("en".into()),
+                home_office_source_id: "o1".into(),
+                provider_of_record_source_id: None,
+                chart_number: Some("R-2".into()),
+                additional_external_ids: vec![],
+            },
+        ],
+    );
+    builder.push_rows(
+        OPENING_BALANCES_FILE,
+        &[
+            OpeningBalanceRow {
+                source_id: "ob1".into(),
+                patient_source_id: "p1".into(),
+                balance_cents: 24575,
+            },
+            OpeningBalanceRow {
+                source_id: "ob2".into(),
+                patient_source_id: "p2".into(),
+                balance_cents: -5025,
+            },
+        ],
+    );
+    builder.push_rows(
+        HISTORICAL_CLAIMS_FILE,
+        &[HistoricalClaimRow {
+            source_id: "cl1".into(),
+            patient_source_id: "p1".into(),
+            carrier_name: "Alpine Dental".into(),
+            service_date: "2026-10-15".into(),
+            submitted_on: Some("2026-10-16".into()),
+            status: "sent".into(),
+            billed_cents: 18000,
+            paid_cents: 0,
+            patient_cents: 4500,
+            note: None,
+        }],
+    );
+    builder.push_rows(
+        EXCEPTIONS_FILE,
+        &[ImportException {
+            category: "deleted_patient".into(),
+            source_table: "patient".into(),
+            source_id: "p_del".into(),
+            reason: "deleted patient excluded before cutover".into(),
+        }],
+    );
+    builder.write_to(&bundle_dir);
+
+    let totals = ReconciliationTotalsFile {
+        positive_ar_cents: 24575,
+        patient_credit_cents: 5025,
+        net_ar_cents: 19550,
+        open_claim_billed_cents: 18000,
+        counts: ReconciliationCounts {
+            active_patients: 2,
+            responsible_parties: 0,
+            active_coverages: 0,
+            future_scheduled_appointments: 0,
+            open_claims: 1,
+            active_treatment_plans: 0,
+            perio_exams: 0,
+            documents: 0,
+        },
+        account_balances: vec![
+            ExpectedAccountBalance {
+                patient_source_id: "p1".into(),
+                balance_cents: 24575,
+            },
+            ExpectedAccountBalance {
+                patient_source_id: "p2".into(),
+                balance_cents: -5025,
+            },
+        ],
+        accounted_exceptions: BTreeMap::from([("deleted_patient".into(), 1)]),
+    };
+    let totals_bytes = serde_json::to_vec_pretty(&totals).unwrap();
+    fs::write(bundle_dir.join(RECONCILIATION_TOTALS_FILE), &totals_bytes).unwrap();
+    let mut manifest: BundleManifest =
+        serde_json::from_str(&fs::read_to_string(bundle_dir.join(MANIFEST_FILE)).unwrap()).unwrap();
+    manifest.files.insert(
+        RECONCILIATION_TOTALS_FILE.to_string(),
+        ManifestFileEntry {
+            sha256: sha256_hex(&totals_bytes),
+            rows: 1,
+        },
+    );
+    fs::write(
+        bundle_dir.join(MANIFEST_FILE),
+        serde_json::to_vec_pretty(&manifest).unwrap(),
+    )
+    .unwrap();
+
+    import_bundle(&bundle_dir, &db_path, test_clock()).unwrap();
+    let report = bundle_import::reconcile_bundle(&bundle_dir, &db_path, test_clock()).unwrap();
+    assert!(report.passed);
+    assert_eq!(report.positive_ar.variance_cents, 0);
+    assert_eq!(report.patient_credit.variance_cents, 0);
+    assert_eq!(report.net_ar.variance_cents, 0);
+    assert_eq!(report.open_claim_billed.variance_cents, 0);
+    assert!(report.top_account_discrepancies.is_empty());
+    assert_eq!(report.counts["active_patients"].variance, 0);
+    assert_eq!(report.counts["open_claims"].variance, 0);
+    assert_eq!(report.accounted_exceptions.get("deleted_patient"), Some(&1));
+
+    let (md_path, json_path) =
+        bundle_import::write_reconciliation_reports(&db_path, &report).unwrap();
+    let md = fs::read_to_string(&md_path).unwrap();
+    assert!(md.contains("(PASS)"));
+    assert!(md.contains("deleted_patient"));
+    let parsed_json: bundle_import::ReconciliationReport =
+        serde_json::from_str(&fs::read_to_string(&json_path).unwrap()).unwrap();
+    assert_eq!(parsed_json, report);
+
+    let mut off_by_one = totals;
+    off_by_one.positive_ar_cents += 1;
+    off_by_one.net_ar_cents += 1;
+    off_by_one.account_balances[0].balance_cents += 1;
+    let off_bytes = serde_json::to_vec_pretty(&off_by_one).unwrap();
+    fs::write(bundle_dir.join(RECONCILIATION_TOTALS_FILE), &off_bytes).unwrap();
+    manifest.files.insert(
+        RECONCILIATION_TOTALS_FILE.to_string(),
+        ManifestFileEntry {
+            sha256: sha256_hex(&off_bytes),
+            rows: 1,
+        },
+    );
+    fs::write(
+        bundle_dir.join(MANIFEST_FILE),
+        serde_json::to_vec_pretty(&manifest).unwrap(),
+    )
+    .unwrap();
+
+    let failed = bundle_import::reconcile_bundle(&bundle_dir, &db_path, test_clock()).unwrap();
+    assert!(!failed.passed);
+    assert_eq!(failed.positive_ar.variance_cents, -1);
+    assert_eq!(failed.net_ar.variance_cents, -1);
+    assert_eq!(failed.top_account_discrepancies.len(), 1);
+    assert_eq!(failed.top_account_discrepancies[0].patient_source_id, "p1");
+    assert_eq!(failed.top_account_discrepancies[0].variance_cents, -1);
+    let failed_md = bundle_import::format_reconciliation_markdown(&failed);
+    assert!(failed_md.contains("(FAIL)"));
+    assert!(failed_md.contains("`p1`"));
 }
