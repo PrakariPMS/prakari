@@ -941,7 +941,6 @@ const COLOUR_FILES = [
   'ui/src/lib/LedgerCard.svelte',
   'ui/src/lib/PatientCard.svelte',
   'ui/src/lib/Recall.svelte',
-  'ui/src/lib/ReportCard.svelte',
   'ui/src/lib/SignIn.svelte',
   'ui/src/lib/WeekView.svelte',
   'ui/src/lib/chart/Chart.svelte',

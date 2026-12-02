@@ -6,6 +6,8 @@ import type {
   ReportIndexEntryPayload,
   ReportPayload,
   ReportRowPayload,
+  SavedWorklistFiltersPayload,
+  SavedWorklistPayload,
   StaffPayload,
   ProcedureCodeSummaryPayload,
 } from '../api/types.ts';
@@ -160,6 +162,7 @@ export type ReportView = {
   entry: ReportIndexEntryPayload;
   highlightedKey: string | null;
   parent: ReportView | null;
+  savedWorklist?: SavedWorklistPayload | null;
 };
 
 export type ReportColumnView = { key: string; label: string; basis: string | null; right: boolean };
@@ -176,7 +179,32 @@ export type ReportMenu = {
   typed(prompt: string, spec: TypedSpec): Promise<string | null>;
 };
 
-export type ReportPick = { name: string; entry: ReportIndexEntryPayload } | { message: string };
+export type ReportPick =
+  | { name: string; entry: ReportIndexEntryPayload }
+  | { saved: SavedWorklistPayload; entry: ReportIndexEntryPayload }
+  | { message: string };
+
+export function filtersFromReportRequest(request: ReportRequest): SavedWorklistFiltersPayload {
+  const filters = request.filters ?? {};
+  const minDaysRaw = filters.min_days;
+  const minDays = minDaysRaw !== undefined && /^\d+$/.test(minDaysRaw) ? Number(minDaysRaw) : null;
+  return {
+    period: request.period ?? null,
+    from: request.from ?? null,
+    to: request.to ?? null,
+    office_id: filters.office_id ?? null,
+    provider_id: filters.provider_id ?? null,
+    carrier_id: filters.carrier_id ?? null,
+    appointment_type_id: filters.appointment_type_id ?? null,
+    weekday: filters.weekday ?? null,
+    patient_id: filters.patient_id ?? null,
+    user_id: filters.user_id ?? null,
+    procedure_code_id: filters.procedure_code_id ?? null,
+    min_days: minDays,
+    group_by: filters.group_by ?? null,
+    predicates: [],
+  };
+}
 
 export function exportFilename(report: ReportPayload): string {
   return report.period === null
@@ -289,17 +317,43 @@ export function reportOptions(entries: readonly ReportIndexEntryPayload[], group
     .map((entry) => ({ id: entry.name, label: entry.title, key: entry.key, glyph: 'rows', description: sentenceCase(entry.group) }));
 }
 
+const SAVED_PREFIX = 'saved:';
+
 export async function pickReport(
   menu: Pick<ReportMenu, 'wait' | 'select'>,
   read: () => Promise<ReportIndexEntryPayload[]>,
   group?: string,
+  readSaved?: () => Promise<SavedWorklistPayload[]>,
 ): Promise<ReportPick> {
-  const entries = await menu.wait(read());
+  const [entries, savedList] = await menu.wait(
+    Promise.all([read(), readSaved ? readSaved().catch(() => [] as SavedWorklistPayload[]) : Promise.resolve([] as SavedWorklistPayload[])]),
+  );
   const options = reportOptions(entries, group);
+  const matchingSaved = savedList.filter((item) => {
+    const sourceEntry = entries.find((candidate) => candidate.name === item.source_report);
+    if (sourceEntry === undefined) return false;
+    return group === undefined || group === WORKLIST_GROUP || sourceEntry.group === group;
+  });
+  for (const [index, saved] of matchingSaved.entries()) {
+    options.push({
+      id: `${SAVED_PREFIX}${saved.id}`,
+      label: saved.name,
+      key: index < OPTION_KEY_LIMIT ? String(index + 1) : undefined,
+      glyph: 'rows',
+      description: `Saved · ${saved.shared ? 'Shared' : 'Personal'} · ${saved.source_title}`,
+    });
+  }
   if (options.length === 0) return { message: group === WORKLIST_GROUP ? NO_WORKLISTS : NO_REPORTS };
   await Promise.resolve();
   const picked = await menu.select(options, { prompt: REPORTS_TITLE });
   if (typeof picked !== 'string') throw new MenuCancel();
+  if (picked.startsWith(SAVED_PREFIX)) {
+    const id = picked.slice(SAVED_PREFIX.length);
+    const saved = matchingSaved.find((candidate) => candidate.id === id);
+    const entry = saved === undefined ? undefined : entries.find((candidate) => candidate.name === saved.source_report);
+    if (saved === undefined || entry === undefined) throw new MenuCancel();
+    return { saved, entry };
+  }
   const entry = entries.find((candidate) => candidate.name === picked);
   if (entry === undefined) throw new MenuCancel();
   return { name: picked, entry };

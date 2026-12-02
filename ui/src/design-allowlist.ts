@@ -10,7 +10,6 @@ export const COLOUR_ALLOWANCE: Record<string, Allowance> = {
   'ui/src/lib/LedgerCard.svelte': { count: 2 },
   'ui/src/lib/PatientCard.svelte': { count: 2 },
   'ui/src/lib/Recall.svelte': { count: 1 },
-  'ui/src/lib/ReportCard.svelte': { count: 2 },
   'ui/src/lib/SignIn.svelte': { count: 1 },
   'ui/src/lib/WeekView.svelte': { count: 1 },
   'ui/src/lib/chart/Chart.svelte': { count: 4 },

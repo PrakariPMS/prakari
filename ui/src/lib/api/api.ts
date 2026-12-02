@@ -5,12 +5,22 @@ import type {
   AssignStaffTaskRequest,
   CancelStaffTaskRequest,
   CompleteStaffTaskRequest,
+  CreateSavedWorklistRequest,
   CreateStaffTaskRequest,
   DailyExceptionsFeedPayload,
   ExceptionKindPayload,
   ExceptionSeverityPayload,
   ExceptionThresholdPayload,
+  ExecuteWorklistBatchRequest,
+  PreviewWorklistBatchRequest,
+  RetireSavedWorklistRequest,
+  SavedWorklistPayload,
   SetExceptionThresholdsRequest,
+  SetWorklistBatchPolicyRequest,
+  UpdateSavedWorklistRequest,
+  WorklistBatchPolicyPayload,
+  WorklistBatchPreviewPayload,
+  WorklistBatchResultPayload,
   ReopenStaffTaskRequest,
   SnoozeStaffTaskRequest,
   StaffTaskDetailPayload,
@@ -2233,6 +2243,102 @@ export function saveExceptionThresholds(
   body: SetExceptionThresholdsRequest,
 ): Promise<ExceptionThresholdPayload[]> {
   return request<ExceptionThresholdPayload[]>('/api/practice/exception-thresholds', {
+    method: 'PUT',
+    body: JSON.stringify(body),
+  });
+}
+
+export function listSavedWorklists(): Promise<SavedWorklistPayload[]> {
+  return request<SavedWorklistPayload[]>('/api/worklists/saved');
+}
+
+export function createSavedWorklist(
+  body: CreateSavedWorklistRequest,
+): Promise<SavedWorklistPayload> {
+  return request<SavedWorklistPayload>('/api/worklists/saved', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  });
+}
+
+export function updateSavedWorklist(
+  worklistId: string,
+  body: UpdateSavedWorklistRequest,
+): Promise<SavedWorklistPayload> {
+  return request<SavedWorklistPayload>(`/api/worklists/saved/${encodeURIComponent(worklistId)}`, {
+    method: 'PUT',
+    body: JSON.stringify(body),
+  });
+}
+
+export function retireSavedWorklist(
+  worklistId: string,
+  body: RetireSavedWorklistRequest,
+): Promise<SavedWorklistPayload> {
+  return request<SavedWorklistPayload>(
+    `/api/worklists/saved/${encodeURIComponent(worklistId)}/retire`,
+    {
+      method: 'POST',
+      body: JSON.stringify(body),
+    },
+  );
+}
+
+export function runSavedWorklist(
+  worklistId: string,
+  drill?: string,
+): Promise<ReportPayload> {
+  const qs = drill ? `?drill=${encodeURIComponent(drill)}` : '';
+  return request<ReportPayload>(`/api/worklists/saved/${encodeURIComponent(worklistId)}/run${qs}`);
+}
+
+export async function exportSavedWorklistCsv(
+  worklistId: string,
+  drill?: string,
+): Promise<ReportCsvPayload> {
+  const query = new URLSearchParams({ format: 'csv' });
+  if (drill) query.set('drill', drill);
+  const response = await fetch(
+    `/api/worklists/saved/${encodeURIComponent(worklistId)}/run?${query.toString()}`,
+    { credentials: 'same-origin' },
+  );
+  if (!response.ok) throw await apiErrorFrom(response);
+  const csv = await response.text();
+  const countHeader = response.headers.get('x-export-row-count');
+  const rowCount = countHeader !== null && /^\d+$/.test(countHeader) ? Number(countHeader) : null;
+  return {
+    csv,
+    disposition: response.headers.get('content-disposition'),
+    rowCount,
+  };
+}
+
+export function previewWorklistBatch(
+  body: PreviewWorklistBatchRequest,
+): Promise<WorklistBatchPreviewPayload> {
+  return request<WorklistBatchPreviewPayload>('/api/worklists/batch/preview', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  });
+}
+
+export function executeWorklistBatch(
+  body: ExecuteWorklistBatchRequest,
+): Promise<WorklistBatchResultPayload> {
+  return request<WorklistBatchResultPayload>('/api/worklists/batch/execute', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  });
+}
+
+export function readWorklistBatchPolicy(): Promise<WorklistBatchPolicyPayload> {
+  return request<WorklistBatchPolicyPayload>('/api/practice/worklist-batch-policy');
+}
+
+export function saveWorklistBatchPolicy(
+  body: SetWorklistBatchPolicyRequest,
+): Promise<WorklistBatchPolicyPayload> {
+  return request<WorklistBatchPolicyPayload>('/api/practice/worklist-batch-policy', {
     method: 'PUT',
     body: JSON.stringify(body),
   });

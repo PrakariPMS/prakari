@@ -72,7 +72,14 @@
     importRemittance,
     readDaySheet,
     exportPractice,
+    createSavedWorklist,
+    executeWorklistBatch,
     exportReportCsv,
+    exportSavedWorklistCsv,
+    listSavedWorklists,
+    previewWorklistBatch,
+    retireSavedWorklist,
+    runSavedWorklist,
     readReport,
     readReportIndex,
     readFamilyStatement,
@@ -229,7 +236,14 @@
   import ExportCard from './lib/ExportCard.svelte';
   import EstimateCard from './lib/EstimateCard.svelte';
   import GoodFaithEstimateCard from './lib/GoodFaithEstimateCard.svelte';
-  import ReportCard from './lib/ReportCard.svelte';
+  import ReportCard, { type SaveWorklistDraft } from './lib/ReportCard.svelte';
+  import WorklistBatchDrawer from './lib/WorklistBatchDrawer.svelte';
+  import {
+    closedBatchDrawer,
+    transition as stepBatchDrawer,
+    type BatchDrawerEvent,
+    type BatchDrawerState,
+  } from './lib/worklistBatchState';
   import { noChartText } from './lib/chart/noChart';
   import { PROMPT_GIVE_GOOD_FAITH, confirmSentence, gaveToast, keyRefusal, type GoodFaithView } from './lib/menu/goodFaith';
   import {
@@ -295,7 +309,7 @@
   } from './lib/exceptionsCardState';
   import type { ExceptionsBadgeCounts } from './lib/menu/exceptions';
   import { DaySheetRefused, daySheetOffice } from './lib/menu/daySheet';
-  import { CLOSE_HISTORY_ENTRY, MONTH_CLOSE_ENTRY, NOTHING_TO_OPEN, NO_PATIENT_ON_ROW, WORKLIST_GROUP, dispositionFilename, downloadCsv, drillRequest, exportFilename, exportToast, highlightedReportRow, keepHighlight, openingRequest, pickFilter, pickPeriod, pickReport, reportFilterable, reportParams, reportRowActions, stepReportHighlight } from './lib/menu/reports';
+  import { CLOSE_HISTORY_ENTRY, MONTH_CLOSE_ENTRY, NOTHING_TO_OPEN, NO_PATIENT_ON_ROW, WORKLIST_GROUP, dispositionFilename, downloadCsv, drillRequest, exportFilename, exportToast, filtersFromReportRequest, highlightedReportRow, keepHighlight, openingRequest, pickFilter, pickPeriod, pickReport, reportFilterable, reportParams, reportRowActions, stepReportHighlight } from './lib/menu/reports';
   import type { ReportRequest, ReportView } from './lib/menu/reports';
   import { DayEndRefused, booksClosed, booksReopened, depositPosted, runClosePeriod, runDeposit, runReopen } from './lib/menu/dayEnd';
   import { runImportRemittance } from './lib/menu/remittance';
@@ -339,7 +353,7 @@
   } from './lib/tasksCardState';
   import { TaskFlowStopped } from './lib/menu/tasks';
   import { failureText } from './lib/failureText';
-  import type { ApiClientPayload, AppointmentPayload, BreakglassReviewPayload, CreatedApiClientPayload, DaySheetPayload, FamilyStatementPayload, IntegrationPayload, LedgerPayload, ModeKind, OfficePayload, PatientClaimsPayload, PatientFormsPayload, PerioExamVersionsPayload, PracticeExportPayload, RecordBundlePayload, ReportIndexEntryPayload, RegistrationPayload, SessionPayload, StaffTaskPayload, TakePaymentRequest, WaitlistBoardPayload, WaitlistEntryPayload, WaitlistOfferPayload, WebIntakeRequestPayload } from './lib/api/types';
+  import type { ApiClientPayload, AppointmentPayload, BatchActionSpecPayload, BreakglassReviewPayload, CreatedApiClientPayload, DaySheetPayload, FamilyStatementPayload, IntegrationPayload, LedgerPayload, ModeKind, OfficePayload, PatientClaimsPayload, PatientFormsPayload, PerioExamVersionsPayload, PracticeExportPayload, RecordBundlePayload, ReportIndexEntryPayload, RegistrationPayload, SavedWorklistPayload, SessionPayload, StaffTaskPayload, TakePaymentRequest, WaitlistBoardPayload, WaitlistEntryPayload, WaitlistOfferPayload, WebIntakeRequestPayload, WorklistBatchTargetPayload } from './lib/api/types';
   import { watchIdle, type IdleWatcher } from './lib/idle';
   import LockScreen from './lib/LockScreen.svelte';
   import { clockSkewNotice, displayName, onServerNoted, serverNow, shiftDate, todayIn } from './lib/time';
@@ -1506,6 +1520,18 @@
   const canEditExceptionThresholds = $derived(
     activeOfficePerms.includes('setup.office') || sessionHeldAnywhere.includes('setup.office'),
   );
+  const canSaveWorklist = $derived(activeOfficePerms.includes('schedule.view'));
+  const canRunWorklistBatch = $derived(
+    activeOfficePerms.includes('schedule.view') &&
+      activeOfficePerms.includes('patient.view') &&
+      activeOfficePerms.includes('patient.edit'),
+  );
+  let savingWorklist = $state(false);
+  let batchDrawerState = $state.raw<BatchDrawerState>(closedBatchDrawer());
+
+  function stepBatch(event: BatchDrawerEvent): void {
+    batchDrawerState = stepBatchDrawer(batchDrawerState, event);
+  }
 
   type WaitlistView = {
     officeId: string;
@@ -2771,6 +2797,7 @@
   }
 
   function closeReport(): void {
+    stepBatch({ type: 'close' });
     reportCard = advance(reportCard, { type: 'close' });
   }
 
@@ -2894,12 +2921,45 @@
     }
   }
 
+  async function loadSavedWorklist(saved: SavedWorklistPayload, entry: ReportIndexEntryPayload, drill?: string, parent: ReportView | null = null): Promise<void> {
+    registrationToast = null;
+    closeOtherCards('reports');
+    stepReport({ type: 'open' });
+    const token = reportCard.token;
+    const wantedOffice = officeId;
+    try {
+      const [offices, report] = await shell.wait(Promise.all([listOffices(), runSavedWorklist(saved.id, drill)]));
+      if (!isLive(reportCard, token)) return;
+      if (wantedOffice !== officeId) {
+        stepReport({ type: 'failed', token });
+        return;
+      }
+      const office = daySheetOffice(offices, wantedOffice);
+      const view: ReportView = {
+        report,
+        request: { name: saved.source_report, drill },
+        timeZone: office.timezone,
+        entry,
+        highlightedKey: keepHighlight(report, null),
+        parent,
+        savedWorklist: saved,
+      };
+      stepReport({ type: 'loaded', token, view });
+    } catch (error) {
+      const live = isLive(reportCard, token);
+      stepReport({ type: 'failed', token });
+      if (live && wantedOffice === officeId) reportFailure(error);
+    }
+  }
+
   async function startReports(group?: string): Promise<void> {
     registrationToast = null;
     try {
-      const picked = await pickReport(shell, readReportIndex, group);
+      const picked = await pickReport(shell, readReportIndex, group, canSaveWorklist ? listSavedWorklists : undefined);
       if ('message' in picked) showRegistrationToast(picked.message);
-      else {
+      else if ('saved' in picked) {
+        await loadSavedWorklist(picked.saved, picked.entry);
+      } else {
         const request = openingRequest(picked.entry, current?.patientId ?? null);
         if ('message' in request) showRegistrationToast(request.message);
         else await loadReport(request, null, picked.entry);
@@ -2959,7 +3019,12 @@
   async function drillReportRow(): Promise<void> {
     const view = reportView;
     const token = highlightedReportRow(view)?.drill;
-    if (view !== null && token != null) await loadReport(drillRequest(view.request, token), view);
+    if (view === null || token == null) return;
+    if (view.savedWorklist != null) {
+      await loadSavedWorklist(view.savedWorklist, view.entry, token, view);
+    } else {
+      await loadReport(drillRequest(view.request, token), view);
+    }
   }
 
   function leaveReportDrill(): void {
@@ -2995,13 +3060,117 @@
     const token = reportCard.token;
     const wantedOffice = officeId;
     try {
-      const exported = await shell.wait(exportReportCsv(view.request.name, reportParams(view.request)));
+      const exported = await shell.wait(
+        view.savedWorklist != null
+          ? exportSavedWorklistCsv(view.savedWorklist.id, view.request.drill)
+          : exportReportCsv(view.request.name, reportParams(view.request)),
+      );
       if (!isLive(reportCard, token) || wantedOffice !== officeId) return;
       downloadCsv(exported.csv, dispositionFilename(exported.disposition) ?? exportFilename(view.report));
       showRegistrationToast(exportToast(exported.rowCount ?? view.report.rows.length));
     } catch (error) {
       if (!isLive(reportCard, token) || wantedOffice !== officeId) return;
       reportFailure(error);
+    }
+  }
+
+  async function saveCurrentAsWorklist(draft: SaveWorklistDraft): Promise<boolean> {
+    const view = reportView;
+    if (view === null || savingWorklist) return false;
+    savingWorklist = true;
+    try {
+      const baseFilters =
+        view.savedWorklist != null
+          ? view.savedWorklist.filters
+          : filtersFromReportRequest(view.request);
+      const saved = await createSavedWorklist({
+        idempotency_key: newIdempotencyKey(),
+        name: draft.name,
+        source_report: view.savedWorklist?.source_report ?? view.request.name,
+        filters: baseFilters,
+        columns: draft.columns,
+        sort_column: draft.sortColumn,
+        sort_dir: draft.sortDir,
+        shared: draft.shared,
+      });
+      showRegistrationToast(`Saved worklist "${saved.name}".`);
+      await loadSavedWorklist(saved, view.entry);
+      return true;
+    } catch (error) {
+      reportFailure(error);
+      return false;
+    } finally {
+      savingWorklist = false;
+    }
+  }
+
+  async function retireCurrentSavedWorklist(): Promise<void> {
+    const saved = reportView?.savedWorklist ?? null;
+    if (saved === null) return;
+    try {
+      await retireSavedWorklist(saved.id, { idempotency_key: newIdempotencyKey() });
+      closeReport();
+      showRegistrationToast(`Retired worklist "${saved.name}".`);
+    } catch (error) {
+      reportFailure(error);
+    }
+  }
+
+  function batchTargetForReport(view: ReportView): WorklistBatchTargetPayload {
+    if (view.savedWorklist != null) {
+      return { kind: 'saved', worklist_id: view.savedWorklist.id };
+    }
+    const baseFilters = filtersFromReportRequest(view.request);
+    return {
+      kind: 'built_in',
+      report_name: view.request.name,
+      filters: {
+        ...baseFilters,
+        office_id: baseFilters.office_id ?? officeId,
+      },
+    };
+  }
+
+  async function previewCurrentBatch(action: BatchActionSpecPayload): Promise<void> {
+    const view = reportView;
+    if (view === null) return;
+    stepBatch({ type: 'begin_preview' });
+    const token = batchDrawerState.token;
+    try {
+      const preview = await previewWorklistBatch({
+        target: batchTargetForReport(view),
+        action,
+      });
+      stepBatch({ type: 'preview_loaded', token, preview });
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 401) {
+        handle401(error);
+        return;
+      }
+      stepBatch({ type: 'preview_failed', token, message: failureText(error) });
+    }
+  }
+
+  async function executeCurrentBatch(action: BatchActionSpecPayload, previewHash: string): Promise<void> {
+    const view = reportView;
+    if (view === null) return;
+    stepBatch({ type: 'begin_execute' });
+    const token = batchDrawerState.token;
+    try {
+      const result = await executeWorklistBatch({
+        idempotency_key: newIdempotencyKey(),
+        target: batchTargetForReport(view),
+        action,
+        preview_hash: previewHash,
+      });
+      stepBatch({ type: 'execute_done', token, result });
+      showRegistrationToast(`Batch action completed (${result.succeeded} succeeded).`);
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 401) {
+        handle401(error);
+        return;
+      }
+      stepBatch({ type: 'execute_failed', token, message: failureText(error) });
     }
   }
 
@@ -4554,15 +4723,31 @@
   }
 
   function holdKeysForReport(event: KeyboardEvent): void {
+    if (
+      (fieldKind(event.target) === 'text' || event.target instanceof HTMLSelectElement) &&
+      event.key !== 'Escape'
+    ) {
+      return;
+    }
     event.preventDefault();
     event.stopPropagation();
     if (event.isComposing || event.altKey || event.metaKey || event.ctrlKey) return;
-    if (event.key === 'Escape') closeReport();
-    else if (event.key === 'j' || event.key === 'ArrowDown') moveReportHighlight(1);
+    if (event.key === 'Escape') {
+      if (batchDrawerState.phase !== 'closed') {
+        stepBatch({ type: 'close' });
+      } else {
+        closeReport();
+      }
+      return;
+    }
+    if (batchDrawerState.phase !== 'closed') return;
+    if (event.key === 'j' || event.key === 'ArrowDown') moveReportHighlight(1);
     else if (event.key === 'k' || event.key === 'ArrowUp') moveReportHighlight(-1);
     else if (event.key === 't') shell.summon('report.period');
     else if (event.key === 'f') shell.summon('report.filter');
-    else if (event.key === 'Enter') summonReportRow('drill', 'report.drill', NOTHING_TO_OPEN);
+    else if (event.key === 'b' && canRunWorklistBatch && !reportView?.report.drilled) {
+      stepBatch({ type: 'open' });
+    } else if (event.key === 'Enter') summonReportRow('drill', 'report.drill', NOTHING_TO_OPEN);
     else if (event.key === 'Backspace') shell.summon('report.back');
     else if (event.key === 'o') summonReportRow('patient', 'report.open', NO_PATIENT_ON_ROW);
     else if (event.key === 'p') shell.summon('report.print');
@@ -5202,7 +5387,34 @@
 {/if}
 
 {#if reportView !== null}
-  <ReportCard report={reportView.report} timeZone={reportView.timeZone} highlightedKey={reportView.highlightedKey} filterable={reportFilterable(reportView)} onclose={closeReport} />
+  <ReportCard
+    report={reportView.report}
+    timeZone={reportView.timeZone}
+    highlightedKey={reportView.highlightedKey}
+    filterable={reportFilterable(reportView)}
+    savedWorklist={reportView.savedWorklist ?? null}
+    canSaveWorklist={canSaveWorklist}
+    canRetireWorklist={reportView.savedWorklist != null && (reportView.savedWorklist.created_by === sessionUserId || (reportView.savedWorklist.shared && canEditExceptionThresholds))}
+    canRunBatch={canRunWorklistBatch}
+    savingWorklist={savingWorklist}
+    onclose={closeReport}
+    onexport={() => void exportCurrentReport()}
+    onsaveworklist={saveCurrentAsWorklist}
+    onretireworklist={() => void retireCurrentSavedWorklist()}
+    onopenbatch={() => stepBatch({ type: 'open' })}
+  />
+  {#if batchDrawerState.phase !== 'closed'}
+    <WorklistBatchDrawer
+      drawer={batchDrawerState}
+      sourceTitle={reportView.report.title}
+      privacy={privacy}
+      officeId={officeId}
+      onclose={() => stepBatch({ type: 'close' })}
+      onedit={() => stepBatch({ type: 'edit_config' })}
+      onpreview={(action) => void previewCurrentBatch(action)}
+      onexecute={(action, hash) => void executeCurrentBatch(action, hash)}
+    />
+  {/if}
 {/if}
 
 {#if estimateView !== null}
