@@ -14,6 +14,7 @@ mod common;
 mod communication;
 mod dhmo;
 mod estimates;
+mod exceptions;
 mod existence_leaks;
 mod export;
 mod fees;

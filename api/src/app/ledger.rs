@@ -141,6 +141,7 @@ pub(super) fn money_failure(failure: CommandError) -> ApiError {
         CommandError::RecallType(inner) => ApiError::internal(CommandError::RecallType(inner)),
         CommandError::PatientMerge(inner) => ApiError::internal(CommandError::PatientMerge(inner)),
         CommandError::Task(inner) => ApiError::internal(CommandError::Task(inner)),
+        CommandError::Exception(inner) => ApiError::internal(CommandError::Exception(inner)),
         CommandError::Database(inner) => ApiError::internal(CommandError::Database(inner)),
         CommandError::FailureNotAudited { failure, audit } => {
             ApiError::internal(CommandError::FailureNotAudited { failure, audit })

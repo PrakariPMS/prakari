@@ -899,3 +899,13 @@ pub(crate) fn first_event_time(
         )
         .optional()
 }
+
+pub(crate) fn recorded_at_of(db: &Db, event_id: &str) -> rusqlite::Result<Option<String>> {
+    db.conn()
+        .query_row(
+            "SELECT recorded_at FROM chart_event WHERE id = ?1",
+            [event_id],
+            |row| row.get(0),
+        )
+        .optional()
+}

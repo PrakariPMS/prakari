@@ -17,6 +17,7 @@ use crate::credentials::CredentialError;
 use crate::dates::SqlInstant;
 use crate::db::{Db, SYSTEM_USER_ID};
 use crate::documents::DocumentError;
+use crate::exceptions::ExceptionError;
 use crate::fee_catalog::FeeCatalogError;
 use crate::forms::FormError;
 use crate::good_faith::GoodFaithError;
@@ -261,6 +262,7 @@ pub enum CommandError {
     WebStaging(WebStagingError),
     RecallType(RecallTypeError),
     Task(TaskError),
+    Exception(ExceptionError),
     Database(rusqlite::Error),
     FailureNotAudited {
         failure: Box<CommandError>,
@@ -1194,6 +1196,7 @@ fn audit_failure(
         | CommandError::RecallType(_)
         | CommandError::PatientMerge(_)
         | CommandError::Task(_)
+        | CommandError::Exception(_)
         | CommandError::Database(_) => FailureOutcome::Failed,
     };
     let target_command_id = match &failure {

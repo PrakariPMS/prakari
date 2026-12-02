@@ -1191,3 +1191,23 @@ export type StaffTaskPayload = { id: string, practice_id: string, office_id: str
 export type StaffTaskEventPayload = { id: string, position: number, event_type: string, occurred_at: string, user_id: string, user_name: string, assigned_user_id: string | null, assigned_user_name: string | null, assigned_role_id: string | null, assigned_role_name: string | null, snoozed_until: string | null, note: string | null, };
 
 export type StaffTaskDetailPayload = { task: StaffTaskPayload, events: Array<StaffTaskEventPayload>, };
+
+export type ExceptionKindPayload = "unconfirmed_visits" | "unacknowledged_medical_alerts" | "overdue_lab_cases" | "eligibility_reverification" | "unsigned_clinical_notes" | "aged_or_denied_claims" | "overdue_payment_plans" | "integration_sync_failures" | "overdue_staff_tasks";
+
+export type ExceptionSeverityPayload = "fyi" | "important" | "urgent";
+
+export type ThresholdDirectionPayload = "lookahead" | "aging";
+
+export type ExceptionTargetKindPayload = "appointment" | "lab_case" | "note" | "claim" | "payment_plan" | "integration" | "staff_task";
+
+export type ExceptionActionPayload = "confirm_visit" | "open_schedule" | "open_chart" | "sign_note" | "open_patient" | "verify_coverage" | "open_claims" | "open_ledger" | "open_integrations" | "open_tasks" | "complete_task";
+
+export type ExceptionThresholdPayload = { kind: ExceptionKindPayload, direction: ThresholdDirectionPayload, fyi_threshold: number, important_threshold: number, urgent_threshold: number, };
+
+export type ExceptionThresholdUpdateRequest = { kind: ExceptionKindPayload, fyi_threshold: number, important_threshold: number, urgent_threshold: number, };
+
+export type SetExceptionThresholdsRequest = { idempotency_key: string, thresholds: Array<ExceptionThresholdUpdateRequest>, };
+
+export type ExceptionItemPayload = { kind: ExceptionKindPayload, severity: ExceptionSeverityPayload, summary: string, target_kind: ExceptionTargetKindPayload, target_id: string, office_id: string | null, patient_id: string | null, patient_name: string | null, chart_id: string | null, age_days: number, count: number, allowed_actions: Array<ExceptionActionPayload>, };
+
+export type DailyExceptionsFeedPayload = { thresholds: Array<ExceptionThresholdPayload>, urgent_count: number, important_count: number, fyi_count: number, items: Array<ExceptionItemPayload>, };

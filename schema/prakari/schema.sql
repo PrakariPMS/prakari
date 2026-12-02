@@ -3574,3 +3574,26 @@ BEFORE DELETE ON staff_task_event
 BEGIN
   SELECT RAISE(ABORT, 'staff task event is immutable');
 END;
+
+CREATE TABLE exception_threshold (
+  kind                 TEXT PRIMARY KEY
+                       CHECK (kind IN (
+                         'unconfirmed_visits',
+                         'unacknowledged_medical_alerts',
+                         'overdue_lab_cases',
+                         'eligibility_reverification',
+                         'unsigned_clinical_notes',
+                         'aged_or_denied_claims',
+                         'overdue_payment_plans',
+                         'integration_sync_failures',
+                         'overdue_staff_tasks'
+                       )),
+  fyi_threshold        INTEGER NOT NULL CHECK (fyi_threshold >= 0),
+  important_threshold  INTEGER NOT NULL CHECK (important_threshold >= 0),
+  urgent_threshold     INTEGER NOT NULL CHECK (urgent_threshold >= 0),
+  updated_at           TEXT NOT NULL CHECK (updated_at <> ''),
+  updated_by_user_id   TEXT NOT NULL REFERENCES user (id),
+  command_id           TEXT NOT NULL REFERENCES command (id)
+) STRICT, WITHOUT ROWID;
+CREATE INDEX exception_threshold_updated_by ON exception_threshold (updated_by_user_id);
+CREATE INDEX exception_threshold_command ON exception_threshold (command_id);

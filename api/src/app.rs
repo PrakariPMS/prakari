@@ -44,6 +44,7 @@ mod closures;
 mod coverage;
 mod day_end;
 mod documents;
+mod exceptions;
 mod fees;
 mod flow;
 mod forms;
@@ -97,6 +98,9 @@ use self::day_end::{post_close_period, post_deposit, post_reopen_period, read_da
 use self::documents::{
     document_refusal, read_chart_document_file, read_chart_documents, read_document_file,
     read_unregistered_files,
+};
+use self::exceptions::{
+    put_exception_thresholds, read_daily_exceptions, read_exception_thresholds,
 };
 use self::fees::{
     post_dhmo_plan, post_fee, post_provider_plan_network, read_fee_schedules, read_procedure_codes,
@@ -553,6 +557,11 @@ pub fn router(state: AppState, ui_directory: Option<PathBuf>) -> Router {
         )
         .route("/waitlist", get(read_waitlist).post(post_waitlist_entry))
         .route("/tasks", get(read_tasks).post(post_create_staff_task))
+        .route("/daily-exceptions", get(read_daily_exceptions))
+        .route(
+            "/practice/exception-thresholds",
+            get(read_exception_thresholds).put(put_exception_thresholds),
+        )
         .route("/tasks/{task_id}", get(read_task))
         .route("/tasks/{task_id}/assign", post(post_assign_staff_task))
         .route("/tasks/{task_id}/snooze", post(post_snooze_staff_task))
@@ -719,7 +728,7 @@ pub fn router(state: AppState, ui_directory: Option<PathBuf>) -> Router {
     }
 }
 
-const ROUTES_WITH_QUERY_STRUCT: [&str; 37] = [
+const ROUTES_WITH_QUERY_STRUCT: [&str; 38] = [
     "/api/permissions",
     "/api/people",
     "/api/persons",
@@ -748,6 +757,7 @@ const ROUTES_WITH_QUERY_STRUCT: [&str; 37] = [
     "/api/offices/{office_id}/closures/preview",
     "/api/waitlist",
     "/api/tasks",
+    "/api/daily-exceptions",
     "/api/online-booking/rules",
     "/api/online-booking/openings",
     "/api/online-booking/intake-requests",

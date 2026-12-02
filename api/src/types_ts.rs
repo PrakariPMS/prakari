@@ -163,6 +163,11 @@ use crate::payload::{
     SetReferralProviderRequest, UpdateOutgoingReferralStatusRequest,
 };
 use crate::payload::{
+    DailyExceptionsFeedPayload, ExceptionActionPayload, ExceptionItemPayload, ExceptionKindPayload,
+    ExceptionSeverityPayload, ExceptionTargetKindPayload, ExceptionThresholdPayload,
+    ExceptionThresholdUpdateRequest, SetExceptionThresholdsRequest, ThresholdDirectionPayload,
+};
+use crate::payload::{
     DeclineWebSubmissionRequest, ProcessWebSubmissionAction, ProcessWebSubmissionRequest,
     ProcessedWebSubmissionPayload, StageWebSubmissionRequest, StagedSubmissionPayload,
     SubmissionBookingRequest, WebSubmissionActionPayload, WebSubmissionKindPayload,
@@ -844,6 +849,16 @@ pub fn render() -> String {
         StaffTaskPayload::decl(&config),
         StaffTaskEventPayload::decl(&config),
         StaffTaskDetailPayload::decl(&config),
+        ExceptionKindPayload::decl(&config),
+        ExceptionSeverityPayload::decl(&config),
+        ThresholdDirectionPayload::decl(&config),
+        ExceptionTargetKindPayload::decl(&config),
+        ExceptionActionPayload::decl(&config),
+        ExceptionThresholdPayload::decl(&config),
+        ExceptionThresholdUpdateRequest::decl(&config),
+        SetExceptionThresholdsRequest::decl(&config),
+        ExceptionItemPayload::decl(&config),
+        DailyExceptionsFeedPayload::decl(&config),
     ];
     declarations
         .iter()

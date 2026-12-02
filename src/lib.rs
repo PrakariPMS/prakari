@@ -29,6 +29,7 @@ pub mod deactivation;
 pub mod demo;
 pub mod documents;
 pub mod estimates;
+pub mod exceptions;
 pub mod fee_catalog;
 pub mod forms;
 mod frequency_limit;

@@ -1837,6 +1837,10 @@ fn query_routes(ids: &DemoIds) -> Vec<(&'static str, String)> {
         ("WaitlistQuery", format!("/api/waitlist?{office}")),
         ("TasksQuery", format!("/api/tasks?{office}")),
         (
+            "DailyExceptionsQuery",
+            format!("/api/daily-exceptions?{office}"),
+        ),
+        (
             "PatientTasksQuery",
             format!("/api/patients/{patient}/tasks?status=open"),
         ),

@@ -31,6 +31,7 @@ mod demo;
 mod dhmo;
 mod estimates;
 mod event_store_guard;
+mod exceptions;
 mod family_statement;
 mod fees;
 mod forms;

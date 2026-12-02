@@ -1,4 +1,5 @@
 mod claims;
+mod exceptions;
 mod good_faith;
 mod hosted_replication;
 mod integrations;
@@ -20,6 +21,7 @@ mod waitlist_policy;
 mod web_staging;
 
 pub use claims::*;
+pub use exceptions::*;
 pub use good_faith::*;
 pub use hosted_replication::*;
 pub use integrations::*;
