@@ -21,12 +21,16 @@ A `v2` bundle is a UTF-8 directory containing:
   10. `availability_rules.jsonl`
   11. `appointments.jsonl`
   12. `completed_procedures.jsonl`
-  13. `opening_balances.jsonl`
-  14. `historical_ledger_lines.jsonl` (`v2`)
-  15. `historical_claims.jsonl`
-  16. `recall_types.jsonl`
-  17. `patient_recalls.jsonl`
-  18. `exceptions.jsonl`
+  13. `treatment_plans.jsonl` (`v2`)
+  14. `clinical_notes.jsonl` (`v2`)
+  15. `perio_exams.jsonl` (`v2`)
+  16. `documents.jsonl` (`v2`)
+  17. `opening_balances.jsonl`
+  18. `historical_ledger_lines.jsonl` (`v2`)
+  19. `historical_claims.jsonl`
+  20. `recall_types.jsonl`
+  21. `patient_recalls.jsonl`
+  22. `exceptions.jsonl`
 
 ## Validation guarantees
 

@@ -1826,6 +1826,10 @@ fn v2_json_schemas_match_rust_bundle_types_and_reject_unknown_properties() {
         "availability_rules.schema.json",
         "appointments.schema.json",
         "completed_procedures.schema.json",
+        "treatment_plans.schema.json",
+        "clinical_notes.schema.json",
+        "perio_exams.schema.json",
+        "documents.schema.json",
         "opening_balances.schema.json",
         "historical_ledger_lines.schema.json",
         "historical_claims.schema.json",
@@ -1926,6 +1930,88 @@ fn v2_json_schemas_match_rust_bundle_types_and_reject_unknown_properties() {
         })
         .unwrap(),
         "historical_ledger_lines.schema.json",
+    );
+
+    let tp_schema = load_v2("treatment_plans.schema.json");
+    assert_object_schema_matches_value(
+        &tp_schema,
+        &serde_json::to_value(TreatmentPlanRow {
+            source_id: "tp1".into(),
+            patient_source_id: "p1".into(),
+            label: "Active plan".into(),
+            items: vec![TreatmentPlanItemRow {
+                source_id: "tpi1".into(),
+                code: "X2000".into(),
+                phase: 1,
+                tooth: Some("14".into()),
+                surfaces: Some("MO".into()),
+                status: "accepted".into(),
+                material: Some("composite".into()),
+                alloy: None,
+            }],
+        })
+        .unwrap(),
+        "treatment_plans.schema.json",
+    );
+
+    let note_schema = load_v2("clinical_notes.schema.json");
+    assert_object_schema_matches_value(
+        &note_schema,
+        &serde_json::to_value(ClinicalNoteRow {
+            source_id: "n1".into(),
+            patient_source_id: "p1".into(),
+            authored_at: Some("2026-09-10T15:30:00Z".into()),
+            author_name: Some("Dr. Rivera".into()),
+            kind: "progress".into(),
+            body: "Patient tolerated procedure well.".into(),
+            signed: true,
+        })
+        .unwrap(),
+        "clinical_notes.schema.json",
+    );
+
+    let perio_schema = load_v2("perio_exams.schema.json");
+    assert_object_schema_matches_value(
+        &perio_schema,
+        &serde_json::to_value(PerioExamRow {
+            source_id: "pe1".into(),
+            patient_source_id: "p1".into(),
+            exam_on: "2026-05-01".into(),
+            finished: true,
+            readings: vec![PerioReadingRow {
+                tooth: 14,
+                site: "MB".into(),
+                depth_mm: Some(4),
+                recession_mm: Some(1),
+                bleeding: Some(true),
+                suppuration: Some(false),
+                mobility: Some(0),
+                furcation: None,
+                mgj_mm: Some(4),
+            }],
+        })
+        .unwrap(),
+        "perio_exams.schema.json",
+    );
+
+    let doc_schema = load_v2("documents.schema.json");
+    assert_object_schema_matches_value(
+        &doc_schema,
+        &serde_json::to_value(DocumentRow {
+            source_id: "d1".into(),
+            patient_source_id: "p1".into(),
+            kind: "radiograph".into(),
+            media_type: "image/jpeg".into(),
+            relative_path: "imported/p1/bw1.jpg".into(),
+            checksum: "a".repeat(64),
+            acquired_on: Some("2026-05-01".into()),
+            teeth: vec!["14".into()],
+            provider_source_id: None,
+            procedure_source_id: None,
+            legacy_reference: None,
+        })
+        .unwrap(),
+        "documents.schema.json",
     );
 }
 
@@ -2458,4 +2544,272 @@ fn v2_bundle_imports_positive_ar_negative_credit_and_historical_ledger_lines_wit
 
     let tsv = fs::read_to_string(&result.exception_report_path).unwrap();
     assert!(tsv.contains("hl_mix_conflict"));
+}
+
+#[test]
+fn v2_bundle_imports_treatment_plans_clinical_notes_perio_exams_and_documents() {
+    let temp = dir("v2_clinical_records");
+    let bundle_dir = temp.join("bundle");
+    let db_path = temp.join("office.sqlite");
+
+    let mut builder = BundleBuilder::minimal_v2();
+    builder.push_rows(
+        PROCEDURE_CODES_FILE,
+        &[
+            ProcedureCodeRow {
+                code: "X2000".into(),
+                chart_effect: Some("restoration".into()),
+                description: "Synthetic restoration".into(),
+            },
+            ProcedureCodeRow {
+                code: "X3000".into(),
+                chart_effect: Some("crown".into()),
+                description: "Synthetic crown".into(),
+            },
+        ],
+    );
+    builder.push_rows(
+        PATIENTS_FILE,
+        &[PatientRow {
+            source_id: "p1".into(),
+            first_name: "Maya".into(),
+            last_name: "Lin".into(),
+            preferred_name: None,
+            birth_date: Some("1989-02-10".into()),
+            sex: Some("F".into()),
+            language: Some("en".into()),
+            home_office_source_id: "o1".into(),
+            provider_of_record_source_id: None,
+            chart_number: Some("CR-1".into()),
+            additional_external_ids: vec![],
+        }],
+    );
+    builder.push_rows(
+        TREATMENT_PLANS_FILE,
+        &[TreatmentPlanRow {
+            source_id: "tp1".into(),
+            patient_source_id: "p1".into(),
+            label: "Active Plan".into(),
+            items: vec![
+                TreatmentPlanItemRow {
+                    source_id: "tpi1".into(),
+                    code: "X2000".into(),
+                    phase: 1,
+                    tooth: Some("14".into()),
+                    surfaces: Some("MO".into()),
+                    status: "accepted".into(),
+                    material: Some("composite".into()),
+                    alloy: None,
+                },
+                TreatmentPlanItemRow {
+                    source_id: "tpi2".into(),
+                    code: "X3000".into(),
+                    phase: 2,
+                    tooth: Some("3".into()),
+                    surfaces: None,
+                    status: "proposed".into(),
+                    material: None,
+                    alloy: None,
+                },
+                TreatmentPlanItemRow {
+                    source_id: "tpi_missing_code".into(),
+                    code: "X9999".into(),
+                    phase: 1,
+                    tooth: None,
+                    surfaces: None,
+                    status: "proposed".into(),
+                    material: None,
+                    alloy: None,
+                },
+            ],
+        }],
+    );
+    builder.push_rows(
+        CLINICAL_NOTES_FILE,
+        &[ClinicalNoteRow {
+            source_id: "note1".into(),
+            patient_source_id: "p1".into(),
+            authored_at: Some("2026-08-14T16:15:00Z".into()),
+            author_name: Some("Dr. Rivera".into()),
+            kind: "progress".into(),
+            body: "Discussed crown option on #3.".into(),
+            signed: true,
+        }],
+    );
+    builder.push_rows(
+        PERIO_EXAMS_FILE,
+        &[
+            PerioExamRow {
+                source_id: "pe_2025".into(),
+                patient_source_id: "p1".into(),
+                exam_on: "2025-11-01".into(),
+                finished: true,
+                readings: vec![
+                    PerioReadingRow {
+                        tooth: 14,
+                        site: "B".into(),
+                        depth_mm: Some(5),
+                        recession_mm: Some(1),
+                        bleeding: Some(true),
+                        suppuration: Some(false),
+                        mobility: Some(1),
+                        furcation: Some(2),
+                        mgj_mm: None,
+                    },
+                    PerioReadingRow {
+                        tooth: 8,
+                        site: "B".into(),
+                        depth_mm: Some(3),
+                        recession_mm: None,
+                        bleeding: Some(false),
+                        suppuration: None,
+                        mobility: None,
+                        furcation: Some(1),
+                        mgj_mm: None,
+                    },
+                ],
+            },
+            PerioExamRow {
+                source_id: "pe_2026".into(),
+                patient_source_id: "p1".into(),
+                exam_on: "2026-05-01".into(),
+                finished: true,
+                readings: vec![PerioReadingRow {
+                    tooth: 14,
+                    site: "B".into(),
+                    depth_mm: Some(3),
+                    recession_mm: Some(1),
+                    bleeding: Some(false),
+                    suppuration: Some(false),
+                    mobility: Some(0),
+                    furcation: Some(1),
+                    mgj_mm: None,
+                }],
+            },
+        ],
+    );
+    builder.push_rows(
+        DOCUMENTS_FILE,
+        &[
+            DocumentRow {
+                source_id: "doc1".into(),
+                patient_source_id: "p1".into(),
+                kind: "radiograph".into(),
+                media_type: "image/jpeg".into(),
+                relative_path: "imported/p1/bw1.jpg".into(),
+                checksum: sha256_hex(b"fake-jpg-bytes"),
+                acquired_on: Some("2026-05-01".into()),
+                teeth: vec!["14".into()],
+                provider_source_id: None,
+                procedure_source_id: None,
+                legacy_reference: None,
+            },
+            DocumentRow {
+                source_id: "doc2_legacy".into(),
+                patient_source_id: "p1".into(),
+                kind: "other".into(),
+                media_type: "application/x-legacy-reference".into(),
+                relative_path: "legacy/doc2_legacy/pano.dcm".into(),
+                checksum: sha256_hex(b"legacy:doc2_legacy:pano.dcm"),
+                acquired_on: Some("2024-03-10".into()),
+                teeth: vec![],
+                provider_source_id: None,
+                procedure_source_id: None,
+                legacy_reference: Some("missing-file:pano.dcm".into()),
+            },
+            DocumentRow {
+                source_id: "doc3_dup_path".into(),
+                patient_source_id: "p1".into(),
+                kind: "photo".into(),
+                media_type: "image/jpeg".into(),
+                relative_path: "imported/p1/bw1.jpg".into(),
+                checksum: sha256_hex(b"other-bytes"),
+                acquired_on: None,
+                teeth: vec![],
+                provider_source_id: None,
+                procedure_source_id: None,
+                legacy_reference: None,
+            },
+        ],
+    );
+    builder.write_to(&bundle_dir);
+
+    let result = import_bundle(&bundle_dir, &db_path, test_clock()).unwrap();
+    assert_eq!(result.summary.count(keys::TREATMENT_PLANS), 1);
+    assert_eq!(result.summary.count(keys::TREATMENT_PLAN_ITEMS), 2);
+    assert_eq!(result.summary.count(keys::TREATMENT_PLAN_ITEMS_SKIPPED), 1);
+    assert_eq!(result.summary.count(keys::CLINICAL_NOTES), 1);
+    assert_eq!(result.summary.count(keys::PERIO_EXAMS), 2);
+    assert_eq!(result.summary.count(keys::PERIO_READINGS), 3);
+    assert_eq!(result.summary.count(keys::DOCUMENTS), 2);
+    assert_eq!(result.summary.count(keys::DOCUMENTS_SKIPPED), 1);
+    assert_eq!(result.summary.count(keys::DOCUMENTS_LEGACY_REFERENCES), 1);
+
+    let db = Db::open_prakari(&db_path, test_clock()).unwrap();
+    let item_statuses: Vec<(i64, String)> = db
+        .conn()
+        .prepare("SELECT phase, status FROM treatment_plan_item ORDER BY phase")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert_eq!(
+        item_statuses,
+        vec![(1, "accepted".to_string()), (2, "proposed".to_string())]
+    );
+
+    let (note_body, signed_event_id): (String, Option<String>) = db
+        .conn()
+        .query_row("SELECT body, signed_event_id FROM note LIMIT 1", [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .unwrap();
+    assert!(note_body.contains("Dr. Rivera"));
+    assert!(note_body.contains("Discussed crown option on #3."));
+    assert!(signed_event_id.is_some());
+
+    let exams: Vec<(String, String)> = db
+        .conn()
+        .prepare("SELECT exam_on, status FROM perio_exam ORDER BY exam_on")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert_eq!(
+        exams,
+        vec![
+            ("2025-11-01".to_string(), "finished".to_string()),
+            ("2026-05-01".to_string(), "finished".to_string()),
+        ]
+    );
+
+    let depths: Vec<(String, i64)> = db
+        .conn()
+        .prepare(
+            "SELECT pe.exam_on, ps.depth_mm \
+             FROM perio_site ps JOIN perio_exam pe ON pe.id = ps.perio_exam_id \
+             WHERE ps.tooth = 14 AND ps.site = 'B' ORDER BY pe.exam_on",
+        )
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert_eq!(
+        depths,
+        vec![("2025-11-01".to_string(), 5), ("2026-05-01".to_string(), 3)]
+    );
+
+    let doc_count: i64 = db
+        .conn()
+        .query_row("SELECT COUNT(*) FROM document", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(doc_count, 2);
+
+    let tsv = fs::read_to_string(&result.exception_report_path).unwrap();
+    assert!(tsv.contains("tpi_missing_code"));
+    assert!(tsv.contains("invalid furcation"));
+    assert!(tsv.contains("doc3_dup_path"));
 }

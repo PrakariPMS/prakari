@@ -1,0 +1,47 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "treatment_plans.jsonl row",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["source_id", "patient_source_id", "label", "items"],
+  "properties": {
+    "source_id": { "type": "string", "minLength": 1 },
+    "patient_source_id": { "type": "string", "minLength": 1 },
+    "label": { "type": "string", "minLength": 1 },
+    "items": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["source_id", "code", "phase", "status"],
+        "properties": {
+          "source_id": { "type": "string", "minLength": 1 },
+          "code": { "type": "string", "minLength": 1 },
+          "phase": { "type": "integer", "minimum": 1 },
+          "tooth": { "type": ["string", "null"] },
+          "surfaces": { "type": ["string", "null"] },
+          "status": { "type": "string", "enum": ["proposed", "accepted", "declined"] },
+          "material": {
+            "type": ["string", "null"],
+            "enum": [
+              "amalgam",
+              "composite",
+              "gold",
+              "porcelain_ceramic",
+              "porcelain_fused_to_metal",
+              "glass_ionomer",
+              "temporary",
+              "unknown",
+              null
+            ]
+          },
+          "alloy": {
+            "type": ["string", "null"],
+            "enum": ["high_noble", "noble", "base", null]
+          }
+        }
+      }
+    }
+  }
+}

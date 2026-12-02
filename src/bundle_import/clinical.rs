@@ -24,7 +24,7 @@ const IMPORT_CLAIMS: &str = "import_bundle_claims";
 const IMPORT_RECALL_TYPES: &str = "import_bundle_recall_types";
 const IMPORT_PATIENT_RECALLS: &str = "import_bundle_patient_recalls";
 
-const ENTITY_PROCEDURE: &str = "procedure";
+pub(crate) const ENTITY_PROCEDURE: &str = "procedure";
 const ENTITY_IMPORTED_CLAIM: &str = "imported_claim";
 const ENTITY_RECALL_TYPE: &str = "recall_type";
 const ENTITY_PATIENT_RECALL: &str = "patient_recall";
@@ -38,7 +38,7 @@ const IMPORT: Access = Access {
     office_id: None,
 };
 
-enum ParsedTarget {
+pub(crate) enum ParsedTarget {
     WholeMouth,
     Tooth {
         tooth: String,
@@ -746,7 +746,7 @@ pub fn import_bundle_patient_recalls(
     Ok(summary)
 }
 
-fn lookup_patient_chart(
+pub(crate) fn lookup_patient_chart(
     db: &Db,
     source: &str,
     patient_source_id: &str,
@@ -767,7 +767,7 @@ fn lookup_patient_chart(
         .optional()
 }
 
-fn lookup_procedure_code(
+pub(crate) fn lookup_procedure_code(
     db: &Db,
     practice_id: &str,
     code: &str,
@@ -788,7 +788,7 @@ fn lookup_procedure_code(
     Ok(row.map(|(id, desc)| (id, desc.unwrap_or_else(|| code.to_string()))))
 }
 
-fn parse_target(
+pub(crate) fn parse_target(
     raw_tooth: Option<&str>,
     raw_surfaces: Option<&str>,
 ) -> Result<ParsedTarget, String> {

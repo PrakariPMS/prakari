@@ -1,4 +1,5 @@
 pub mod clinical;
+pub mod clinical_records;
 pub mod core_entities;
 pub mod insurance;
 pub mod schedule;
@@ -15,6 +16,10 @@ use crate::sha256::sha256_hex;
 pub use clinical::{
     import_bundle_claims, import_bundle_patient_recalls, import_bundle_procedures,
     import_bundle_recall_types,
+};
+pub use clinical_records::{
+    import_bundle_clinical_notes, import_bundle_documents, import_bundle_perio_exams,
+    import_bundle_treatment_plans,
 };
 pub use core_entities::{
     BundleOrganization, import_bundle_operatories, import_bundle_patients,
@@ -337,6 +342,74 @@ fn populate(
             &ids,
             |request| {
                 import_bundle_procedures(db, request, &organization, chunk, &mut batch_exceptions)
+            },
+        )?);
+        exceptions.extend(batch_exceptions);
+    }
+
+    for (index, chunk) in bundle.treatment_plans.chunks(ROWS_PER_COMMAND).enumerate() {
+        let mut batch_exceptions = Vec::new();
+        let ids: Vec<&str> = chunk.iter().map(|row| row.source_id.as_str()).collect();
+        summary.merge(run_batch(
+            &actor,
+            &format!("bundle-treatment-plans-{index}"),
+            &ids,
+            |request| {
+                import_bundle_treatment_plans(
+                    db,
+                    request,
+                    &organization,
+                    chunk,
+                    &mut batch_exceptions,
+                )
+            },
+        )?);
+        exceptions.extend(batch_exceptions);
+    }
+
+    for (index, chunk) in bundle.clinical_notes.chunks(ROWS_PER_COMMAND).enumerate() {
+        let mut batch_exceptions = Vec::new();
+        let ids: Vec<&str> = chunk.iter().map(|row| row.source_id.as_str()).collect();
+        summary.merge(run_batch(
+            &actor,
+            &format!("bundle-clinical-notes-{index}"),
+            &ids,
+            |request| {
+                import_bundle_clinical_notes(
+                    db,
+                    request,
+                    &organization,
+                    chunk,
+                    &mut batch_exceptions,
+                )
+            },
+        )?);
+        exceptions.extend(batch_exceptions);
+    }
+
+    for (index, chunk) in bundle.perio_exams.chunks(ROWS_PER_COMMAND).enumerate() {
+        let mut batch_exceptions = Vec::new();
+        let ids: Vec<&str> = chunk.iter().map(|row| row.source_id.as_str()).collect();
+        summary.merge(run_batch(
+            &actor,
+            &format!("bundle-perio-exams-{index}"),
+            &ids,
+            |request| {
+                import_bundle_perio_exams(db, request, &organization, chunk, &mut batch_exceptions)
+            },
+        )?);
+        exceptions.extend(batch_exceptions);
+    }
+
+    for (index, chunk) in bundle.documents.chunks(ROWS_PER_COMMAND).enumerate() {
+        let mut batch_exceptions = Vec::new();
+        let ids: Vec<&str> = chunk.iter().map(|row| row.source_id.as_str()).collect();
+        summary.merge(run_batch(
+            &actor,
+            &format!("bundle-documents-{index}"),
+            &ids,
+            |request| {
+                import_bundle_documents(db, request, &organization, chunk, &mut batch_exceptions)
             },
         )?);
         exceptions.extend(batch_exceptions);

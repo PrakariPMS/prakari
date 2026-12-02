@@ -68,6 +68,20 @@ const VALID_FREQUENCY_CATEGORIES: &[&str] = &[
 const VALID_SUBSCRIBER_RELATIONSHIPS: &[&str] = &["self", "spouse", "child", "other"];
 const VALID_COVERAGE_ORDINALS: &[&str] = &["primary", "secondary"];
 const VALID_ACCUMULATOR_SCOPES: &[&str] = &["patient", "family"];
+const VALID_PLAN_ITEM_STATUSES: &[&str] = &["proposed", "accepted", "declined"];
+const VALID_CLINICAL_NOTE_KINDS: &[&str] = &["progress", "procedure", "communication"];
+const VALID_PERIO_SITES: &[&str] = &["DB", "B", "MB", "DL", "L", "ML"];
+const VALID_DOCUMENT_KINDS: &[&str] = &[
+    "radiograph",
+    "photo",
+    "scan",
+    "form",
+    "perio_chart",
+    "narrative",
+    "insurance_card",
+    "cbct",
+    "other",
+];
 
 pub(crate) fn load_and_validate(
     bundle_dir: &Path,
@@ -155,6 +169,21 @@ pub(crate) fn load_and_validate(
         read_optional_jsonl(bundle_dir, COMPLETED_PROCEDURES_FILE, &manifest)?;
     validate_completed_procedures(&completed_procedures)?;
 
+    let treatment_plans: Vec<TreatmentPlanRow> =
+        read_optional_jsonl(bundle_dir, TREATMENT_PLANS_FILE, &manifest)?;
+    validate_treatment_plans(&treatment_plans)?;
+
+    let clinical_notes: Vec<ClinicalNoteRow> =
+        read_optional_jsonl(bundle_dir, CLINICAL_NOTES_FILE, &manifest)?;
+    validate_clinical_notes(&clinical_notes)?;
+
+    let perio_exams: Vec<PerioExamRow> =
+        read_optional_jsonl(bundle_dir, PERIO_EXAMS_FILE, &manifest)?;
+    validate_perio_exams(&perio_exams)?;
+
+    let documents: Vec<DocumentRow> = read_optional_jsonl(bundle_dir, DOCUMENTS_FILE, &manifest)?;
+    validate_documents(&documents)?;
+
     let opening_balances: Vec<OpeningBalanceRow> =
         read_optional_jsonl(bundle_dir, OPENING_BALANCES_FILE, &manifest)?;
     validate_opening_balances(&opening_balances)?;
@@ -194,6 +223,10 @@ pub(crate) fn load_and_validate(
         availability_rules,
         appointments,
         completed_procedures,
+        treatment_plans,
+        clinical_notes,
+        perio_exams,
+        documents,
         opening_balances,
         historical_ledger_lines,
         historical_claims,
@@ -1298,6 +1331,254 @@ fn validate_patient_coverages(rows: &[PatientCoverageRow]) -> Result<(), BundleE
                     note,
                 )?;
             }
+        }
+    }
+    Ok(())
+}
+
+fn validate_treatment_plans(rows: &[TreatmentPlanRow]) -> Result<(), BundleError> {
+    for (index, row) in rows.iter().enumerate() {
+        let line = Some(index + 1);
+        require_trimmed_non_blank(TREATMENT_PLANS_FILE, line, "source_id", &row.source_id)?;
+        require_trimmed_non_blank(
+            TREATMENT_PLANS_FILE,
+            line,
+            "patient_source_id",
+            &row.patient_source_id,
+        )?;
+        require_trimmed_non_blank(TREATMENT_PLANS_FILE, line, "label", &row.label)?;
+        if row.items.is_empty() {
+            return Err(invalid(
+                TREATMENT_PLANS_FILE,
+                line,
+                "treatment plan must contain at least one item",
+            ));
+        }
+        for item in &row.items {
+            require_trimmed_non_blank(
+                TREATMENT_PLANS_FILE,
+                line,
+                "items[].source_id",
+                &item.source_id,
+            )?;
+            require_trimmed_non_blank(TREATMENT_PLANS_FILE, line, "items[].code", &item.code)?;
+            if item.phase < 1 {
+                return Err(invalid(
+                    TREATMENT_PLANS_FILE,
+                    line,
+                    "items[].phase must be >= 1",
+                ));
+            }
+            require_enum(
+                TREATMENT_PLANS_FILE,
+                line,
+                "items[].status",
+                &item.status,
+                VALID_PLAN_ITEM_STATUSES,
+            )?;
+            if let Some(material) = &item.material {
+                require_enum(
+                    TREATMENT_PLANS_FILE,
+                    line,
+                    "items[].material",
+                    material,
+                    VALID_MATERIALS,
+                )?;
+            }
+            if let Some(alloy) = &item.alloy {
+                require_enum(
+                    TREATMENT_PLANS_FILE,
+                    line,
+                    "items[].alloy",
+                    alloy,
+                    VALID_ALLOYS,
+                )?;
+                if !matches!(
+                    item.material.as_deref(),
+                    Some("gold" | "porcelain_fused_to_metal")
+                ) {
+                    return Err(invalid(
+                        TREATMENT_PLANS_FILE,
+                        line,
+                        "items[].alloy requires material 'gold' or 'porcelain_fused_to_metal'",
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn validate_clinical_notes(rows: &[ClinicalNoteRow]) -> Result<(), BundleError> {
+    for (index, row) in rows.iter().enumerate() {
+        let line = Some(index + 1);
+        require_trimmed_non_blank(CLINICAL_NOTES_FILE, line, "source_id", &row.source_id)?;
+        require_trimmed_non_blank(
+            CLINICAL_NOTES_FILE,
+            line,
+            "patient_source_id",
+            &row.patient_source_id,
+        )?;
+        require_enum(
+            CLINICAL_NOTES_FILE,
+            line,
+            "kind",
+            &row.kind,
+            VALID_CLINICAL_NOTE_KINDS,
+        )?;
+        if row.body.trim().is_empty() {
+            return Err(invalid(CLINICAL_NOTES_FILE, line, "body must be non-blank"));
+        }
+        if let Some(authored_at) = &row.authored_at {
+            parse_utc_timestamp(CLINICAL_NOTES_FILE, line, "authored_at", authored_at)?;
+        }
+        if let Some(author) = &row.author_name {
+            require_trimmed_non_blank(CLINICAL_NOTES_FILE, line, "author_name", author)?;
+        }
+    }
+    Ok(())
+}
+
+fn validate_perio_exams(rows: &[PerioExamRow]) -> Result<(), BundleError> {
+    for (index, row) in rows.iter().enumerate() {
+        let line = Some(index + 1);
+        require_trimmed_non_blank(PERIO_EXAMS_FILE, line, "source_id", &row.source_id)?;
+        require_trimmed_non_blank(
+            PERIO_EXAMS_FILE,
+            line,
+            "patient_source_id",
+            &row.patient_source_id,
+        )?;
+        parse_iso_date(PERIO_EXAMS_FILE, line, "exam_on", &row.exam_on)?;
+        if row.readings.is_empty() {
+            return Err(invalid(
+                PERIO_EXAMS_FILE,
+                line,
+                "perio exam must contain at least one reading",
+            ));
+        }
+        for reading in &row.readings {
+            if !(1..=32).contains(&reading.tooth) {
+                return Err(invalid(
+                    PERIO_EXAMS_FILE,
+                    line,
+                    "readings[].tooth must be between 1 and 32",
+                ));
+            }
+            require_enum(
+                PERIO_EXAMS_FILE,
+                line,
+                "readings[].site",
+                &reading.site,
+                VALID_PERIO_SITES,
+            )?;
+            if let Some(depth) = reading.depth_mm
+                && !(0..=15).contains(&depth)
+            {
+                return Err(invalid(
+                    PERIO_EXAMS_FILE,
+                    line,
+                    "readings[].depth_mm must be 0..=15",
+                ));
+            }
+            if let Some(recession) = reading.recession_mm
+                && !(-15..=15).contains(&recession)
+            {
+                return Err(invalid(
+                    PERIO_EXAMS_FILE,
+                    line,
+                    "readings[].recession_mm must be -15..=15",
+                ));
+            }
+            if let Some(mobility) = reading.mobility
+                && !(0..=3).contains(&mobility)
+            {
+                return Err(invalid(
+                    PERIO_EXAMS_FILE,
+                    line,
+                    "readings[].mobility must be 0..=3",
+                ));
+            }
+            if let Some(furcation) = reading.furcation
+                && !(0..=3).contains(&furcation)
+            {
+                return Err(invalid(
+                    PERIO_EXAMS_FILE,
+                    line,
+                    "readings[].furcation must be 0..=3",
+                ));
+            }
+            if let Some(mgj) = reading.mgj_mm
+                && !(0..=15).contains(&mgj)
+            {
+                return Err(invalid(
+                    PERIO_EXAMS_FILE,
+                    line,
+                    "readings[].mgj_mm must be 0..=15",
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn validate_documents(rows: &[DocumentRow]) -> Result<(), BundleError> {
+    for (index, row) in rows.iter().enumerate() {
+        let line = Some(index + 1);
+        require_trimmed_non_blank(DOCUMENTS_FILE, line, "source_id", &row.source_id)?;
+        require_trimmed_non_blank(
+            DOCUMENTS_FILE,
+            line,
+            "patient_source_id",
+            &row.patient_source_id,
+        )?;
+        require_enum(
+            DOCUMENTS_FILE,
+            line,
+            "kind",
+            &row.kind,
+            VALID_DOCUMENT_KINDS,
+        )?;
+        require_trimmed_non_blank(DOCUMENTS_FILE, line, "media_type", &row.media_type)?;
+        require_trimmed_non_blank(DOCUMENTS_FILE, line, "relative_path", &row.relative_path)?;
+        if row.relative_path.starts_with('/')
+            || row
+                .relative_path
+                .split('/')
+                .any(|part| part == ".." || part.is_empty())
+        {
+            return Err(invalid(
+                DOCUMENTS_FILE,
+                line,
+                "relative_path must be a safe relative path without leading / or ..",
+            ));
+        }
+        if row.checksum.len() != 64
+            || !row
+                .checksum
+                .bytes()
+                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+        {
+            return Err(invalid(
+                DOCUMENTS_FILE,
+                line,
+                "checksum must be 64 lowercase hex characters",
+            ));
+        }
+        if let Some(acquired_on) = &row.acquired_on {
+            parse_iso_date(DOCUMENTS_FILE, line, "acquired_on", acquired_on)?;
+        }
+        for tooth in &row.teeth {
+            require_trimmed_non_blank(DOCUMENTS_FILE, line, "teeth[]", tooth)?;
+        }
+        if let Some(provider_id) = &row.provider_source_id {
+            require_trimmed_non_blank(DOCUMENTS_FILE, line, "provider_source_id", provider_id)?;
+        }
+        if let Some(procedure_id) = &row.procedure_source_id {
+            require_trimmed_non_blank(DOCUMENTS_FILE, line, "procedure_source_id", procedure_id)?;
+        }
+        if let Some(legacy_ref) = &row.legacy_reference {
+            require_trimmed_non_blank(DOCUMENTS_FILE, line, "legacy_reference", legacy_ref)?;
         }
     }
     Ok(())

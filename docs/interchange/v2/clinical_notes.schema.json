@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "clinical_notes.jsonl row",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["source_id", "patient_source_id", "kind", "body", "signed"],
+  "properties": {
+    "source_id": { "type": "string", "minLength": 1 },
+    "patient_source_id": { "type": "string", "minLength": 1 },
+    "authored_at": { "type": ["string", "null"] },
+    "author_name": { "type": ["string", "null"] },
+    "kind": { "type": "string", "enum": ["progress", "procedure", "communication"] },
+    "body": { "type": "string", "minLength": 1 },
+    "signed": { "type": "boolean" }
+  }
+}

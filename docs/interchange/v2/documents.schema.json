@@ -1,0 +1,46 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "documents.jsonl row",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "source_id",
+    "patient_source_id",
+    "kind",
+    "media_type",
+    "relative_path",
+    "checksum"
+  ],
+  "properties": {
+    "source_id": { "type": "string", "minLength": 1 },
+    "patient_source_id": { "type": "string", "minLength": 1 },
+    "kind": {
+      "type": "string",
+      "enum": [
+        "radiograph",
+        "photo",
+        "scan",
+        "form",
+        "perio_chart",
+        "narrative",
+        "insurance_card",
+        "cbct",
+        "other"
+      ]
+    },
+    "media_type": { "type": "string", "minLength": 1 },
+    "relative_path": { "type": "string", "minLength": 1 },
+    "checksum": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "acquired_on": {
+      "type": ["string", "null"],
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+    },
+    "teeth": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "provider_source_id": { "type": ["string", "null"] },
+    "procedure_source_id": { "type": ["string", "null"] },
+    "legacy_reference": { "type": ["string", "null"] }
+  }
+}
