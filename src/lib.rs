@@ -86,4 +86,4 @@ pub mod users;
 pub mod verifications;
 pub mod waitlist_policy;
 pub mod web_staging;
-pub use prakari_rules::{finding_types, perio_rules, prescribing, visit_state};
+pub use prakari_rules::{finding_types, perio_rules, prescribing, task_lifecycle, visit_state};

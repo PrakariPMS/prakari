@@ -2503,6 +2503,26 @@ A person resolves an unknown outcome through the core `messaging::reconcile` com
 | `failed` | `failed` | `synced` | `synced` |
 | `synced` | refused | refused | refused |
 
+## Staff tasks (ADR 0021)
+
+Derived worklists remain live queries under [ADR 0012](adr/0012-reports-are-live-queries.md). Explicit human follow-ups with assignee, priority, due date, snooze deferral, and explicit completion live in `staff_task` and append-only `staff_task_event` ([ADR 0021](adr/0021-staff-tasks.md)).
+
+- `staff_task` (`STRICT, WITHOUT ROWID`) stores `id`, `practice_id`, `office_id`, nullable `patient_id`, `entity_kind` (`'patient'`, `'appointment'`, `'claim'`, `'treatment_plan'`, `'lab_case'`, `'web_submission'`, `'none'`), nullable `entity_id`, non-blank trimmed `title`, nullable non-blank trimmed `notes`, `priority` (`'fyi'`, `'important'`, `'urgent'`, default `'important'`), `status` (`'open'`, `'snoozed'`, `'completed'`, `'cancelled'`, default `'open'`), nullable `assigned_user_id`, nullable `assigned_role_id`, nullable `due_on` (`YYYY-MM-DD`), nullable `snoozed_until` (`YYYY-MM-DD`), `created_by`, `created_at`, nullable `completed_by`, nullable `completed_at`, nullable non-blank trimmed `completion_note`, and `command_id`. CHECK constraints enforce `(entity_kind = 'none') = (entity_id IS NULL)`, `entity_kind <> 'patient' OR (patient_id IS NOT NULL AND patient_id = entity_id)`, `(status = 'snoozed') = (snoozed_until IS NOT NULL)`, `assigned_user_id IS NULL OR assigned_role_id IS NULL`, `(status = 'completed') = (completed_by IS NOT NULL)`, `(status = 'completed') = (completed_at IS NOT NULL)`, and `status = 'completed' OR completion_note IS NULL`. Every foreign-key child column has an index (`staff_task_practice`, `staff_task_office`, `staff_task_patient`, `staff_task_assigned_user`, `staff_task_assigned_role`, `staff_task_created_by`, `staff_task_completed_by`, `staff_task_command`) plus `staff_task_office_status_due (office_id, status, due_on)`. Trigger `staff_task_no_delete` forbids hard deletion.
+- `staff_task_event` (`STRICT, WITHOUT ROWID`) stores `id`, unique `position >= 1`, `task_id`, `event_type` (`'created'`, `'assigned'`, `'snoozed'`, `'reopened'`, `'completed'`, `'cancelled'`), `occurred_at`, `user_id`, nullable `assigned_user_id`, nullable `assigned_role_id`, nullable `snoozed_until` (`YYYY-MM-DD`), nullable non-blank trimmed `note`, and `command_id`. CHECK constraints enforce `assigned_user_id IS NULL OR assigned_role_id IS NULL`, `(event_type = 'snoozed') = (snoozed_until IS NOT NULL)`, and `event_type <> 'cancelled' OR note IS NOT NULL`. Every foreign-key child column has an index (`staff_task_event_task (task_id, position)`, `staff_task_event_user`, `staff_task_event_assigned_user`, `staff_task_event_assigned_role`, `staff_task_event_command`). Triggers `staff_task_event_no_update` and `staff_task_event_no_delete` make every event row immutable.
+
+### Staff task lifecycle
+
+`staff_task.status` is governed by `prakari_rules::task_lifecycle::transition` (`crates/rules/src/task_lifecycle.rs`, registered in `docs/lifecycles.tsv`); `allowed_actions(state)` returns the exact events accepted from that state.
+
+| `staff_task.status` | `assign` | `snooze` | `reopen` | `complete` | `cancel` |
+|---|---|---|---|---|---|
+| `open` | `open` | `snoozed` | refusal: `AlreadyOpen` | `completed` | `cancelled` |
+| `snoozed` | `snoozed` | `snoozed` | `open` | `completed` | `cancelled` |
+| `completed` | refusal: `AlreadyCompleted` | refusal: `AlreadyCompleted` | `open` | refusal: `AlreadyCompleted` | refusal: `AlreadyCompleted` |
+| `cancelled` | refusal: `AlreadyCancelled` | refusal: `AlreadyCancelled` | `open` | refusal: `AlreadyCancelled` | refusal: `AlreadyCancelled` |
+
+Reopening a `completed` task clears `completed_by`, `completed_at`, and `completion_note` on `staff_task` while retaining the historical `completed` row in `staff_task_event`. A `snoozed` task whose `snoozed_until <= building_day` (office local date) is treated as actionable in open/overdue task queries without mutating stored rows.
+
 ## Cross-row consistency
 
 A foreign key says a row exists. It does not say the rows belong together. Commands validate that the rows they link belong together, and the database does not use composite keys for it. Each command checks, in its transaction:

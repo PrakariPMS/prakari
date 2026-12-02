@@ -121,6 +121,7 @@ mod second_factor;
 mod sessions;
 mod set_hours;
 mod shifts;
+mod tasks;
 mod transactions;
 mod unknown_fields;
 mod usability_nine;

@@ -3493,3 +3493,84 @@ BEFORE DELETE ON web_submission
 BEGIN
   SELECT RAISE(ABORT, 'web submission is immutable and cannot be deleted');
 END;
+
+CREATE TABLE staff_task (
+  id                TEXT PRIMARY KEY,
+  practice_id       TEXT NOT NULL REFERENCES practice (id),
+  office_id         TEXT NOT NULL REFERENCES office (id),
+  patient_id        TEXT REFERENCES patient (id),
+  entity_kind       TEXT NOT NULL
+                    CHECK (entity_kind IN ('patient', 'appointment', 'claim', 'treatment_plan', 'lab_case', 'web_submission', 'none')),
+  entity_id         TEXT CHECK (entity_id IS NULL OR (trim(entity_id) <> '' AND entity_id = trim(entity_id))),
+  title             TEXT NOT NULL CHECK (trim(title) <> '' AND title = trim(title)),
+  notes             TEXT CHECK (notes IS NULL OR (trim(notes) <> '' AND notes = trim(notes))),
+  priority          TEXT NOT NULL DEFAULT 'important' CHECK (priority IN ('fyi', 'important', 'urgent')),
+  status            TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'snoozed', 'completed', 'cancelled')),
+  assigned_user_id  TEXT REFERENCES user (id),
+  assigned_role_id  TEXT REFERENCES role (id),
+  due_on            TEXT CHECK (due_on IS NULL OR due_on GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'),
+  snoozed_until     TEXT CHECK (snoozed_until IS NULL OR snoozed_until GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'),
+  created_by        TEXT NOT NULL REFERENCES user (id),
+  created_at        TEXT NOT NULL CHECK (created_at <> ''),
+  completed_by      TEXT REFERENCES user (id),
+  completed_at      TEXT CHECK (completed_at IS NULL OR completed_at <> ''),
+  completion_note   TEXT CHECK (completion_note IS NULL OR (trim(completion_note) <> '' AND completion_note = trim(completion_note))),
+  command_id        TEXT NOT NULL REFERENCES command (id),
+  CHECK ((entity_kind = 'none') = (entity_id IS NULL)),
+  CHECK (entity_kind <> 'patient' OR (patient_id IS NOT NULL AND patient_id = entity_id)),
+  CHECK ((status = 'snoozed') = (snoozed_until IS NOT NULL)),
+  CHECK (assigned_user_id IS NULL OR assigned_role_id IS NULL),
+  CHECK ((status = 'completed') = (completed_by IS NOT NULL)),
+  CHECK ((status = 'completed') = (completed_at IS NOT NULL)),
+  CHECK (status = 'completed' OR completion_note IS NULL)
+) STRICT, WITHOUT ROWID;
+CREATE INDEX staff_task_practice ON staff_task (practice_id);
+CREATE INDEX staff_task_office ON staff_task (office_id);
+CREATE INDEX staff_task_patient ON staff_task (patient_id) WHERE patient_id IS NOT NULL;
+CREATE INDEX staff_task_assigned_user ON staff_task (assigned_user_id) WHERE assigned_user_id IS NOT NULL;
+CREATE INDEX staff_task_assigned_role ON staff_task (assigned_role_id) WHERE assigned_role_id IS NOT NULL;
+CREATE INDEX staff_task_created_by ON staff_task (created_by);
+CREATE INDEX staff_task_completed_by ON staff_task (completed_by) WHERE completed_by IS NOT NULL;
+CREATE INDEX staff_task_command ON staff_task (command_id);
+CREATE INDEX staff_task_office_status_due ON staff_task (office_id, status, due_on);
+
+CREATE TRIGGER staff_task_no_delete
+BEFORE DELETE ON staff_task
+BEGIN
+  SELECT RAISE(ABORT, 'staff task cannot be deleted');
+END;
+
+CREATE TABLE staff_task_event (
+  id                TEXT PRIMARY KEY,
+  position          INTEGER NOT NULL UNIQUE CHECK (position >= 1),
+  task_id           TEXT NOT NULL REFERENCES staff_task (id),
+  event_type        TEXT NOT NULL
+                    CHECK (event_type IN ('created', 'assigned', 'snoozed', 'reopened', 'completed', 'cancelled')),
+  occurred_at       TEXT NOT NULL CHECK (occurred_at <> ''),
+  user_id           TEXT NOT NULL REFERENCES user (id),
+  assigned_user_id  TEXT REFERENCES user (id),
+  assigned_role_id  TEXT REFERENCES role (id),
+  snoozed_until     TEXT CHECK (snoozed_until IS NULL OR snoozed_until GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'),
+  note              TEXT CHECK (note IS NULL OR (trim(note) <> '' AND note = trim(note))),
+  command_id        TEXT NOT NULL REFERENCES command (id),
+  CHECK (assigned_user_id IS NULL OR assigned_role_id IS NULL),
+  CHECK ((event_type = 'snoozed') = (snoozed_until IS NOT NULL)),
+  CHECK (event_type <> 'cancelled' OR note IS NOT NULL)
+) STRICT, WITHOUT ROWID;
+CREATE INDEX staff_task_event_task ON staff_task_event (task_id, position);
+CREATE INDEX staff_task_event_user ON staff_task_event (user_id);
+CREATE INDEX staff_task_event_assigned_user ON staff_task_event (assigned_user_id) WHERE assigned_user_id IS NOT NULL;
+CREATE INDEX staff_task_event_assigned_role ON staff_task_event (assigned_role_id) WHERE assigned_role_id IS NOT NULL;
+CREATE INDEX staff_task_event_command ON staff_task_event (command_id);
+
+CREATE TRIGGER staff_task_event_no_update
+BEFORE UPDATE ON staff_task_event
+BEGIN
+  SELECT RAISE(ABORT, 'staff task event is immutable');
+END;
+
+CREATE TRIGGER staff_task_event_no_delete
+BEFORE DELETE ON staff_task_event
+BEGIN
+  SELECT RAISE(ABORT, 'staff task event is immutable');
+END;

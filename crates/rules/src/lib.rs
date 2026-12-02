@@ -19,5 +19,6 @@ pub mod plan_lifecycle;
 pub mod prescribing;
 pub mod referral_lifecycle;
 pub mod sql_names;
+pub mod task_lifecycle;
 pub mod visit_state;
 pub mod web_staging_lifecycle;
