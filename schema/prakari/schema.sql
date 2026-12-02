@@ -3597,3 +3597,23 @@ CREATE TABLE exception_threshold (
 ) STRICT, WITHOUT ROWID;
 CREATE INDEX exception_threshold_updated_by ON exception_threshold (updated_by_user_id);
 CREATE INDEX exception_threshold_command ON exception_threshold (command_id);
+
+CREATE TABLE saved_worklist (
+  id             TEXT PRIMARY KEY,
+  practice_id    TEXT NOT NULL REFERENCES practice (id),
+  name           TEXT NOT NULL CHECK (trim(name) <> '' AND name = trim(name)),
+  source_report  TEXT NOT NULL CHECK (trim(source_report) <> '' AND source_report = trim(source_report)),
+  filters_json   TEXT NOT NULL DEFAULT '{}',
+  columns_json   TEXT NOT NULL DEFAULT '[]',
+  sort_column    TEXT CHECK (sort_column IS NULL OR (trim(sort_column) <> '' AND sort_column = trim(sort_column))),
+  sort_dir       TEXT NOT NULL DEFAULT 'asc' CHECK (sort_dir IN ('asc', 'desc')),
+  shared         INTEGER NOT NULL DEFAULT 0 CHECK (shared IN (0, 1)),
+  created_by     TEXT NOT NULL REFERENCES user (id),
+  created_at     TEXT NOT NULL CHECK (created_at <> ''),
+  updated_at     TEXT NOT NULL CHECK (updated_at <> ''),
+  retired        INTEGER NOT NULL DEFAULT 0 CHECK (retired IN (0, 1)),
+  command_id     TEXT NOT NULL REFERENCES command (id)
+) STRICT, WITHOUT ROWID;
+CREATE INDEX saved_worklist_practice ON saved_worklist (practice_id);
+CREATE INDEX saved_worklist_created_by ON saved_worklist (created_by);
+CREATE INDEX saved_worklist_command ON saved_worklist (command_id);

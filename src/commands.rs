@@ -48,6 +48,7 @@ use crate::record_bundle::RecordBundleError;
 use crate::referrals::ReferralError;
 use crate::registration::RegistrationError;
 use crate::reports::DepositError;
+use crate::saved_worklists::SavedWorklistError;
 use crate::schedule::BookingError;
 use crate::second_factor::SecondFactorError;
 use crate::sessions::SessionError;
@@ -263,6 +264,7 @@ pub enum CommandError {
     RecallType(RecallTypeError),
     Task(TaskError),
     Exception(ExceptionError),
+    SavedWorklist(SavedWorklistError),
     Database(rusqlite::Error),
     FailureNotAudited {
         failure: Box<CommandError>,
@@ -1197,6 +1199,7 @@ fn audit_failure(
         | CommandError::PatientMerge(_)
         | CommandError::Task(_)
         | CommandError::Exception(_)
+        | CommandError::SavedWorklist(_)
         | CommandError::Database(_) => FailureOutcome::Failed,
     };
     let target_command_id = match &failure {

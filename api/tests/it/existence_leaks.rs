@@ -113,6 +113,14 @@ fn complete_task_body(key: &str) -> Value {
     json!({ "idempotency_key": key, "completion_note": "Done" })
 }
 
+fn update_saved_worklist_body(key: &str) -> Value {
+    json!({ "idempotency_key": key, "name": "Renamed Worklist" })
+}
+
+fn retire_saved_worklist_body(key: &str) -> Value {
+    json!({ "idempotency_key": key })
+}
+
 fn cancel_task_body(key: &str) -> Value {
     json!({ "idempotency_key": key, "reason": "No longer needed" })
 }
@@ -1172,6 +1180,24 @@ static ROUTES: &[Route] = &[
         None
     ),
     route!(
+        "GET",
+        "/worklists/saved/{worklist_id}/run",
+        ["schedule.view"],
+        None
+    ),
+    route!(
+        "PUT",
+        "/worklists/saved/{worklist_id}",
+        ["schedule.view"],
+        Some(update_saved_worklist_body)
+    ),
+    route!(
+        "POST",
+        "/worklists/saved/{worklist_id}/retire",
+        ["schedule.view"],
+        Some(retire_saved_worklist_body)
+    ),
+    route!(
         "POST",
         "/late-cancel-fees/{fee_id}/waive",
         ["money.close_period"],
@@ -1904,6 +1930,8 @@ impl World {
             .seed_staff_task(&ids["office_id"], &ids["patient_id"])
             .await;
         ids.insert("task_id".to_string(), task_id);
+        let worklist_id = self.seed_saved_worklist().await;
+        ids.insert("worklist_id".to_string(), worklist_id);
         ids.insert("api_client_id".to_string(), self.created_api_client().await);
         ids.insert(
             "integration_id".to_string(),
@@ -1911,6 +1939,36 @@ impl World {
                 .await,
         );
         ids
+    }
+
+    async fn seed_saved_worklist(&self) -> String {
+        let creator = self
+            .create_user(7_999_991, vec!["schedule.view", "patient.view"])
+            .await;
+        self.store
+            .call(move |db| {
+                prakari::saved_worklists::create_saved_worklist(
+                    db,
+                    &prakari::commands::CommandRequest {
+                        user_id: &creator,
+                        idempotency_key: "existence-leak-saved-worklist",
+                        request_hash: "existence-leak-saved-worklist",
+                    },
+                    &prakari::saved_worklists::NewSavedWorklist {
+                        name: "Leak Check Worklist",
+                        source_report: "unconfirmed",
+                        filters: &prakari::saved_worklists::SavedWorklistFilters::default(),
+                        columns: &[],
+                        sort_column: None,
+                        sort_dir: prakari::saved_worklists::SortDir::Asc,
+                        shared: true,
+                    },
+                )
+                .unwrap()
+                .id
+            })
+            .await
+            .unwrap()
     }
 
     async fn seed_staff_task(&self, office_id: &str, patient_id: &str) -> String {

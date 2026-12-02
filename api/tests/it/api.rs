@@ -1643,10 +1643,38 @@ struct DemoIds {
     intake_request: String,
     web_submission: String,
     staff_task: String,
+    saved_worklist: String,
 }
 
 const MISSING_EXAM: &str = "no-such-exam";
 const MISSING_DOCUMENT: &str = "no-such-document";
+
+async fn seed_saved_worklist(store: &Store) -> String {
+    store
+        .call(|db| {
+            prakari::saved_worklists::create_saved_worklist(
+                db,
+                &prakari::commands::CommandRequest {
+                    user_id: DEMO_USER_ID,
+                    idempotency_key: "query-strictness-saved-worklist",
+                    request_hash: "query-strictness-saved-worklist",
+                },
+                &prakari::saved_worklists::NewSavedWorklist {
+                    name: "Query Strictness Worklist",
+                    source_report: "unconfirmed",
+                    filters: &prakari::saved_worklists::SavedWorklistFilters::default(),
+                    columns: &[],
+                    sort_column: None,
+                    sort_dir: prakari::saved_worklists::SortDir::Asc,
+                    shared: true,
+                },
+            )
+            .unwrap()
+            .id
+        })
+        .await
+        .unwrap()
+}
 
 async fn seed_staff_task(store: &Store, patient_id: &str) -> String {
     let patient_id = patient_id.to_string();
@@ -1795,6 +1823,7 @@ async fn demo_ids(app: &Router, store: &Store, cookie: &str) -> DemoIds {
     let intake_request = seed_intake_request(store, &appointment_type).await;
     let web_submission = seed_web_submission(store).await;
     let staff_task = seed_staff_task(store, &patient).await;
+    let saved_worklist = seed_saved_worklist(store).await;
     DemoIds {
         patient,
         person: text(&registration["person_id"]),
@@ -1809,6 +1838,7 @@ async fn demo_ids(app: &Router, store: &Store, cookie: &str) -> DemoIds {
         intake_request,
         web_submission,
         staff_task,
+        saved_worklist,
         chart,
         today,
     }
@@ -1830,6 +1860,7 @@ fn query_routes(ids: &DemoIds) -> Vec<(&'static str, String)> {
         today,
         plan_version,
         intake_request,
+        saved_worklist,
         ..
     } = ids;
     vec![
@@ -1897,6 +1928,10 @@ fn query_routes(ids: &DemoIds) -> Vec<(&'static str, String)> {
         (
             "ReportQuery",
             format!("/api/reports/production?from={today}&to={today}&group_by=month"),
+        ),
+        (
+            "SavedWorklistRunQuery",
+            format!("/api/worklists/saved/{saved_worklist}/run?format=csv"),
         ),
         ("OfficeQuery", format!("/api/providers?{office}")),
         ("OfficeQuery", format!("/api/appointment-types?{office}")),
@@ -2223,6 +2258,7 @@ fn tested_query_templates(ids: &DemoIds) -> BTreeSet<String> {
                 .replace(&ids.intake_request, "{request_id}")
                 .replace(DEMO_OFFICE_ID, "{office_id}")
                 .replace("/api/reports/production", "/api/reports/{name}")
+                .replace(&ids.saved_worklist, "{worklist_id}")
         })
         .collect()
 }

@@ -85,6 +85,10 @@ pub struct CsvExport {
     pub phi: bool,
 }
 
+pub(crate) fn find_report(name: &str) -> Option<&'static ReportDef> {
+    REPORTS.iter().copied().find(|def| def.name == name)
+}
+
 pub fn index(db: &Db, reader: &Reader) -> rusqlite::Result<Vec<&'static ReportDef>> {
     let held: Vec<Permission> = permissions::held_at_any_office(db, reader.user_id)?
         .into_iter()
@@ -256,6 +260,19 @@ pub struct PendingReport {
 }
 
 impl PendingReport {
+    pub fn is_permitted(&self) -> bool {
+        self.report.is_some()
+    }
+
+    pub fn required_permission(&self) -> Permission {
+        self.definition.permission
+    }
+
+    pub fn map_report(mut self, transform: impl FnOnce(Report) -> Report) -> Self {
+        self.report = self.report.map(transform);
+        self
+    }
+
     pub fn finish(self, db: &Db) -> Result<Report, ReportError> {
         let outcome = match &self.report {
             Some(_) => ReadOutcome::Success,
@@ -440,4 +457,18 @@ fn run_permitted(
     }
     let held = permissions::offices_permitting(db, reader.user_id, def.permission)?;
     (def.run)(db, reader, &held, request)
+}
+
+pub(crate) fn sample_columns(
+    db: &Db,
+    reader: &Reader,
+    def: &ReportDef,
+    request: &ReportRequest,
+) -> Result<Vec<(String, ColumnKind)>, ReportError> {
+    let report = run_permitted(db, reader, def, request)?;
+    Ok(report
+        .columns
+        .into_iter()
+        .map(|col| (col.key, col.kind))
+        .collect())
 }

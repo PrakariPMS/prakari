@@ -42,6 +42,7 @@ mod referrals;
 mod registration;
 mod reports;
 mod router_source;
+mod saved_worklists;
 mod schedule_lists;
 mod session;
 mod sign_in;

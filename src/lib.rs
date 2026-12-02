@@ -77,6 +77,7 @@ pub mod registration;
 pub mod remittance;
 pub mod remittance_import;
 pub mod reports;
+pub mod saved_worklists;
 pub mod schedule;
 pub mod second_factor;
 pub mod server_clock;

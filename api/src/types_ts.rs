@@ -154,6 +154,14 @@ use crate::payload::{
 };
 use crate::payload::{CloseOfficeDayRequest, ClosureVisitPayload, OfficeClosedPayload};
 use crate::payload::{
+    ColumnPredicatePayload, CreateSavedWorklistRequest, DailyExceptionsFeedPayload,
+    ExceptionActionPayload, ExceptionItemPayload, ExceptionKindPayload, ExceptionSeverityPayload,
+    ExceptionTargetKindPayload, ExceptionThresholdPayload, ExceptionThresholdUpdateRequest,
+    PredicateOpPayload, RetireSavedWorklistRequest, SavedWorklistFiltersPayload,
+    SavedWorklistPayload, SetExceptionThresholdsRequest, SortDirPayload, ThresholdDirectionPayload,
+    UpdateSavedWorklistRequest,
+};
+use crate::payload::{
     ConsultReportSentPayload, CreateOutgoingReferralRequest, FileSpecialistReportRequest,
     IncomingReferralCreatedPayload, IncomingReferralPayload, OutgoingReferralCreatedPayload,
     OutgoingReferralPayload, OutgoingReferralUpdatedPayload, RecordIncomingReferralRequest,
@@ -161,11 +169,6 @@ use crate::payload::{
     ReferralProviderPayload, ReferralProviderSetPayload, ReferralStatePayload,
     ReferralStatusUpdatePayload, ReferralUrgencyPayload, SendConsultReportRequest,
     SetReferralProviderRequest, UpdateOutgoingReferralStatusRequest,
-};
-use crate::payload::{
-    DailyExceptionsFeedPayload, ExceptionActionPayload, ExceptionItemPayload, ExceptionKindPayload,
-    ExceptionSeverityPayload, ExceptionTargetKindPayload, ExceptionThresholdPayload,
-    ExceptionThresholdUpdateRequest, SetExceptionThresholdsRequest, ThresholdDirectionPayload,
 };
 use crate::payload::{
     DeclineWebSubmissionRequest, ProcessWebSubmissionAction, ProcessWebSubmissionRequest,
@@ -859,6 +862,14 @@ pub fn render() -> String {
         SetExceptionThresholdsRequest::decl(&config),
         ExceptionItemPayload::decl(&config),
         DailyExceptionsFeedPayload::decl(&config),
+        SortDirPayload::decl(&config),
+        PredicateOpPayload::decl(&config),
+        ColumnPredicatePayload::decl(&config),
+        SavedWorklistFiltersPayload::decl(&config),
+        SavedWorklistPayload::decl(&config),
+        CreateSavedWorklistRequest::decl(&config),
+        UpdateSavedWorklistRequest::decl(&config),
+        RetireSavedWorklistRequest::decl(&config),
     ];
     declarations
         .iter()

@@ -1211,3 +1211,19 @@ export type SetExceptionThresholdsRequest = { idempotency_key: string, threshold
 export type ExceptionItemPayload = { kind: ExceptionKindPayload, severity: ExceptionSeverityPayload, summary: string, target_kind: ExceptionTargetKindPayload, target_id: string, office_id: string | null, patient_id: string | null, patient_name: string | null, chart_id: string | null, age_days: number, count: number, allowed_actions: Array<ExceptionActionPayload>, };
 
 export type DailyExceptionsFeedPayload = { thresholds: Array<ExceptionThresholdPayload>, urgent_count: number, important_count: number, fyi_count: number, items: Array<ExceptionItemPayload>, };
+
+export type SortDirPayload = "asc" | "desc";
+
+export type PredicateOpPayload = "eq" | "contains" | "gte" | "lte";
+
+export type ColumnPredicatePayload = { column: string, op: PredicateOpPayload, value: string, };
+
+export type SavedWorklistFiltersPayload = { period: string | null, from: string | null, to: string | null, office_id: string | null, provider_id: string | null, carrier_id: string | null, appointment_type_id: string | null, weekday: string | null, patient_id: string | null, user_id: string | null, procedure_code_id: string | null, min_days: number | null, group_by: string | null, predicates: Array<ColumnPredicatePayload>, };
+
+export type SavedWorklistPayload = { id: string, name: string, source_report: string, source_title: string, filters: SavedWorklistFiltersPayload, columns: Array<string>, sort_column: string | null, sort_dir: SortDirPayload, shared: boolean, created_by: string, created_by_name: string, created_at: string, updated_at: string, retired: boolean, };
+
+export type CreateSavedWorklistRequest = { idempotency_key: string, name: string, source_report: string, filters: SavedWorklistFiltersPayload, columns: Array<string>, sort_column: string | null, sort_dir: SortDirPayload, shared: boolean, };
+
+export type UpdateSavedWorklistRequest = { idempotency_key: string, name: string, filters: SavedWorklistFiltersPayload, columns: Array<string>, sort_column: string | null, sort_dir: SortDirPayload, shared: boolean, };
+
+export type RetireSavedWorklistRequest = { idempotency_key: string, };

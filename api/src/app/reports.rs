@@ -1,16 +1,26 @@
 use axum::Json;
+use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, State};
 use axum::http::{HeaderName, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use prakari::commands::Reader;
+use prakari::commands::{CommandError, CommandRequest, Reader};
 use prakari::dates::parse_date;
 use prakari::reports::catalog::{self, CsvExport};
 use prakari::reports::model::{PeriodName, ReportError, ReportRequest};
+use prakari::saved_worklists::{
+    self, NewSavedWorklist, SavedWorklistError, SavedWorklistFilters, SavedWorklistRefusal,
+    UpdateSavedWorklist,
+};
 use serde::Deserialize;
 
 use super::ledger::money_failure;
-use super::{ApiError, AppState, Params, ReportAuthenticated};
-use crate::payload::{ReportIndexEntryPayload, ReportPayload};
+use super::{
+    ApiError, AppState, Authenticated, Params, ReportAuthenticated, payload_hash, refusal,
+};
+use crate::payload::{
+    CreateSavedWorklistRequest, ReportIndexEntryPayload, ReportPayload, RetireSavedWorklistRequest,
+    SavedWorklistPayload, UpdateSavedWorklistRequest,
+};
 
 const EXPORT_ROW_COUNT_HEADER: HeaderName = HeaderName::from_static("x-export-row-count");
 
@@ -184,4 +194,223 @@ pub(super) async fn read_report(
     })
     .await
     .map_err(ApiError::internal)?
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct SavedWorklistRunQuery {
+    drill: Option<String>,
+    format: Option<String>,
+}
+
+fn saved_worklist_failure(failure: CommandError) -> ApiError {
+    match failure {
+        CommandError::SavedWorklist(SavedWorklistError::Refused(reason)) => match reason {
+            SavedWorklistRefusal::NotFound => ApiError::NotFound,
+            SavedWorklistRefusal::BlankName => {
+                refusal("saved_worklist_blank_name", "Worklist name is required.")
+            }
+            SavedWorklistRefusal::UnknownSourceReport(_) => refusal(
+                "saved_worklist_unknown_source",
+                "Source report is not in the allowlisted report catalog.",
+            ),
+            SavedWorklistRefusal::UnsupportedFilter(_) => refusal(
+                "saved_worklist_unsupported_filter",
+                "Filter is not supported by the selected source report.",
+            ),
+            SavedWorklistRefusal::InvalidPeriod(_) => refusal(
+                "saved_worklist_invalid_period",
+                "Period name is not recognized.",
+            ),
+            SavedWorklistRefusal::InvalidDateRange => refusal(
+                "saved_worklist_invalid_dates",
+                "Provide valid from and to dates with from on or before to.",
+            ),
+            SavedWorklistRefusal::UnknownColumn(_) => refusal(
+                "saved_worklist_unknown_column",
+                "Selected column does not exist on the source report.",
+            ),
+            SavedWorklistRefusal::DuplicateColumn(_) => refusal(
+                "saved_worklist_duplicate_column",
+                "Columns cannot be listed more than once.",
+            ),
+            SavedWorklistRefusal::InvalidPredicateValue(_) => refusal(
+                "saved_worklist_invalid_predicate",
+                "Numeric predicate requires a whole number value.",
+            ),
+            SavedWorklistRefusal::NotOwner => refusal(
+                "saved_worklist_not_owner",
+                "Only the creator or an office administrator can modify this worklist.",
+            ),
+            SavedWorklistRefusal::AlreadyRetired => refusal(
+                "saved_worklist_already_retired",
+                "This saved worklist is already retired.",
+            ),
+        },
+        other => money_failure(other),
+    }
+}
+
+pub(super) async fn read_saved_worklists(
+    State(app): State<AppState>,
+    caller: Authenticated,
+) -> Result<Json<Vec<SavedWorklistPayload>>, ApiError> {
+    let items = app
+        .store
+        .call(move |db| {
+            let reader = Reader {
+                user_id: &caller.user_id,
+            };
+            saved_worklists::list_saved_worklists(db, &reader)
+        })
+        .await
+        .map_err(ApiError::internal)?
+        .map_err(saved_worklist_failure)?;
+    Ok(Json(items.into_iter().map(Into::into).collect()))
+}
+
+pub(super) async fn post_saved_worklist(
+    State(app): State<AppState>,
+    caller: Authenticated,
+    body: Result<Json<CreateSavedWorklistRequest>, JsonRejection>,
+) -> Result<(StatusCode, Json<SavedWorklistPayload>), ApiError> {
+    let Json(body) = body.map_err(|_| ApiError::MalformedBody)?;
+    let request_hash = payload_hash(&body)?;
+    let filters: SavedWorklistFilters = body.filters.into();
+    let item = app
+        .store
+        .call(move |db| {
+            let req = CommandRequest {
+                user_id: &caller.user_id,
+                idempotency_key: &body.idempotency_key,
+                request_hash: &request_hash,
+            };
+            saved_worklists::create_saved_worklist(
+                db,
+                &req,
+                &NewSavedWorklist {
+                    name: &body.name,
+                    source_report: &body.source_report,
+                    filters: &filters,
+                    columns: &body.columns,
+                    sort_column: body.sort_column.as_deref(),
+                    sort_dir: body.sort_dir.into(),
+                    shared: body.shared,
+                },
+            )
+        })
+        .await
+        .map_err(ApiError::internal)?
+        .map_err(saved_worklist_failure)?;
+    Ok((StatusCode::CREATED, Json(item.into())))
+}
+
+pub(super) async fn put_saved_worklist(
+    State(app): State<AppState>,
+    caller: Authenticated,
+    Path(worklist_id): Path<String>,
+    body: Result<Json<UpdateSavedWorklistRequest>, JsonRejection>,
+) -> Result<Json<SavedWorklistPayload>, ApiError> {
+    let Json(body) = body.map_err(|_| ApiError::MalformedBody)?;
+    let request_hash = payload_hash(&body)?;
+    let filters: SavedWorklistFilters = body.filters.into();
+    let item = app
+        .store
+        .call(move |db| {
+            let req = CommandRequest {
+                user_id: &caller.user_id,
+                idempotency_key: &body.idempotency_key,
+                request_hash: &request_hash,
+            };
+            saved_worklists::update_saved_worklist(
+                db,
+                &req,
+                &worklist_id,
+                &UpdateSavedWorklist {
+                    name: &body.name,
+                    filters: &filters,
+                    columns: &body.columns,
+                    sort_column: body.sort_column.as_deref(),
+                    sort_dir: body.sort_dir.into(),
+                    shared: body.shared,
+                },
+            )
+        })
+        .await
+        .map_err(ApiError::internal)?
+        .map_err(saved_worklist_failure)?;
+    Ok(Json(item.into()))
+}
+
+pub(super) async fn post_retire_saved_worklist(
+    State(app): State<AppState>,
+    caller: Authenticated,
+    Path(worklist_id): Path<String>,
+    body: Result<Json<RetireSavedWorklistRequest>, JsonRejection>,
+) -> Result<Json<SavedWorklistPayload>, ApiError> {
+    let Json(body) = body.map_err(|_| ApiError::MalformedBody)?;
+    let request_hash = payload_hash(&body)?;
+    let item = app
+        .store
+        .call(move |db| {
+            let req = CommandRequest {
+                user_id: &caller.user_id,
+                idempotency_key: &body.idempotency_key,
+                request_hash: &request_hash,
+            };
+            saved_worklists::retire_saved_worklist(db, &req, &worklist_id)
+        })
+        .await
+        .map_err(ApiError::internal)?
+        .map_err(saved_worklist_failure)?;
+    Ok(Json(item.into()))
+}
+
+pub(super) async fn read_saved_worklist_run(
+    State(app): State<AppState>,
+    caller: ReportAuthenticated,
+    Path(worklist_id): Path<String>,
+    Params(query): Params<SavedWorklistRunQuery>,
+) -> Result<Response, ApiError> {
+    let format = match query.format.as_deref() {
+        None => OutputFormat::Json,
+        Some("csv") => OutputFormat::Csv,
+        Some(_) => return Err(ApiError::InvalidQuery),
+    };
+    let drill = query.drill;
+    match format {
+        OutputFormat::Json => {
+            let report = app
+                .store
+                .call(move |db| {
+                    let reader = Reader {
+                        user_id: &caller.user_id,
+                    };
+                    saved_worklists::run_saved_worklist(db, &reader, &worklist_id, drill.as_deref())
+                })
+                .await
+                .map_err(ApiError::internal)?
+                .map_err(saved_worklist_failure)?;
+            Ok(Json(ReportPayload::from(report)).into_response())
+        }
+        OutputFormat::Csv => {
+            let exported = app
+                .store
+                .call(move |db| {
+                    let reader = Reader {
+                        user_id: &caller.user_id,
+                    };
+                    saved_worklists::export_saved_worklist_csv(
+                        db,
+                        &reader,
+                        &worklist_id,
+                        drill.as_deref(),
+                    )
+                })
+                .await
+                .map_err(ApiError::internal)?
+                .map_err(saved_worklist_failure)?;
+            csv_response(exported)
+        }
+    }
 }

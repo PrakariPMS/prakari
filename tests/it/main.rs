@@ -99,6 +99,7 @@ mod reports_unapplied_payments;
 mod reports_unconfirmed;
 mod reports_unscheduled_treatment;
 mod reports_write_offs;
+mod saved_worklists;
 mod schedule;
 mod second_factor;
 mod sessions;

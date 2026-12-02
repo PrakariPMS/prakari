@@ -1971,6 +1971,17 @@ fn read_calls() -> Vec<(&'static str, ReadCall)> {
             )
             .map(drop)
         }),
+        ("list_saved_worklists", |books, reader| {
+            prakari::saved_worklists::list_saved_worklists(&books.db, reader).map(drop)
+        }),
+        ("run_saved_worklist", |books, reader| {
+            prakari::saved_worklists::run_saved_worklist(&books.db, reader, MISSING_ID, None)
+                .map(drop)
+        }),
+        ("export_saved_worklist_csv", |books, reader| {
+            prakari::saved_worklists::export_saved_worklist_csv(&books.db, reader, MISSING_ID, None)
+                .map(drop)
+        }),
         ("get_task", |books, reader| {
             prakari::tasks::get_task(&books.db, reader, MISSING_ID).map(drop)
         }),

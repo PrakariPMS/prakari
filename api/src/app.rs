@@ -161,7 +161,10 @@ use self::referrals::{
     post_outgoing_referral_status, post_referral_provider, post_specialist_report,
     read_incoming_referrals, read_outgoing_referrals, read_referral_providers,
 };
-use self::reports::{read_report, read_reports_index};
+use self::reports::{
+    post_retire_saved_worklist, post_saved_worklist, put_saved_worklist, read_report,
+    read_reports_index, read_saved_worklist_run, read_saved_worklists,
+};
 use self::sessions::{post_end_session, read_sessions};
 use self::sign_in::{
     change_own_password, create_session, delete_session, list_offices, lock_session,
@@ -492,6 +495,19 @@ pub fn router(state: AppState, ui_directory: Option<PathBuf>) -> Router {
         .route("/day-sheet", get(read_day_sheet))
         .route("/reports", get(read_reports_index))
         .route("/reports/{name}", get(read_report))
+        .route(
+            "/worklists/saved",
+            get(read_saved_worklists).post(post_saved_worklist),
+        )
+        .route("/worklists/saved/{worklist_id}", put(put_saved_worklist))
+        .route(
+            "/worklists/saved/{worklist_id}/retire",
+            post(post_retire_saved_worklist),
+        )
+        .route(
+            "/worklists/saved/{worklist_id}/run",
+            get(read_saved_worklist_run),
+        )
         .route("/deposits", post(post_deposit))
         .route("/close-period", post(post_close_period))
         .route("/reopen-period", post(post_reopen_period))
@@ -728,7 +744,7 @@ pub fn router(state: AppState, ui_directory: Option<PathBuf>) -> Router {
     }
 }
 
-const ROUTES_WITH_QUERY_STRUCT: [&str; 38] = [
+const ROUTES_WITH_QUERY_STRUCT: [&str; 39] = [
     "/api/permissions",
     "/api/people",
     "/api/persons",
@@ -740,6 +756,7 @@ const ROUTES_WITH_QUERY_STRUCT: [&str; 38] = [
     "/api/patients/{patient_id}/family-statement",
     "/api/day-sheet",
     "/api/reports/{name}",
+    "/api/worklists/saved/{worklist_id}/run",
     "/api/day-book",
     "/api/schedule/gap-candidates",
     "/api/schedule/month-openings",
