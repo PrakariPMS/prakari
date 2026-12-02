@@ -1,5 +1,6 @@
 pub mod clinical;
 pub mod core_entities;
+pub mod insurance;
 pub mod schedule;
 pub mod types;
 mod validate;
@@ -19,6 +20,10 @@ pub use core_entities::{
     BundleOrganization, import_bundle_operatories, import_bundle_patients,
     import_bundle_procedure_codes, import_bundle_providers, import_bundle_responsible_parties,
     import_bundle_terminations, install_bundle,
+};
+pub use insurance::{
+    import_bundle_insurance_carriers, import_bundle_insurance_plans,
+    import_bundle_patient_coverages,
 };
 pub use schedule::{
     import_bundle_appointment_types, import_bundle_appointments, import_bundle_availability,
@@ -184,6 +189,74 @@ fn populate(
                     request,
                     &organization,
                     &[],
+                    chunk,
+                    &mut batch_exceptions,
+                )
+            },
+        )?);
+        exceptions.extend(batch_exceptions);
+    }
+
+    for (index, chunk) in bundle
+        .insurance_carriers
+        .chunks(ROWS_PER_COMMAND)
+        .enumerate()
+    {
+        let mut batch_exceptions = Vec::new();
+        let ids: Vec<&str> = chunk.iter().map(|row| row.source_id.as_str()).collect();
+        summary.merge(run_batch(
+            &actor,
+            &format!("bundle-insurance-carriers-{index}"),
+            &ids,
+            |request| {
+                import_bundle_insurance_carriers(
+                    db,
+                    request,
+                    &organization,
+                    chunk,
+                    &mut batch_exceptions,
+                )
+            },
+        )?);
+        exceptions.extend(batch_exceptions);
+    }
+
+    for (index, chunk) in bundle.insurance_plans.chunks(ROWS_PER_COMMAND).enumerate() {
+        let mut batch_exceptions = Vec::new();
+        let ids: Vec<&str> = chunk.iter().map(|row| row.source_id.as_str()).collect();
+        summary.merge(run_batch(
+            &actor,
+            &format!("bundle-insurance-plans-{index}"),
+            &ids,
+            |request| {
+                import_bundle_insurance_plans(
+                    db,
+                    request,
+                    &organization,
+                    chunk,
+                    &mut batch_exceptions,
+                )
+            },
+        )?);
+        exceptions.extend(batch_exceptions);
+    }
+
+    for (index, chunk) in bundle
+        .patient_coverages
+        .chunks(ROWS_PER_COMMAND)
+        .enumerate()
+    {
+        let mut batch_exceptions = Vec::new();
+        let ids: Vec<&str> = chunk.iter().map(|row| row.source_id.as_str()).collect();
+        summary.merge(run_batch(
+            &actor,
+            &format!("bundle-patient-coverages-{index}"),
+            &ids,
+            |request| {
+                import_bundle_patient_coverages(
+                    db,
+                    request,
+                    &organization,
                     chunk,
                     &mut batch_exceptions,
                 )

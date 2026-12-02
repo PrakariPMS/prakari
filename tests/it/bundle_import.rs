@@ -31,7 +31,12 @@ fn schema_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/interchange/v1")
 }
 
+fn schema_dir_v2() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/interchange/v2")
+}
+
 struct BundleBuilder {
+    format_version: u32,
     source_system: String,
     source_version: String,
     exported_at: String,
@@ -43,6 +48,7 @@ struct BundleBuilder {
 impl BundleBuilder {
     fn minimal() -> Self {
         Self {
+            format_version: FORMAT_VERSION,
             source_system: "legacy_demo".to_string(),
             source_version: "2026.4".to_string(),
             exported_at: "2026-11-01T00:00:00Z".to_string(),
@@ -66,6 +72,12 @@ impl BundleBuilder {
             },
             streams: BTreeMap::new(),
         }
+    }
+
+    fn minimal_v2() -> Self {
+        let mut builder = Self::minimal();
+        builder.format_version = FORMAT_VERSION_V2;
+        builder
     }
 
     fn push_rows<T: Serialize>(&mut self, file: &str, rows: &[T]) {
@@ -114,7 +126,7 @@ impl BundleBuilder {
         }
 
         let manifest = BundleManifest {
-            format_version: FORMAT_VERSION,
+            format_version: self.format_version,
             source_system: self.source_system.clone(),
             source_version: self.source_version.clone(),
             exported_at: self.exported_at.clone(),
@@ -1228,11 +1240,11 @@ fn preflight_refuses_bad_bundles_without_creating_output_or_staging_files() {
         let raw = fs::read_to_string(bundle_dir.join(MANIFEST_FILE)).unwrap();
         fs::write(
             bundle_dir.join(MANIFEST_FILE),
-            raw.replace("\"format_version\": 1", "\"format_version\": 2"),
+            raw.replace("\"format_version\": 1", "\"format_version\": 3"),
         )
         .unwrap();
         let err = import_bundle(&bundle_dir, &db_path, test_clock()).unwrap_err();
-        assert!(matches!(err, BundleError::UnsupportedFormatVersion(2)));
+        assert!(matches!(err, BundleError::UnsupportedFormatVersion(3)));
         assert_no_files(&db_path);
     }
 
@@ -1791,4 +1803,475 @@ fn cutoff_check_uses_practice_timezone_not_utc_date() {
         .unwrap_err();
     assert!(matches!(err, BundleError::CutoffNotInPast { .. }));
     assert!(!db_path.exists());
+}
+
+#[test]
+fn v2_json_schemas_match_rust_bundle_types_and_reject_unknown_properties() {
+    let load_v2 = |filename: &str| -> Value {
+        let raw = fs::read_to_string(schema_dir_v2().join(filename)).unwrap();
+        serde_json::from_str(&raw).unwrap()
+    };
+    let expected: BTreeSet<&str> = [
+        "manifest.schema.json",
+        "practice.schema.json",
+        "procedure_codes.schema.json",
+        "providers.schema.json",
+        "operatories.schema.json",
+        "patients.schema.json",
+        "responsible_parties.schema.json",
+        "insurance_carriers.schema.json",
+        "insurance_plans.schema.json",
+        "patient_coverages.schema.json",
+        "appointment_types.schema.json",
+        "availability_rules.schema.json",
+        "appointments.schema.json",
+        "completed_procedures.schema.json",
+        "opening_balances.schema.json",
+        "historical_claims.schema.json",
+        "recall_types.schema.json",
+        "patient_recalls.schema.json",
+        "exceptions.schema.json",
+    ]
+    .into_iter()
+    .collect();
+    let mut actual = BTreeSet::new();
+    for entry in fs::read_dir(schema_dir_v2()).unwrap() {
+        let name = entry.unwrap().file_name().to_string_lossy().into_owned();
+        if name.ends_with(".schema.json") {
+            actual.insert(name);
+        }
+    }
+    let actual_refs: BTreeSet<&str> = actual.iter().map(String::as_str).collect();
+    assert_eq!(actual_refs, expected);
+
+    let manifest_schema = load_v2("manifest.schema.json");
+    assert_eq!(manifest_schema["properties"]["format_version"]["const"], 2);
+
+    let carrier_schema = load_v2("insurance_carriers.schema.json");
+    assert_object_schema_matches_value(
+        &carrier_schema,
+        &serde_json::to_value(InsuranceCarrierRow {
+            source_id: "c1".into(),
+            name: "Alpine Dental Benefits".into(),
+        })
+        .unwrap(),
+        "insurance_carriers.schema.json",
+    );
+
+    let plan_schema = load_v2("insurance_plans.schema.json");
+    assert_object_schema_matches_value(
+        &plan_schema,
+        &serde_json::to_value(InsurancePlanRow {
+            source_id: "pl1".into(),
+            carrier_source_id: "c1".into(),
+            name: "Alpine PPO Gold".into(),
+            deductible_kind: "amount".into(),
+            deductible_cents: Some(5000),
+            coinsurance_kind: "percent".into(),
+            coinsurance_percent: Some(80),
+            annual_max_kind: "amount".into(),
+            annual_max_cents: Some(150000),
+            family_annual_max_cents: Some(300000),
+            benefit_year_start_month: 1,
+            is_medicaid: false,
+            plan_kind: "ppo".into(),
+            monthly_capitation_cents: None,
+            frequency_limits: vec![PlanFrequencyLimitRow {
+                category: "prophy".into(),
+                max_count: 2,
+                window_months: 12,
+                same_tooth: false,
+            }],
+        })
+        .unwrap(),
+        "insurance_plans.schema.json",
+    );
+
+    let cov_schema = load_v2("patient_coverages.schema.json");
+    assert_object_schema_matches_value(
+        &cov_schema,
+        &serde_json::to_value(PatientCoverageRow {
+            source_id: "cov1".into(),
+            patient_source_id: "p1".into(),
+            insurance_plan_source_id: "pl1".into(),
+            subscriber_patient_source_id: "p1".into(),
+            subscriber_relationship: "self".into(),
+            member_id: Some("MEM-001".into()),
+            group_number: Some("GRP-100".into()),
+            ordinal: "primary".into(),
+            effective_from: "2026-01-01".into(),
+            effective_to: None,
+            accumulator_adjustments: vec![BenefitAccumulatorAdjustmentRow {
+                scope: "patient".into(),
+                benefit_year_start: "2026-01-01".into(),
+                used_cents: 25000,
+                source: "legacy_migration".into(),
+                note: Some("Prior year-to-date".into()),
+            }],
+        })
+        .unwrap(),
+        "patient_coverages.schema.json",
+    );
+}
+
+#[test]
+fn v1_manifest_rejects_v2_insurance_streams() {
+    let temp = dir("v1_rejects_v2");
+    let bundle_dir = temp.join("bundle");
+    let db_path = temp.join("office.sqlite");
+
+    let mut builder = BundleBuilder::minimal();
+    builder.push_rows(
+        INSURANCE_CARRIERS_FILE,
+        &[InsuranceCarrierRow {
+            source_id: "c1".into(),
+            name: "Alpine Dental".into(),
+        }],
+    );
+    builder.write_to(&bundle_dir);
+
+    let err = import_bundle(&bundle_dir, &db_path, test_clock()).unwrap_err();
+    assert!(matches!(
+        err,
+        BundleError::UnknownManifestFile(ref name) if name == INSURANCE_CARRIERS_FILE
+    ));
+    assert!(!db_path.exists());
+}
+
+#[test]
+fn v2_bundle_imports_carriers_plans_primary_secondary_coverages_and_reports_exceptions() {
+    let temp = dir("v2_insurance");
+    let bundle_dir = temp.join("bundle");
+    let db_path = temp.join("office.sqlite");
+
+    let mut builder = BundleBuilder::minimal_v2();
+    builder.push_rows(
+        PATIENTS_FILE,
+        &[
+            PatientRow {
+                source_id: "p1".into(),
+                first_name: "Elena".into(),
+                last_name: "Vargas".into(),
+                preferred_name: None,
+                birth_date: Some("1986-03-14".into()),
+                sex: Some("F".into()),
+                language: Some("en".into()),
+                home_office_source_id: "o1".into(),
+                provider_of_record_source_id: None,
+                chart_number: Some("C-100".into()),
+                additional_external_ids: vec![],
+            },
+            PatientRow {
+                source_id: "p2".into(),
+                first_name: "Mateo".into(),
+                last_name: "Vargas".into(),
+                preferred_name: None,
+                birth_date: Some("2016-07-22".into()),
+                sex: Some("M".into()),
+                language: Some("en".into()),
+                home_office_source_id: "o1".into(),
+                provider_of_record_source_id: None,
+                chart_number: Some("C-101".into()),
+                additional_external_ids: vec![],
+            },
+        ],
+    );
+    builder.push_rows(
+        INSURANCE_CARRIERS_FILE,
+        &[
+            InsuranceCarrierRow {
+                source_id: "c1".into(),
+                name: "Alpine Dental Benefits".into(),
+            },
+            InsuranceCarrierRow {
+                source_id: "c1_alias".into(),
+                name: "alpine dental benefits".into(),
+            },
+            InsuranceCarrierRow {
+                source_id: "c2".into(),
+                name: "Cascade Care DHMO".into(),
+            },
+            InsuranceCarrierRow {
+                source_id: "c1".into(),
+                name: "Duplicate Source ID".into(),
+            },
+        ],
+    );
+    builder.push_rows(
+        INSURANCE_PLANS_FILE,
+        &[
+            InsurancePlanRow {
+                source_id: "pl1".into(),
+                carrier_source_id: "c1".into(),
+                name: "Alpine PPO Gold".into(),
+                deductible_kind: "amount".into(),
+                deductible_cents: Some(5000),
+                coinsurance_kind: "percent".into(),
+                coinsurance_percent: Some(80),
+                annual_max_kind: "amount".into(),
+                annual_max_cents: Some(150000),
+                family_annual_max_cents: Some(300000),
+                benefit_year_start_month: 1,
+                is_medicaid: false,
+                plan_kind: "ppo".into(),
+                monthly_capitation_cents: None,
+                frequency_limits: vec![
+                    PlanFrequencyLimitRow {
+                        category: "prophy".into(),
+                        max_count: 2,
+                        window_months: 12,
+                        same_tooth: false,
+                    },
+                    PlanFrequencyLimitRow {
+                        category: "crown".into(),
+                        max_count: 1,
+                        window_months: 60,
+                        same_tooth: true,
+                    },
+                    PlanFrequencyLimitRow {
+                        category: "prophy".into(),
+                        max_count: 3,
+                        window_months: 12,
+                        same_tooth: false,
+                    },
+                ],
+            },
+            InsurancePlanRow {
+                source_id: "pl2".into(),
+                carrier_source_id: "c2".into(),
+                name: "Cascade DHMO Basic".into(),
+                deductible_kind: "amount".into(),
+                deductible_cents: Some(0),
+                coinsurance_kind: "percent".into(),
+                coinsurance_percent: Some(0),
+                annual_max_kind: "unlimited".into(),
+                annual_max_cents: None,
+                family_annual_max_cents: None,
+                benefit_year_start_month: 7,
+                is_medicaid: false,
+                plan_kind: "dhmo".into(),
+                monthly_capitation_cents: Some(1800),
+                frequency_limits: vec![],
+            },
+            InsurancePlanRow {
+                source_id: "pl_orphan".into(),
+                carrier_source_id: "c_missing".into(),
+                name: "Orphan Plan".into(),
+                deductible_kind: "unknown".into(),
+                deductible_cents: None,
+                coinsurance_kind: "unknown".into(),
+                coinsurance_percent: None,
+                annual_max_kind: "unknown".into(),
+                annual_max_cents: None,
+                family_annual_max_cents: None,
+                benefit_year_start_month: 1,
+                is_medicaid: false,
+                plan_kind: "ppo".into(),
+                monthly_capitation_cents: None,
+                frequency_limits: vec![],
+            },
+        ],
+    );
+    builder.push_rows(
+        PATIENT_COVERAGES_FILE,
+        &[
+            PatientCoverageRow {
+                source_id: "cov1".into(),
+                patient_source_id: "p1".into(),
+                insurance_plan_source_id: "pl1".into(),
+                subscriber_patient_source_id: "p1".into(),
+                subscriber_relationship: "self".into(),
+                member_id: Some("MEM-100".into()),
+                group_number: Some("GRP-A".into()),
+                ordinal: "primary".into(),
+                effective_from: "2026-01-01".into(),
+                effective_to: None,
+                accumulator_adjustments: vec![
+                    BenefitAccumulatorAdjustmentRow {
+                        scope: "patient".into(),
+                        benefit_year_start: "2026-01-01".into(),
+                        used_cents: 42500,
+                        source: "migration_ytd".into(),
+                        note: Some("Prior YTD paid".into()),
+                    },
+                    BenefitAccumulatorAdjustmentRow {
+                        scope: "patient".into(),
+                        benefit_year_start: "2026-07-01".into(),
+                        used_cents: 1000,
+                        source: "bad_month".into(),
+                        note: None,
+                    },
+                ],
+            },
+            PatientCoverageRow {
+                source_id: "cov2".into(),
+                patient_source_id: "p1".into(),
+                insurance_plan_source_id: "pl2".into(),
+                subscriber_patient_source_id: "p1".into(),
+                subscriber_relationship: "self".into(),
+                member_id: Some("DHMO-99".into()),
+                group_number: None,
+                ordinal: "secondary".into(),
+                effective_from: "2026-07-01".into(),
+                effective_to: None,
+                accumulator_adjustments: vec![],
+            },
+            PatientCoverageRow {
+                source_id: "cov3_dep".into(),
+                patient_source_id: "p2".into(),
+                insurance_plan_source_id: "pl1".into(),
+                subscriber_patient_source_id: "p1".into(),
+                subscriber_relationship: "child".into(),
+                member_id: Some("MEM-100".into()),
+                group_number: Some("GRP-A".into()),
+                ordinal: "primary".into(),
+                effective_from: "2026-01-01".into(),
+                effective_to: None,
+                accumulator_adjustments: vec![],
+            },
+            PatientCoverageRow {
+                source_id: "cov_dup_ord".into(),
+                patient_source_id: "p1".into(),
+                insurance_plan_source_id: "pl2".into(),
+                subscriber_patient_source_id: "p1".into(),
+                subscriber_relationship: "self".into(),
+                member_id: Some("DUP".into()),
+                group_number: None,
+                ordinal: "primary".into(),
+                effective_from: "2026-02-01".into(),
+                effective_to: None,
+                accumulator_adjustments: vec![],
+            },
+            PatientCoverageRow {
+                source_id: "cov_missing_sub".into(),
+                patient_source_id: "p2".into(),
+                insurance_plan_source_id: "pl1".into(),
+                subscriber_patient_source_id: "p_ghost".into(),
+                subscriber_relationship: "child".into(),
+                member_id: None,
+                group_number: None,
+                ordinal: "secondary".into(),
+                effective_from: "2026-01-01".into(),
+                effective_to: None,
+                accumulator_adjustments: vec![],
+            },
+        ],
+    );
+    builder.write_to(&bundle_dir);
+
+    let result = import_bundle(&bundle_dir, &db_path, test_clock()).unwrap();
+    assert_eq!(result.summary.count(keys::INSURANCE_CARRIERS), 3);
+    assert_eq!(result.summary.count(keys::INSURANCE_CARRIERS_SKIPPED), 1);
+    assert_eq!(result.summary.count(keys::INSURANCE_PLANS), 2);
+    assert_eq!(result.summary.count(keys::INSURANCE_PLANS_SKIPPED), 1);
+    assert_eq!(
+        result.summary.count(keys::INSURANCE_PLAN_FREQUENCY_LIMITS),
+        2
+    );
+    assert_eq!(result.summary.count(keys::PATIENT_COVERAGES), 3);
+    assert_eq!(result.summary.count(keys::PATIENT_COVERAGES_SKIPPED), 2);
+    assert_eq!(
+        result.summary.count(keys::BENEFIT_ACCUMULATOR_ADJUSTMENTS),
+        1
+    );
+
+    let db = Db::open_prakari(&db_path, test_clock()).unwrap();
+    let carrier_count: i64 = db
+        .conn()
+        .query_row("SELECT COUNT(*) FROM carrier", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(carrier_count, 2);
+
+    let plan_count: i64 = db
+        .conn()
+        .query_row("SELECT COUNT(*) FROM insurance_plan", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(plan_count, 2);
+
+    let (deductible_cents, coinsurance_percent, annual_max_cents, family_max_cents): (
+        Option<i64>,
+        Option<i64>,
+        Option<i64>,
+        Option<i64>,
+    ) = db
+        .conn()
+        .query_row(
+            "SELECT deductible_cents, coinsurance_percent, annual_max_cents, family_annual_max_cents \
+             FROM insurance_plan WHERE name = 'Alpine PPO Gold'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .unwrap();
+    assert_eq!(deductible_cents, Some(5000));
+    assert_eq!(coinsurance_percent, Some(80));
+    assert_eq!(annual_max_cents, Some(150000));
+    assert_eq!(family_max_cents, Some(300000));
+
+    let p1_coverages: Vec<(String, String, Option<String>, Option<String>)> = db
+        .conn()
+        .prepare(
+            "SELECT c.ordinal, p.name, c.member_id, c.group_number \
+             FROM coverage c \
+             JOIN insurance_plan p ON p.id = c.insurance_plan_id \
+             JOIN chart ch ON ch.id = c.chart_id \
+             JOIN external_identifier ei ON ei.target_id = ch.patient_id \
+               AND ei.entity_type = 'patient' AND ei.raw_value = 'p1' \
+             ORDER BY c.ordinal",
+        )
+        .unwrap()
+        .query_map([], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+        })
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert_eq!(
+        p1_coverages,
+        vec![
+            (
+                "primary".into(),
+                "Alpine PPO Gold".into(),
+                Some("MEM-100".into()),
+                Some("GRP-A".into()),
+            ),
+            (
+                "secondary".into(),
+                "Cascade DHMO Basic".into(),
+                Some("DHMO-99".into()),
+                None,
+            ),
+        ]
+    );
+
+    let dep_subscriber_matches_p1: i64 = db
+        .conn()
+        .query_row(
+            "SELECT COUNT(*) FROM coverage c \
+             JOIN external_identifier cov_ei ON cov_ei.target_id = c.id \
+               AND cov_ei.entity_type = 'coverage' AND cov_ei.raw_value = 'cov3_dep' \
+             JOIN patient sub_pat ON sub_pat.person_id = c.subscriber_person_id \
+             JOIN external_identifier sub_ei ON sub_ei.target_id = sub_pat.id \
+               AND sub_ei.entity_type = 'patient' AND sub_ei.raw_value = 'p1' \
+             WHERE c.subscriber_relationship = 'child'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(dep_subscriber_matches_p1, 1);
+
+    let accum_used: i64 = db
+        .conn()
+        .query_row(
+            "SELECT used_cents FROM benefit_accumulator_adjustment",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(accum_used, 42500);
+
+    let tsv = fs::read_to_string(&result.exception_report_path).unwrap();
+    assert!(tsv.contains("pl_orphan"));
+    assert!(tsv.contains("cov_dup_ord"));
+    assert!(tsv.contains("cov_missing_sub"));
+    assert!(tsv.contains("bad_month") || tsv.contains("benefit_year_start_month"));
 }

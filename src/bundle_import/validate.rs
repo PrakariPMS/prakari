@@ -51,6 +51,23 @@ const VALID_MATERIALS: &[&str] = &[
     "unknown",
 ];
 const VALID_ALLOYS: &[&str] = &["high_noble", "noble", "base"];
+const VALID_DEDUCTIBLE_KINDS: &[&str] = &["unknown", "unlimited", "amount"];
+const VALID_COINSURANCE_KINDS: &[&str] = &["unknown", "percent"];
+const VALID_ANNUAL_MAX_KINDS: &[&str] = &["unknown", "unlimited", "amount"];
+const VALID_PLAN_KINDS: &[&str] = &["ppo", "dhmo"];
+const VALID_FREQUENCY_CATEGORIES: &[&str] = &[
+    "exam",
+    "xray",
+    "prophy",
+    "fluoride",
+    "perio",
+    "limited_exam",
+    "pa",
+    "crown",
+];
+const VALID_SUBSCRIBER_RELATIONSHIPS: &[&str] = &["self", "spouse", "child", "other"];
+const VALID_COVERAGE_ORDINALS: &[&str] = &["primary", "secondary"];
+const VALID_ACCUMULATOR_SCOPES: &[&str] = &["patient", "family"];
 
 pub(crate) fn load_and_validate(
     bundle_dir: &Path,
@@ -110,6 +127,18 @@ pub(crate) fn load_and_validate(
         read_optional_jsonl(bundle_dir, RESPONSIBLE_PARTIES_FILE, &manifest)?;
     validate_responsible_parties(&responsible_parties)?;
 
+    let insurance_carriers: Vec<InsuranceCarrierRow> =
+        read_optional_jsonl(bundle_dir, INSURANCE_CARRIERS_FILE, &manifest)?;
+    validate_insurance_carriers(&insurance_carriers)?;
+
+    let insurance_plans: Vec<InsurancePlanRow> =
+        read_optional_jsonl(bundle_dir, INSURANCE_PLANS_FILE, &manifest)?;
+    validate_insurance_plans(&insurance_plans)?;
+
+    let patient_coverages: Vec<PatientCoverageRow> =
+        read_optional_jsonl(bundle_dir, PATIENT_COVERAGES_FILE, &manifest)?;
+    validate_patient_coverages(&patient_coverages)?;
+
     let appointment_types: Vec<AppointmentTypeRow> =
         read_optional_jsonl(bundle_dir, APPOINTMENT_TYPES_FILE, &manifest)?;
     validate_appointment_types(&appointment_types)?;
@@ -154,6 +183,9 @@ pub(crate) fn load_and_validate(
         operatories,
         patients,
         responsible_parties,
+        insurance_carriers,
+        insurance_plans,
+        patient_coverages,
         appointment_types,
         availability_rules,
         appointments,
@@ -167,11 +199,11 @@ pub(crate) fn load_and_validate(
 }
 
 fn validate_manifest(manifest: &BundleManifest) -> Result<(), BundleError> {
-    if manifest.format_version != FORMAT_VERSION {
-        return Err(BundleError::UnsupportedFormatVersion(
-            manifest.format_version,
-        ));
-    }
+    let known_files = match manifest.format_version {
+        FORMAT_VERSION => KNOWN_MANIFEST_FILES,
+        FORMAT_VERSION_V2 => KNOWN_MANIFEST_FILES_V2,
+        other => return Err(BundleError::UnsupportedFormatVersion(other)),
+    };
     if !is_valid_slug(&manifest.source_system) {
         return Err(invalid(
             MANIFEST_FILE,
@@ -191,7 +223,7 @@ fn validate_manifest(manifest: &BundleManifest) -> Result<(), BundleError> {
         return Err(BundleError::MissingFile(PRACTICE_FILE.to_string()));
     }
     for (name, entry) in &manifest.files {
-        if !KNOWN_MANIFEST_FILES.contains(&name.as_str()) {
+        if !known_files.contains(&name.as_str()) {
             return Err(BundleError::UnknownManifestFile(name.clone()));
         }
         if entry.sha256.len() != 64
@@ -948,6 +980,265 @@ fn validate_patient_recalls(rows: &[PatientRecallRow]) -> Result<(), BundleError
                 ));
             }
             (false, None) => {}
+        }
+    }
+    Ok(())
+}
+
+fn validate_insurance_carriers(rows: &[InsuranceCarrierRow]) -> Result<(), BundleError> {
+    for (index, row) in rows.iter().enumerate() {
+        let line = Some(index + 1);
+        require_trimmed_non_blank(INSURANCE_CARRIERS_FILE, line, "source_id", &row.source_id)?;
+        require_trimmed_non_blank(INSURANCE_CARRIERS_FILE, line, "name", &row.name)?;
+    }
+    Ok(())
+}
+
+fn validate_insurance_plans(rows: &[InsurancePlanRow]) -> Result<(), BundleError> {
+    for (index, row) in rows.iter().enumerate() {
+        let line = Some(index + 1);
+        require_trimmed_non_blank(INSURANCE_PLANS_FILE, line, "source_id", &row.source_id)?;
+        require_trimmed_non_blank(
+            INSURANCE_PLANS_FILE,
+            line,
+            "carrier_source_id",
+            &row.carrier_source_id,
+        )?;
+        require_trimmed_non_blank(INSURANCE_PLANS_FILE, line, "name", &row.name)?;
+        require_enum(
+            INSURANCE_PLANS_FILE,
+            line,
+            "deductible_kind",
+            &row.deductible_kind,
+            VALID_DEDUCTIBLE_KINDS,
+        )?;
+        match (row.deductible_kind.as_str(), row.deductible_cents) {
+            ("amount", Some(cents)) if cents >= 0 => {}
+            ("amount", _) => {
+                return Err(invalid(
+                    INSURANCE_PLANS_FILE,
+                    line,
+                    "deductible_cents must be >= 0 when deductible_kind is 'amount'",
+                ));
+            }
+            (_, None) => {}
+            (_, Some(_)) => {
+                return Err(invalid(
+                    INSURANCE_PLANS_FILE,
+                    line,
+                    "deductible_cents must be null unless deductible_kind is 'amount'",
+                ));
+            }
+        }
+        require_enum(
+            INSURANCE_PLANS_FILE,
+            line,
+            "coinsurance_kind",
+            &row.coinsurance_kind,
+            VALID_COINSURANCE_KINDS,
+        )?;
+        match (row.coinsurance_kind.as_str(), row.coinsurance_percent) {
+            ("percent", Some(pct)) if (0..=100).contains(&pct) => {}
+            ("percent", _) => {
+                return Err(invalid(
+                    INSURANCE_PLANS_FILE,
+                    line,
+                    "coinsurance_percent must be 0..=100 when coinsurance_kind is 'percent'",
+                ));
+            }
+            (_, None) => {}
+            (_, Some(_)) => {
+                return Err(invalid(
+                    INSURANCE_PLANS_FILE,
+                    line,
+                    "coinsurance_percent must be null unless coinsurance_kind is 'percent'",
+                ));
+            }
+        }
+        require_enum(
+            INSURANCE_PLANS_FILE,
+            line,
+            "annual_max_kind",
+            &row.annual_max_kind,
+            VALID_ANNUAL_MAX_KINDS,
+        )?;
+        match (row.annual_max_kind.as_str(), row.annual_max_cents) {
+            ("amount", Some(cents)) if cents >= 0 => {}
+            ("amount", _) => {
+                return Err(invalid(
+                    INSURANCE_PLANS_FILE,
+                    line,
+                    "annual_max_cents must be >= 0 when annual_max_kind is 'amount'",
+                ));
+            }
+            (_, None) => {}
+            (_, Some(_)) => {
+                return Err(invalid(
+                    INSURANCE_PLANS_FILE,
+                    line,
+                    "annual_max_cents must be null unless annual_max_kind is 'amount'",
+                ));
+            }
+        }
+        if let Some(family_cents) = row.family_annual_max_cents
+            && family_cents < 0
+        {
+            return Err(invalid(
+                INSURANCE_PLANS_FILE,
+                line,
+                "family_annual_max_cents must be >= 0",
+            ));
+        }
+        if !(1..=12).contains(&row.benefit_year_start_month) {
+            return Err(invalid(
+                INSURANCE_PLANS_FILE,
+                line,
+                "benefit_year_start_month must be between 1 and 12",
+            ));
+        }
+        require_enum(
+            INSURANCE_PLANS_FILE,
+            line,
+            "plan_kind",
+            &row.plan_kind,
+            VALID_PLAN_KINDS,
+        )?;
+        if let Some(capitation) = row.monthly_capitation_cents {
+            if row.plan_kind != "dhmo" {
+                return Err(invalid(
+                    INSURANCE_PLANS_FILE,
+                    line,
+                    "monthly_capitation_cents is only valid when plan_kind is 'dhmo'",
+                ));
+            }
+            if capitation < 0 {
+                return Err(invalid(
+                    INSURANCE_PLANS_FILE,
+                    line,
+                    "monthly_capitation_cents must be >= 0",
+                ));
+            }
+        }
+        for limit in &row.frequency_limits {
+            require_enum(
+                INSURANCE_PLANS_FILE,
+                line,
+                "frequency_limits[].category",
+                &limit.category,
+                VALID_FREQUENCY_CATEGORIES,
+            )?;
+            if limit.max_count < 1 {
+                return Err(invalid(
+                    INSURANCE_PLANS_FILE,
+                    line,
+                    "frequency_limits[].max_count must be >= 1",
+                ));
+            }
+            if limit.window_months < 1 {
+                return Err(invalid(
+                    INSURANCE_PLANS_FILE,
+                    line,
+                    "frequency_limits[].window_months must be >= 1",
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn validate_patient_coverages(rows: &[PatientCoverageRow]) -> Result<(), BundleError> {
+    for (index, row) in rows.iter().enumerate() {
+        let line = Some(index + 1);
+        require_trimmed_non_blank(PATIENT_COVERAGES_FILE, line, "source_id", &row.source_id)?;
+        require_trimmed_non_blank(
+            PATIENT_COVERAGES_FILE,
+            line,
+            "patient_source_id",
+            &row.patient_source_id,
+        )?;
+        require_trimmed_non_blank(
+            PATIENT_COVERAGES_FILE,
+            line,
+            "insurance_plan_source_id",
+            &row.insurance_plan_source_id,
+        )?;
+        require_trimmed_non_blank(
+            PATIENT_COVERAGES_FILE,
+            line,
+            "subscriber_patient_source_id",
+            &row.subscriber_patient_source_id,
+        )?;
+        require_enum(
+            PATIENT_COVERAGES_FILE,
+            line,
+            "subscriber_relationship",
+            &row.subscriber_relationship,
+            VALID_SUBSCRIBER_RELATIONSHIPS,
+        )?;
+        if let Some(member_id) = &row.member_id {
+            require_trimmed_non_blank(PATIENT_COVERAGES_FILE, line, "member_id", member_id)?;
+        }
+        if let Some(group_number) = &row.group_number {
+            require_trimmed_non_blank(PATIENT_COVERAGES_FILE, line, "group_number", group_number)?;
+        }
+        require_enum(
+            PATIENT_COVERAGES_FILE,
+            line,
+            "ordinal",
+            &row.ordinal,
+            VALID_COVERAGE_ORDINALS,
+        )?;
+        let from = parse_iso_date(
+            PATIENT_COVERAGES_FILE,
+            line,
+            "effective_from",
+            &row.effective_from,
+        )?;
+        if let Some(effective_to) = &row.effective_to {
+            let to = parse_iso_date(PATIENT_COVERAGES_FILE, line, "effective_to", effective_to)?;
+            if to <= from {
+                return Err(invalid(
+                    PATIENT_COVERAGES_FILE,
+                    line,
+                    "effective_to must be after effective_from",
+                ));
+            }
+        }
+        for adjustment in &row.accumulator_adjustments {
+            require_enum(
+                PATIENT_COVERAGES_FILE,
+                line,
+                "accumulator_adjustments[].scope",
+                &adjustment.scope,
+                VALID_ACCUMULATOR_SCOPES,
+            )?;
+            parse_iso_date(
+                PATIENT_COVERAGES_FILE,
+                line,
+                "accumulator_adjustments[].benefit_year_start",
+                &adjustment.benefit_year_start,
+            )?;
+            if adjustment.used_cents < 0 {
+                return Err(invalid(
+                    PATIENT_COVERAGES_FILE,
+                    line,
+                    "accumulator_adjustments[].used_cents must be >= 0",
+                ));
+            }
+            require_trimmed_non_blank(
+                PATIENT_COVERAGES_FILE,
+                line,
+                "accumulator_adjustments[].source",
+                &adjustment.source,
+            )?;
+            if let Some(note) = &adjustment.note {
+                require_trimmed_non_blank(
+                    PATIENT_COVERAGES_FILE,
+                    line,
+                    "accumulator_adjustments[].note",
+                    note,
+                )?;
+            }
         }
     }
     Ok(())

@@ -1,0 +1,11 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "insurance_carriers.jsonl row",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["source_id", "name"],
+  "properties": {
+    "source_id": { "type": "string", "minLength": 1 },
+    "name": { "type": "string", "minLength": 1 }
+  }
+}

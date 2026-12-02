@@ -1,0 +1,12 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "opening_balances.jsonl",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["source_id", "patient_source_id", "balance_cents"],
+  "properties": {
+    "source_id": { "type": "string", "minLength": 1 },
+    "patient_source_id": { "type": "string", "minLength": 1 },
+    "balance_cents": { "type": "integer" }
+  }
+}

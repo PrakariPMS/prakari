@@ -1,0 +1,45 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "patient_coverages.jsonl row",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "source_id",
+    "patient_source_id",
+    "insurance_plan_source_id",
+    "subscriber_patient_source_id",
+    "subscriber_relationship",
+    "ordinal",
+    "effective_from"
+  ],
+  "properties": {
+    "source_id": { "type": "string", "minLength": 1 },
+    "patient_source_id": { "type": "string", "minLength": 1 },
+    "insurance_plan_source_id": { "type": "string", "minLength": 1 },
+    "subscriber_patient_source_id": { "type": "string", "minLength": 1 },
+    "subscriber_relationship": { "type": "string", "enum": ["self", "spouse", "child", "other"] },
+    "member_id": { "type": ["string", "null"] },
+    "group_number": { "type": ["string", "null"] },
+    "ordinal": { "type": "string", "enum": ["primary", "secondary"] },
+    "effective_from": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+    "effective_to": {
+      "type": ["string", "null"],
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+    },
+    "accumulator_adjustments": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["scope", "benefit_year_start", "used_cents", "source"],
+        "properties": {
+          "scope": { "type": "string", "enum": ["patient", "family"] },
+          "benefit_year_start": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+          "used_cents": { "type": "integer", "minimum": 0 },
+          "source": { "type": "string", "minLength": 1 },
+          "note": { "type": ["string", "null"] }
+        }
+      }
+    }
+  }
+}

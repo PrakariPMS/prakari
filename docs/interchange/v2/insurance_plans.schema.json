@@ -1,0 +1,50 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "insurance_plans.jsonl row",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "source_id",
+    "carrier_source_id",
+    "name",
+    "deductible_kind",
+    "coinsurance_kind",
+    "annual_max_kind",
+    "benefit_year_start_month",
+    "is_medicaid",
+    "plan_kind"
+  ],
+  "properties": {
+    "source_id": { "type": "string", "minLength": 1 },
+    "carrier_source_id": { "type": "string", "minLength": 1 },
+    "name": { "type": "string", "minLength": 1 },
+    "deductible_kind": { "type": "string", "enum": ["unknown", "unlimited", "amount"] },
+    "deductible_cents": { "type": ["integer", "null"], "minimum": 0 },
+    "coinsurance_kind": { "type": "string", "enum": ["unknown", "percent"] },
+    "coinsurance_percent": { "type": ["integer", "null"], "minimum": 0, "maximum": 100 },
+    "annual_max_kind": { "type": "string", "enum": ["unknown", "unlimited", "amount"] },
+    "annual_max_cents": { "type": ["integer", "null"], "minimum": 0 },
+    "family_annual_max_cents": { "type": ["integer", "null"], "minimum": 0 },
+    "benefit_year_start_month": { "type": "integer", "minimum": 1, "maximum": 12 },
+    "is_medicaid": { "type": "boolean" },
+    "plan_kind": { "type": "string", "enum": ["ppo", "dhmo"] },
+    "monthly_capitation_cents": { "type": ["integer", "null"], "minimum": 0 },
+    "frequency_limits": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["category", "max_count", "window_months", "same_tooth"],
+        "properties": {
+          "category": {
+            "type": "string",
+            "enum": ["exam", "xray", "prophy", "fluoride", "perio", "limited_exam", "pa", "crown"]
+          },
+          "max_count": { "type": "integer", "minimum": 1 },
+          "window_months": { "type": "integer", "minimum": 1 },
+          "same_tooth": { "type": "boolean" }
+        }
+      }
+    }
+  }
+}

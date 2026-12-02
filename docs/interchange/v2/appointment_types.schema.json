@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "appointment_types.jsonl",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["source_id", "name", "color", "is_hidden", "is_emergency"],
+  "properties": {
+    "source_id": { "type": "string", "minLength": 1 },
+    "name": { "type": "string", "minLength": 1 },
+    "color": { "type": "string", "minLength": 1 },
+    "is_hidden": { "type": "boolean" },
+    "is_emergency": { "type": "boolean" },
+    "provider_role": {
+      "type": ["string", "null"],
+      "enum": ["dentist", "hygienist", null]
+    },
+    "default_minutes": { "type": ["integer", "null"] },
+    "exam_minutes": { "type": ["integer", "null"] },
+    "procedure_code": { "type": ["string", "null"] },
+    "operatory_source_ids": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 }
+    }
+  }
+}

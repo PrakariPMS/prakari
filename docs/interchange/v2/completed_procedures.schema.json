@@ -1,0 +1,45 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "completed_procedures.jsonl",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "source_id",
+    "patient_source_id",
+    "office_source_id",
+    "provider_source_id",
+    "code",
+    "service_date"
+  ],
+  "properties": {
+    "source_id": { "type": "string", "minLength": 1 },
+    "patient_source_id": { "type": "string", "minLength": 1 },
+    "office_source_id": { "type": "string", "minLength": 1 },
+    "provider_source_id": { "type": "string", "minLength": 1 },
+    "code": { "type": "string", "minLength": 1 },
+    "service_date": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+    },
+    "tooth": { "type": ["string", "null"] },
+    "surfaces": { "type": ["string", "null"] },
+    "material": {
+      "type": ["string", "null"],
+      "enum": [
+        "amalgam",
+        "composite",
+        "gold",
+        "porcelain_ceramic",
+        "porcelain_fused_to_metal",
+        "glass_ionomer",
+        "temporary",
+        "unknown",
+        null
+      ]
+    },
+    "alloy": {
+      "type": ["string", "null"],
+      "enum": ["high_noble", "noble", "base", null]
+    }
+  }
+}

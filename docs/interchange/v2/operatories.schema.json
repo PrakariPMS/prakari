@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "operatories.jsonl",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["source_id", "office_source_id", "name", "kind", "hidden"],
+  "properties": {
+    "source_id": { "type": "string", "minLength": 1 },
+    "office_source_id": { "type": "string", "minLength": 1 },
+    "name": { "type": "string", "minLength": 1 },
+    "kind": {
+      "type": "string",
+      "enum": ["chair", "note_lane"]
+    },
+    "terminated_on": {
+      "type": ["string", "null"],
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+    },
+    "hidden": { "type": "boolean" }
+  }
+}

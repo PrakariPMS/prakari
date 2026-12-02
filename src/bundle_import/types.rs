@@ -8,6 +8,7 @@ use crate::commands::CommandError;
 use crate::db::DbError;
 
 pub const FORMAT_VERSION: u32 = 1;
+pub const FORMAT_VERSION_V2: u32 = 2;
 pub const MANIFEST_FILE: &str = "manifest.json";
 pub const PRACTICE_FILE: &str = "practice.json";
 pub const PROCEDURE_CODES_FILE: &str = "procedure_codes.jsonl";
@@ -15,6 +16,9 @@ pub const PROVIDERS_FILE: &str = "providers.jsonl";
 pub const OPERATORIES_FILE: &str = "operatories.jsonl";
 pub const PATIENTS_FILE: &str = "patients.jsonl";
 pub const RESPONSIBLE_PARTIES_FILE: &str = "responsible_parties.jsonl";
+pub const INSURANCE_CARRIERS_FILE: &str = "insurance_carriers.jsonl";
+pub const INSURANCE_PLANS_FILE: &str = "insurance_plans.jsonl";
+pub const PATIENT_COVERAGES_FILE: &str = "patient_coverages.jsonl";
 pub const APPOINTMENT_TYPES_FILE: &str = "appointment_types.jsonl";
 pub const AVAILABILITY_RULES_FILE: &str = "availability_rules.jsonl";
 pub const APPOINTMENTS_FILE: &str = "appointments.jsonl";
@@ -43,6 +47,27 @@ pub const KNOWN_MANIFEST_FILES: &[&str] = &[
     EXCEPTIONS_FILE,
 ];
 
+pub const KNOWN_MANIFEST_FILES_V2: &[&str] = &[
+    PRACTICE_FILE,
+    PROCEDURE_CODES_FILE,
+    PROVIDERS_FILE,
+    OPERATORIES_FILE,
+    PATIENTS_FILE,
+    RESPONSIBLE_PARTIES_FILE,
+    INSURANCE_CARRIERS_FILE,
+    INSURANCE_PLANS_FILE,
+    PATIENT_COVERAGES_FILE,
+    APPOINTMENT_TYPES_FILE,
+    AVAILABILITY_RULES_FILE,
+    APPOINTMENTS_FILE,
+    COMPLETED_PROCEDURES_FILE,
+    OPENING_BALANCES_FILE,
+    HISTORICAL_CLAIMS_FILE,
+    RECALL_TYPES_FILE,
+    PATIENT_RECALLS_FILE,
+    EXCEPTIONS_FILE,
+];
+
 pub const IGNORED_OS_FILES: &[&str] = &[".DS_Store", "Thumbs.db"];
 
 pub mod keys {
@@ -60,6 +85,14 @@ pub mod keys {
     pub const CHART_NUMBERS_DUPLICATE: &str = "patients.duplicate_chart_number";
     pub const RESPONSIBLE_PARTIES: &str = "responsible_parties";
     pub const RESPONSIBLE_PARTIES_SKIPPED: &str = "responsible_parties.skipped";
+    pub const INSURANCE_CARRIERS: &str = "insurance_carriers";
+    pub const INSURANCE_CARRIERS_SKIPPED: &str = "insurance_carriers.skipped";
+    pub const INSURANCE_PLANS: &str = "insurance_plans";
+    pub const INSURANCE_PLANS_SKIPPED: &str = "insurance_plans.skipped";
+    pub const INSURANCE_PLAN_FREQUENCY_LIMITS: &str = "insurance_plan_frequency_limits";
+    pub const PATIENT_COVERAGES: &str = "patient_coverages";
+    pub const PATIENT_COVERAGES_SKIPPED: &str = "patient_coverages.skipped";
+    pub const BENEFIT_ACCUMULATOR_ADJUSTMENTS: &str = "benefit_accumulator_adjustments";
     pub const APPOINTMENT_TYPES: &str = "appointment_types";
     pub const APPOINTMENT_TYPES_SKIPPED: &str = "appointment_types.skipped";
     pub const AVAILABILITY_RULES: &str = "availability_rules";
@@ -142,7 +175,7 @@ impl fmt::Display for BundleError {
             BundleError::UnsupportedFormatVersion(version) => {
                 write!(
                     formatter,
-                    "unsupported interchange format_version {version} (expected {FORMAT_VERSION})"
+                    "unsupported interchange format_version {version} (expected {FORMAT_VERSION} or {FORMAT_VERSION_V2})"
                 )
             }
             BundleError::InvalidField { file, line, detail } => match line {
@@ -523,6 +556,79 @@ pub struct PatientRecallRow {
     pub disabled_reason: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InsuranceCarrierRow {
+    pub source_id: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PlanFrequencyLimitRow {
+    pub category: String,
+    pub max_count: i64,
+    pub window_months: i64,
+    pub same_tooth: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InsurancePlanRow {
+    pub source_id: String,
+    pub carrier_source_id: String,
+    pub name: String,
+    pub deductible_kind: String,
+    #[serde(default)]
+    pub deductible_cents: Option<i64>,
+    pub coinsurance_kind: String,
+    #[serde(default)]
+    pub coinsurance_percent: Option<i64>,
+    pub annual_max_kind: String,
+    #[serde(default)]
+    pub annual_max_cents: Option<i64>,
+    #[serde(default)]
+    pub family_annual_max_cents: Option<i64>,
+    pub benefit_year_start_month: i64,
+    pub is_medicaid: bool,
+    pub plan_kind: String,
+    #[serde(default)]
+    pub monthly_capitation_cents: Option<i64>,
+    #[serde(default)]
+    pub frequency_limits: Vec<PlanFrequencyLimitRow>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BenefitAccumulatorAdjustmentRow {
+    pub scope: String,
+    pub benefit_year_start: String,
+    pub used_cents: i64,
+    pub source: String,
+    #[serde(default)]
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PatientCoverageRow {
+    pub source_id: String,
+    pub patient_source_id: String,
+    pub insurance_plan_source_id: String,
+    pub subscriber_patient_source_id: String,
+    pub subscriber_relationship: String,
+    #[serde(default)]
+    pub member_id: Option<String>,
+    #[serde(default)]
+    pub group_number: Option<String>,
+    pub ordinal: String,
+    pub effective_from: String,
+    #[serde(default)]
+    pub effective_to: Option<String>,
+    #[serde(default)]
+    pub accumulator_adjustments: Vec<BenefitAccumulatorAdjustmentRow>,
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct ValidatedBundle {
     pub manifest: BundleManifest,
@@ -532,6 +638,9 @@ pub(crate) struct ValidatedBundle {
     pub operatories: Vec<OperatoryRow>,
     pub patients: Vec<PatientRow>,
     pub responsible_parties: Vec<ResponsiblePartyRow>,
+    pub insurance_carriers: Vec<InsuranceCarrierRow>,
+    pub insurance_plans: Vec<InsurancePlanRow>,
+    pub patient_coverages: Vec<PatientCoverageRow>,
     pub appointment_types: Vec<AppointmentTypeRow>,
     pub availability_rules: Vec<AvailabilityRuleRow>,
     pub appointments: Vec<AppointmentRow>,
