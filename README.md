@@ -82,7 +82,9 @@ npm run dev:demo
 
 ## Development & Testing
 
-Run the Rust unit and integration test suites:
+Prakari leans on end-to-end browser tests (`ui/browser-tests/*.test.ts`) for general workflows and user-facing behavior. Unit tests are reserved for money handling (ledger postings, payments, claims, EOBs, deposits, period close, fee/estimate calculations, refunds, reversals) and hard non-E2E invariants enforced by repository gates (such as `docs/lifecycles.tsv` transition tables, permission/existence-leak boundaries, audit immutability, and static design rules).
+
+Run the Rust test suites:
 
 ```sh
 cargo test --workspace
@@ -96,10 +98,11 @@ npm run check
 npm run test:unit
 ```
 
-Run the repository verification gates (cargo, UI, scripts, scenarios, lifecycles):
+Run the repository verification gates (parallelized; supports `--no-browser`, `--browser-smoke`, and `--browser-file <file>`):
 
 ```sh
 node scripts/gate --no-browser --all
+node scripts/gate --browser-smoke
 ```
 
 ---

@@ -35,13 +35,26 @@ pub fn every_day_demo_store() -> Result<Store, StartupError> {
 }
 
 pub fn demo_store_sharing(share: Option<&Path>, open: &[Weekday]) -> Result<Store, StartupError> {
-    demo_store_with_template(share, open).map(|(store, _)| store)
+    demo_store_inner(share, open, false).map(|(store, _)| store)
 }
 
 pub fn demo_store_with_template(
     share: Option<&Path>,
     open: &[Weekday],
 ) -> Result<(Store, PathBuf), StartupError> {
+    demo_store_inner(share, open, true).map(|(store, template)| {
+        (
+            store,
+            template.expect("template path created when requested"),
+        )
+    })
+}
+
+fn demo_store_inner(
+    share: Option<&Path>,
+    open: &[Weekday],
+    write_template: bool,
+) -> Result<(Store, Option<PathBuf>), StartupError> {
     check_share(share)?;
     let mut builder = tempfile::Builder::new();
     builder.prefix("prakari-demo-");
@@ -52,10 +65,16 @@ pub fn demo_store_with_template(
     }
     let directory = builder.tempdir().map_err(StartupError::new)?;
     let path = directory.path().join("demo.sqlite");
-    let template = directory.path().join("template.sqlite");
     let mut db = Db::create_prakari_file(&path, Clock::System).map_err(StartupError::new)?;
     demo::seed_demo_today(&db, open).map_err(StartupError::new)?;
-    db.snapshot_to_file(&template).map_err(StartupError::new)?;
+    let template = if write_template {
+        let template_path = directory.path().join("template.sqlite");
+        db.snapshot_to_file(&template_path)
+            .map_err(StartupError::new)?;
+        Some(template_path)
+    } else {
+        None
+    };
     if let Some(share) = share {
         db.set_share_root(share.to_path_buf());
     }

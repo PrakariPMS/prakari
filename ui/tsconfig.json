@@ -22,7 +22,6 @@
     "vite.config.ts"
   ],
   "exclude": [
-    "src/**/*.test.ts",
-    "src/lib/menu/heldKeyGuard.ts"
+    "src/**/*.test.ts"
   ]
 }
