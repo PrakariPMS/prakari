@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-const { spawnSync } = require('node:child_process');
+const { spawn, spawnSync } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
 const scenarios = require('./scenarios');
@@ -19,12 +19,28 @@ const SCENARIO_PREFIXES = ['docs/behavior/', ...scenarios.TEST_ROOTS];
 const LIFECYCLE_PREFIXES = ['src/', 'crates/', 'api/src/', 'schema/', 'ui/src/', 'tests/it/'];
 const LIFECYCLE_FILES = ['docs/lifecycles.tsv'];
 const LIB_LABELS = { api: 'unit' };
-const USAGE = 'usage: scripts/gate [--all] [--no-browser]';
+const CARGO_SERIAL = new Set(['build', 'rules check', 'test', 'clippy', 'export-types']);
+const E2E_SERIAL = new Set(['browser', 'desktop']);
+const BROWSER_SMOKE_FILES = [
+  'browser-tests/chart-menu.test.ts',
+  'browser-tests/command-bar.test.ts',
+  'browser-tests/environment.test.ts',
+  'browser-tests/keyboard-insurance.test.ts',
+  'browser-tests/keyboard-patient-merge.test.ts',
+  'browser-tests/keyboard-reports-export.test.ts',
+  'browser-tests/keyboard-tasks.test.ts',
+  'browser-tests/menu-rows-by-role.test.ts',
+];
+const USAGE = 'usage: scripts/gate [--all] [--no-browser] [--browser-smoke] [--browser-file <file>]';
 const MAX_BUFFER = 1024 * 1024 * 1024;
 const ANSI_ESCAPE = /\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))/g;
 
 function stripAnsi(text) {
   return text.replace(ANSI_ESCAPE, '');
+}
+
+function hasBrowserTarget(options = {}) {
+  return Boolean(options.browserSmoke || (options.browserFiles && options.browserFiles.length > 0));
 }
 
 function selectGates(files, options = {}) {
@@ -36,7 +52,7 @@ function selectGates(files, options = {}) {
     cargo: files.some((file) => startsWithAny(file, CARGO_PREFIXES) || CARGO_FILES.includes(file) || manifest(file)),
     ui,
     uiUnit: ui || files.some((file) => startsWithAny(file, UI_UNIT_PREFIXES) || UI_UNIT_FILES.includes(file)),
-    browser: ui || files.some((file) => startsWithAny(file, BROWSER_PREFIXES) || manifest(file)),
+    browser: ui || hasBrowserTarget(options) || files.some((file) => startsWithAny(file, BROWSER_PREFIXES) || manifest(file)),
     scripts: files.some((file) => file.startsWith(SCRIPTS_PREFIX)),
     desktop: files.some((file) => file.startsWith(DESKTOP_PREFIX)),
     scenarios: files.some((file) => startsWithAny(file, SCENARIO_PREFIXES)),
@@ -69,13 +85,51 @@ function noGateLines(files) {
   return ['no gates: the diff touches nothing outside docs and specs', 'GATE PASS'];
 }
 
+function normalizeBrowserFile(file) {
+  if (file.startsWith('ui/')) return file.slice('ui/'.length);
+  if (file.includes('/')) return file;
+  return `browser-tests/${file}`;
+}
+
+function browserArgs(options = {}) {
+  if (options.browserFiles && options.browserFiles.length > 0) return options.browserFiles.map(normalizeBrowserFile);
+  if (options.browserSmoke) return [...BROWSER_SMOKE_FILES];
+  return [];
+}
+
+function scheduleLanes(names) {
+  const hasCargo = names.some((name) => CARGO_SERIAL.has(name));
+  const cargoLane = [];
+  const e2eLane = [];
+  const parallel = [];
+  for (const name of names) {
+    if (CARGO_SERIAL.has(name)) cargoLane.push(name);
+    else if (E2E_SERIAL.has(name)) {
+      if (hasCargo) cargoLane.push(name);
+      else e2eLane.push(name);
+    } else parallel.push([name]);
+  }
+  const lanes = [];
+  if (cargoLane.length > 0) lanes.push(cargoLane);
+  if (e2eLane.length > 0) lanes.push(e2eLane);
+  return [...lanes, ...parallel];
+}
+
 function parseArgs(argv) {
-  const options = { all: false, noBrowser: false };
-  for (const arg of argv) {
+  const options = { all: false, noBrowser: false, browserSmoke: false, browserFiles: [] };
+  for (let index = 0; index < argv.length; index += 1) {
+    const arg = argv[index];
     if (arg === '--all') options.all = true;
     else if (arg === '--no-browser') options.noBrowser = true;
-    else throw new Error(USAGE);
+    else if (arg === '--browser-smoke') options.browserSmoke = true;
+    else if (arg === '--browser-file') {
+      const next = argv[index + 1];
+      if (!next || next.startsWith('-')) throw new Error(USAGE);
+      options.browserFiles.push(...next.split(',').filter(Boolean));
+      index += 1;
+    } else throw new Error(USAGE);
   }
+  if (options.noBrowser && hasBrowserTarget(options)) throw new Error(USAGE);
   return options;
 }
 
@@ -170,7 +224,12 @@ function skippedBrowserResult() {
 }
 
 function runnerFor(name, options) {
-  return name === 'browser' && options.noBrowser ? skippedBrowserResult : RUNNERS[name];
+  if (name === 'browser') {
+    if (options.noBrowser) return skippedBrowserResult;
+    const files = browserArgs(options);
+    if (files.length > 0) return (logDir) => runBrowser(logDir, files);
+  }
+  return RUNNERS[name];
 }
 
 function desktopSetupLines(root = ROOT) {
@@ -202,6 +261,25 @@ function run(command, args, cwd) {
   return { status: outcome.status, text };
 }
 
+function runAsync(command, args, cwd) {
+  return new Promise((resolve) => {
+    const child = spawn('sh', ['-c', 'exec "$0" "$@" 2>&1', command, ...args], {
+      cwd,
+      env: childEnv(),
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    const chunks = [];
+    child.stdout.on('data', (chunk) => chunks.push(chunk));
+    child.stderr.on('data', (chunk) => chunks.push(chunk));
+    child.on('error', (error) => {
+      resolve({ status: null, text: `${Buffer.concat(chunks).toString('utf8')}${String(error)}` });
+    });
+    child.on('close', (status) => {
+      resolve({ status, text: Buffer.concat(chunks).toString('utf8') });
+    });
+  });
+}
+
 function git(args, cwd = ROOT) {
   const outcome = spawnPlain('git', args, cwd);
   if (outcome.status !== 0) throw new Error(`git ${args.join(' ')}: ${outcome.stderr}`);
@@ -223,8 +301,8 @@ function logFor(logDir, name, text) {
   fs.writeFileSync(path.join(logDir, `${name.replace(/ /g, '-')}.log`), text);
 }
 
-function simple(name, okLabel, command, args, logDir, cwd = ROOT, countsDiagnostics = false) {
-  const outcome = run(command, args, cwd);
+async function simple(name, okLabel, command, args, logDir, cwd = ROOT, countsDiagnostics = false) {
+  const outcome = await runAsync(command, args, cwd);
   logFor(logDir, name, outcome.text);
   const diagnostics = countsDiagnostics ? countClippyDiagnostics(outcome.text) : 0;
   const ok = outcome.status === 0 && diagnostics === 0;
@@ -232,11 +310,21 @@ function simple(name, okLabel, command, args, logDir, cwd = ROOT, countsDiagnost
   return { name, ok, lines: [ok ? okLabel : `${name} ${failure}`] };
 }
 
+async function runBrowser(logDir, files = []) {
+  const args = files.length > 0 ? ['browser-tests/run.ts', ...files] : ['browser-tests/run.ts'];
+  const outcome = await runAsync('node', args, path.join(ROOT, 'ui'));
+  logFor(logDir, 'browser', outcome.text);
+  const counts = parseBrowser(outcome.text);
+  if (!counts) return { name: 'browser', ok: false, lines: ['browser produced no results'] };
+  const ok = outcome.status === 0 && counts.failed === 0;
+  return { name: 'browser', ok, lines: [`browser ${counts.passed}/${counts.failed} files`] };
+}
+
 const RUNNERS = {
   build: (logDir) => simple('build', 'build ok', 'cargo', ['build', '--workspace'], logDir, ROOT, true),
   'rules check': (logDir) => simple('rules check', 'rules check ok', 'cargo', ['check', '-p', 'prakari-rules'], logDir, ROOT, true),
-  test: (logDir) => {
-    const outcome = run('cargo', ['test', '--workspace', '--no-fail-fast'], ROOT);
+  test: async (logDir) => {
+    const outcome = await runAsync('cargo', ['test', '--workspace', '--no-fail-fast'], ROOT);
     logFor(logDir, 'test', outcome.text);
     const binaries = parseCargoTest(outcome.text);
     const ok = outcome.status === 0 && cargoTestOk(binaries);
@@ -246,17 +334,17 @@ const RUNNERS = {
   clippy: (logDir) =>
     simple('clippy', 'clippy ok', 'cargo', ['clippy', '--workspace', '--all-targets', '--', '-D', 'warnings'], logDir, ROOT, true),
   fmt: (logDir) => simple('fmt', 'fmt ok', 'cargo', ['fmt', '--check'], logDir),
-  'export-types': (logDir) => {
+  'export-types': async (logDir) => {
     const before = treeSnapshot();
-    const outcome = run('cargo', ['run', '-p', 'api', '--bin', 'export-types'], ROOT);
+    const outcome = await runAsync('cargo', ['run', '-p', 'api', '--bin', 'export-types'], ROOT);
     logFor(logDir, 'export-types', outcome.text);
     const changed = treeChanged(before, treeSnapshot());
     const ok = outcome.status === 0 && !changed;
     const line = changed ? 'export-types DIRTY: the tree changed' : ok ? 'export-types clean' : 'export-types FAILED';
     return { name: 'export-types', ok, lines: [line] };
   },
-  'ui check': (logDir) => {
-    const outcome = run('npm', ['run', 'check', '--', '--output', 'machine'], path.join(ROOT, 'ui'));
+  'ui check': async (logDir) => {
+    const outcome = await runAsync('npm', ['run', 'check', '--', '--output', 'machine'], path.join(ROOT, 'ui'));
     logFor(logDir, 'ui check', outcome.text);
     const counts = parseSvelteCheck(outcome.text);
     if (!counts) return { name: 'ui check', ok: false, lines: ['ui check produced no results'] };
@@ -279,14 +367,7 @@ const RUNNERS = {
     if (missing.length > 0) return { name: 'desktop', ok: false, lines: missing };
     return nodeTestResult('desktop', ['npm', 'test'], path.join(ROOT, 'desktop'), logDir);
   },
-  browser: (logDir) => {
-    const outcome = run('npm', ['test'], path.join(ROOT, 'ui'));
-    logFor(logDir, 'browser', outcome.text);
-    const counts = parseBrowser(outcome.text);
-    if (!counts) return { name: 'browser', ok: false, lines: ['browser produced no results'] };
-    const ok = outcome.status === 0 && counts.failed === 0;
-    return { name: 'browser', ok, lines: [`browser ${counts.passed}/${counts.failed} files`] };
-  },
+  browser: (logDir) => runBrowser(logDir),
 };
 
 function lifecyclesResult(problems, logDir) {
@@ -295,8 +376,8 @@ function lifecyclesResult(problems, logDir) {
   return { name: 'lifecycles', ok: true, lines: [lifecycles.summaryLine(lifecycles.summarize(ROOT))] };
 }
 
-function nodeTestResult(name, command, cwd, logDir) {
-  const outcome = run(command[0], command.slice(1), cwd);
+async function nodeTestResult(name, command, cwd, logDir) {
+  const outcome = await runAsync(command[0], command.slice(1), cwd);
   logFor(logDir, name, outcome.text);
   const counts = parseNodeTest(outcome.text);
   if (!counts) return { name, ok: false, lines: [`${name} produced no results`] };
@@ -304,7 +385,29 @@ function nodeTestResult(name, command, cwd, logDir) {
   return { name, ok, lines: [`${name} ${counts.pass}/${counts.fail}/${counts.skipped}`] };
 }
 
-function main(argv) {
+async function executePlan(names, runGate, onPrint = () => {}) {
+  const indexByName = new Map(names.map((name, index) => [name, index]));
+  const results = new Array(names.length);
+  let nextToPrint = 0;
+  const flush = () => {
+    while (nextToPrint < names.length && results[nextToPrint] !== undefined) {
+      onPrint(results[nextToPrint]);
+      nextToPrint += 1;
+    }
+  };
+  await Promise.all(
+    scheduleLanes(names).map(async (lane) => {
+      for (const name of lane) {
+        const result = await runGate(name);
+        results[indexByName.get(name)] = result;
+        flush();
+      }
+    }),
+  );
+  return results;
+}
+
+async function main(argv) {
   let options;
   try {
     options = parseArgs(argv);
@@ -313,7 +416,7 @@ function main(argv) {
     return 2;
   }
   const files = options.all ? [] : changedFiles();
-  const selection = selectGates(files, { all: options.all });
+  const selection = selectGates(files, options);
   const names = plan(selection, files);
   if (names.length === 0) {
     console.log(noGateLines(files).join('\n'));
@@ -322,11 +425,11 @@ function main(argv) {
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
   const logDir = path.join(ROOT, 'target', 'gate', `${stamp}-${process.pid}`);
   fs.mkdirSync(logDir, { recursive: true });
-  const results = names.map((name) => {
-    const result = runnerFor(name, options)(logDir);
-    console.log(result.lines.join('\n'));
-    return result;
-  });
+  const results = await executePlan(
+    names,
+    (name) => runnerFor(name, options)(logDir),
+    (result) => console.log(result.lines.join('\n')),
+  );
   console.log(`logs: ${path.relative(ROOT, logDir)}`);
   const summary = verdict(results);
   console.log(summary);
@@ -337,6 +440,10 @@ module.exports = {
   selectGates,
   isScannedUiSource,
   plan,
+  scheduleLanes,
+  executePlan,
+  browserArgs,
+  BROWSER_SMOKE_FILES,
   noGateLines,
   changedFiles,
   parseArgs,
@@ -356,6 +463,11 @@ module.exports = {
   lifecyclesResult,
   desktopSetupLines,
   run,
+  runAsync,
 };
 
-if (require.main === module) process.exitCode = main(process.argv.slice(2));
+if (require.main === module) {
+  main(process.argv.slice(2)).then((code) => {
+    process.exitCode = code;
+  });
+}

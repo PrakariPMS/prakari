@@ -402,10 +402,72 @@ test('the plan runs the ui gates then the browser suite', () => {
   assert.deepEqual(gate.plan({ cargo: false, ui: true, uiUnit: true, browser: true, scripts: false, desktop: false, scenarios: false, lifecycles: false }), ['ui check', 'ui unit', 'browser']);
 });
 
-test('arguments accept all and no-browser and reject anything else', () => {
-  assert.deepEqual(gate.parseArgs([]), { all: false, noBrowser: false });
-  assert.deepEqual(gate.parseArgs(['--all', '--no-browser']), { all: true, noBrowser: true });
+test('arguments accept all, no-browser, browser-smoke and browser-file and reject invalid combinations', () => {
+  assert.deepEqual(gate.parseArgs([]), { all: false, noBrowser: false, browserSmoke: false, browserFiles: [] });
+  assert.deepEqual(gate.parseArgs(['--all', '--no-browser']), { all: true, noBrowser: true, browserSmoke: false, browserFiles: [] });
+  assert.deepEqual(gate.parseArgs(['--browser-smoke']), { all: false, noBrowser: false, browserSmoke: true, browserFiles: [] });
+  assert.deepEqual(gate.parseArgs(['--browser-file', 'keyboard-tasks.test.ts', '--browser-file', 'a.test.ts,b.test.ts']), {
+    all: false,
+    noBrowser: false,
+    browserSmoke: false,
+    browserFiles: ['keyboard-tasks.test.ts', 'a.test.ts', 'b.test.ts'],
+  });
   assert.throws(() => gate.parseArgs(['--fast']), /usage/);
+  assert.throws(() => gate.parseArgs(['--browser-file']), /usage/);
+  assert.throws(() => gate.parseArgs(['--no-browser', '--browser-smoke']), /usage/);
+  assert.throws(() => gate.parseArgs(['--no-browser', '--browser-file', 'a.test.ts']), /usage/);
+});
+
+test('browserArgs resolves smoke and targeted files and every smoke file exists', () => {
+  assert.deepEqual(gate.browserArgs({}), []);
+  assert.deepEqual(gate.browserArgs({ browserSmoke: true }), gate.BROWSER_SMOKE_FILES);
+  assert.deepEqual(
+    gate.browserArgs({ browserFiles: ['keyboard-tasks.test.ts', 'ui/browser-tests/command-bar.test.ts', 'browser-tests/environment.test.ts'] }),
+    ['browser-tests/keyboard-tasks.test.ts', 'browser-tests/command-bar.test.ts', 'browser-tests/environment.test.ts'],
+  );
+  assert.equal(gate.selectGates([], { browserSmoke: true }).browser, true);
+  assert.equal(gate.selectGates([], { browserFiles: ['keyboard-tasks.test.ts'] }).browser, true);
+  for (const file of gate.BROWSER_SMOKE_FILES) {
+    assert.equal(fs.existsSync(path.join(REPO_ROOT, 'ui', file)), true, file);
+  }
+});
+
+test('scheduleLanes keeps cargo build steps serialized while running independent checks in parallel', () => {
+  assert.deepEqual(
+    gate.scheduleLanes(['ui check', 'ui unit', 'browser', 'desktop', 'gate self', 'scenarios', 'lifecycles']),
+    [['browser', 'desktop'], ['ui check'], ['ui unit'], ['gate self'], ['scenarios'], ['lifecycles']],
+  );
+  assert.deepEqual(
+    gate.scheduleLanes(['build', 'rules check', 'test', 'clippy', 'fmt', 'export-types', 'ui check', 'ui unit', 'browser', 'scripts unit', 'scenarios', 'lifecycles']),
+    [
+      ['build', 'rules check', 'test', 'clippy', 'export-types', 'browser'],
+      ['fmt'],
+      ['ui check'],
+      ['ui unit'],
+      ['scripts unit'],
+      ['scenarios'],
+      ['lifecycles'],
+    ],
+  );
+});
+
+test('executePlan runs independent lanes concurrently and prints results in canonical plan order', async () => {
+  const names = ['ui check', 'ui unit', 'scenarios', 'lifecycles'];
+  const printed = [];
+  const delays = { 'ui check': 90, 'ui unit': 20, scenarios: 10, lifecycles: 5 };
+  const started = performance.now();
+  const results = await gate.executePlan(
+    names,
+    async (name) => {
+      await new Promise((resolve) => setTimeout(resolve, delays[name]));
+      return { name, ok: true, lines: [`${name} ok`] };
+    },
+    (result) => printed.push(result.name),
+  );
+  const elapsed = performance.now() - started;
+  assert.deepEqual(printed, names);
+  assert.deepEqual(results.map((r) => r.name), names);
+  assert.ok(elapsed < 170, `expected parallel execution (<170ms), took ${elapsed.toFixed(1)}ms`);
 });
 
 test('a skipped browser suite is reported as skipped and does not fail the gate', () => {
