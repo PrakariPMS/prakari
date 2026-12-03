@@ -45,6 +45,7 @@ mod prescriptions;
 mod recall;
 mod referrals;
 mod registration;
+mod rehearsal;
 mod reports;
 mod router_source;
 mod saved_worklists;

@@ -784,3 +784,227 @@ fn manifest_text(documents: &[ManifestRow]) -> String {
     }
     text
 }
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VerifyExportReport {
+    pub documents_verified: usize,
+    pub checksum_mismatches: usize,
+    pub missing_files: usize,
+    pub association_mismatches: usize,
+    pub foreign_key_violations: usize,
+    pub integrity_ok: bool,
+    pub accounts_receivable_cents: i64,
+    pub reconciliation_ar_cents: i64,
+    pub ar_variance_cents: i64,
+    pub debits_cents: i64,
+    pub credits_cents: i64,
+    pub problems: Vec<String>,
+}
+
+impl VerifyExportReport {
+    pub fn summary(&self) -> String {
+        format!(
+            "verified export: integrity={}, documents={}, checksum_mismatches={}, missing_files={}, association_mismatches={}, fk_violations={}, ar_cents={}, ar_variance_cents={}, debits_cents={}, credits_cents={}",
+            if self.integrity_ok { "ok" } else { "failed" },
+            self.documents_verified,
+            self.checksum_mismatches,
+            self.missing_files,
+            self.association_mismatches,
+            self.foreign_key_violations,
+            self.accounts_receivable_cents,
+            self.ar_variance_cents,
+            self.debits_cents,
+            self.credits_cents,
+        )
+    }
+
+    pub fn outcome(&self) -> Result<String, AdminError> {
+        if self.problems.is_empty() {
+            Ok(self.summary())
+        } else {
+            Err(AdminError::Failed(format!(
+                "{}\n{}",
+                self.summary(),
+                self.problems.join("\n")
+            )))
+        }
+    }
+}
+
+fn parse_reconciliation_figure(reconciliation_text: &str, label: &str) -> Option<i64> {
+    for line in reconciliation_text.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix(label) {
+            let mut parts = rest.split_whitespace();
+            let _source = parts.next()?.parse::<i64>().ok()?;
+            let copy = parts.next()?.parse::<i64>().ok()?;
+            return Some(copy);
+        }
+    }
+    None
+}
+
+pub fn verify_export(export_dir: &Path, clock: Clock) -> Result<VerifyExportReport, AdminError> {
+    let mut problems = Vec::new();
+    for required in [
+        DATABASE_FILE,
+        DICTIONARY_FILE,
+        MANIFEST_FILE,
+        RECONCILIATION_FILE,
+    ] {
+        let path = export_dir.join(required);
+        if !path.is_file() {
+            problems.push(format!("missing required export file: {required}"));
+        }
+    }
+    let docs_dir = export_dir.join(DOCUMENTS_FOLDER);
+    if !docs_dir.is_dir() {
+        problems.push(format!(
+            "missing required export folder: {DOCUMENTS_FOLDER}"
+        ));
+    }
+    if !problems.is_empty() {
+        return Err(AdminError::Failed(problems.join("\n")));
+    }
+
+    let db_path = export_dir.join(DATABASE_FILE);
+    let db = Db::open_prakari_for_reading(&db_path, clock).map_err(failed)?;
+    let integrity: String = db
+        .conn()
+        .query_row("PRAGMA integrity_check", [], |row| row.get(0))
+        .map_err(failed)?;
+    let integrity_ok = integrity == "ok";
+    if !integrity_ok {
+        problems.push(format!("sqlite integrity_check failed: {integrity}"));
+    }
+    let fk_violations: usize = db
+        .conn()
+        .prepare("PRAGMA foreign_key_check")
+        .map_err(failed)?
+        .query_map([], |_row| Ok(()))
+        .map_err(failed)?
+        .count();
+    if fk_violations > 0 {
+        problems.push(format!(
+            "sqlite foreign_key_check found {fk_violations} violation(s)"
+        ));
+    }
+
+    let db_rows = manifest_rows(&db)?;
+    let manifest_raw = fs::read_to_string(export_dir.join(MANIFEST_FILE)).map_err(failed)?;
+    let mut lines = manifest_raw.lines();
+    let header_line = lines.next().unwrap_or_default();
+    if header_line != MANIFEST_HEADER.join("\t") {
+        problems.push("documents.tsv header does not match expected columns".to_string());
+    }
+    let mut tsv_rows: Vec<Vec<&str>> = Vec::new();
+    for line in lines {
+        if line.is_empty() {
+            continue;
+        }
+        tsv_rows.push(line.split('\t').collect());
+    }
+    if tsv_rows.len() != db_rows.len() {
+        problems.push(format!(
+            "documents.tsv row count ({}) differs from prakari.sqlite document count ({})",
+            tsv_rows.len(),
+            db_rows.len()
+        ));
+    }
+
+    let mut documents_verified = 0usize;
+    let mut checksum_mismatches = 0usize;
+    let mut missing_files = 0usize;
+    let mut association_mismatches = 0usize;
+
+    for (index, db_row) in db_rows.iter().enumerate() {
+        let Some(fields) = tsv_rows.get(index) else {
+            association_mismatches += 1;
+            continue;
+        };
+        if fields.len() < MANIFEST_HEADER.len()
+            || fields[0] != db_row.id
+            || fields[1] != db_row.patient_id
+            || fields[2] != db_row.chart_id
+            || fields[6] != db_row.relative_path
+            || fields[9] != db_row.recorded_sha256
+            || fields[12] != db_row.procedure_id
+        {
+            association_mismatches += 1;
+            problems.push(format!(
+                "documents.tsv association mismatch for document {}",
+                db_row.id
+            ));
+        }
+        let Some(relative) = safe_relative(&db_row.relative_path) else {
+            missing_files += 1;
+            problems.push(format!("unsafe document path: {}", db_row.relative_path));
+            continue;
+        };
+        let file_path = docs_dir.join(&relative);
+        match fs::read(&file_path) {
+            Ok(bytes) => {
+                let actual_sha = sha256_hex(&bytes);
+                if actual_sha != db_row.recorded_sha256
+                    || fields.get(8).copied() != Some(actual_sha.as_str())
+                {
+                    checksum_mismatches += 1;
+                    problems.push(format!(
+                        "checksum mismatch for document {} ({})",
+                        db_row.id, db_row.relative_path
+                    ));
+                } else {
+                    documents_verified += 1;
+                }
+            }
+            Err(_) => {
+                missing_files += 1;
+                problems.push(format!(
+                    "missing exported document file: {}",
+                    db_row.relative_path
+                ));
+            }
+        }
+    }
+
+    let reconciliation_raw =
+        fs::read_to_string(export_dir.join(RECONCILIATION_FILE)).map_err(failed)?;
+    if !reconciliation_raw.contains("Reconciliation of the export: PASS") {
+        problems.push("reconciliation.txt does not report PASS".to_string());
+    }
+    let accounts_receivable_cents = scalar(&db, RECEIVABLE_SQL)?;
+    let debits_cents = scalar(&db, DEBIT_SQL)?;
+    let credits_cents = scalar(&db, CREDIT_SQL)?;
+    if debits_cents != credits_cents {
+        problems.push(format!(
+            "unbalanced ledger: debits {debits_cents} != credits {credits_cents}"
+        ));
+    }
+    let reconciliation_ar_cents = parse_reconciliation_figure(&reconciliation_raw, RECEIVABLE)
+        .unwrap_or_else(|| {
+            problems
+                .push("reconciliation.txt missing accounts_receivable_cents figure".to_string());
+            0
+        });
+    let ar_variance_cents = accounts_receivable_cents - reconciliation_ar_cents;
+    if ar_variance_cents != 0 {
+        problems.push(format!(
+            "accounts receivable variance: db {accounts_receivable_cents} vs reconciliation {reconciliation_ar_cents}"
+        ));
+    }
+
+    Ok(VerifyExportReport {
+        documents_verified,
+        checksum_mismatches,
+        missing_files,
+        association_mismatches,
+        foreign_key_violations: fk_violations,
+        integrity_ok,
+        accounts_receivable_cents,
+        reconciliation_ar_cents,
+        ar_variance_cents,
+        debits_cents,
+        credits_cents,
+        problems,
+    })
+}
