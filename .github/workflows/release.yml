@@ -110,12 +110,26 @@ jobs:
           VERSION="${VERSION#v}"
           sh packaging/macos/build-macos-installer.sh "$VERSION" "$ARCH" dist-macos
           cp dist-macos/Prakari-macos-${ARCH}.dmg .
+      - name: Build native Linux package (.tar.gz and .deb)
+        if: matrix.target == 'linux-x86_64'
+        shell: bash
+        env:
+          PRAKARI_SERVER_BIN: target/${{ matrix.rust_target }}/release/prakari-server
+          PRAKARI_ADMIN_BIN: target/${{ matrix.rust_target }}/release/prakari-admin
+        run: |
+          VERSION="${{ inputs.version || github.ref_name }}"
+          VERSION="${VERSION#v}"
+          sh packaging/linux/build-linux-installer.sh "$VERSION" dist-linux
+          cp dist-linux/prakari-linux-x86_64.tar.gz .
+          [ -f dist-linux/prakari-linux-x86_64.deb ] && cp dist-linux/prakari-linux-x86_64.deb . || true
       - uses: actions/upload-artifact@v4
         with:
           name: bundle-${{ matrix.target }}
           path: |
             prakari-server-${{ matrix.target }}.${{ matrix.archive_ext }}
             Prakari-macos-*.dmg
+            prakari-linux-x86_64.tar.gz
+            prakari-linux-x86_64.deb
 
   sign-and-publish:
     needs: build-server

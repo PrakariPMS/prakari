@@ -1,0 +1,22 @@
+[Unit]
+Description=Prakari Dental Practice Management Server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=prakari
+Group=prakari
+WorkingDirectory=/var/lib/prakari
+StateDirectory=prakari
+ExecStart=/var/lib/prakari/bin/prakari-server --db /var/lib/prakari/data/office.sqlite --share /var/lib/prakari/share
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/lib/prakari
+
+[Install]
+WantedBy=multi-user.target

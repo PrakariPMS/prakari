@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Prakari
+Comment=Open-source dental practice management system
+Exec=prakari-desktop
+Terminal=false
+Categories=Office;MedicalSoftware;
+StartupWMClass=Prakari
