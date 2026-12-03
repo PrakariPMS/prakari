@@ -466,7 +466,12 @@ fn envelope(db: &Db, request: &ReportRequest, period: Period) -> Report {
             .map(|value| AppliedFilter {
                 name: Filter::GroupBy.name().to_string(),
                 value: value.clone(),
-                label: format!("By {value}"),
+                label: DEF
+                    .group_by
+                    .iter()
+                    .find(|option| option.value == value)
+                    .map(|option| option.label.to_string())
+                    .unwrap_or_else(|| format!("By {value}")),
             })
             .collect(),
         columns: Vec::new(),

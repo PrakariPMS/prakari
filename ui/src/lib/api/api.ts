@@ -50,6 +50,10 @@ import type {
   CommunicationPreferencePayload,
   MarketingConsentPayload,
   OfficeClosedPayload,
+  OfficeBillingConfigPayload,
+  PlanOfficeFeeSchedulePayload,
+  SetOfficeBillingConfigRequest,
+  SetPlanOfficeFeeScheduleRequest,
   BookAppointmentRequest,
   BookedAppointmentPayload,
   CancelAppointmentPayload,
@@ -355,6 +359,10 @@ export function readApiFailure(payload: unknown): ApiFailure {
     conflicts?: unknown;
     role?: unknown;
     override_allowed?: unknown;
+    other_office_id?: unknown;
+    other_office_name?: unknown;
+    travel_minutes?: unknown;
+    travel_required?: unknown;
     displaced_cents?: unknown;
     code?: unknown;
     contracted_allowed_cents?: unknown;
@@ -469,12 +477,20 @@ export function readApiFailure(payload: unknown): ApiFailure {
     typeof record.role === 'string' && RESERVATION_ROLES.has(record.role as ReservationRolePayload)
       ? record.role as ReservationRolePayload
       : undefined;
+  const otherOfficeId = readText(record.other_office_id);
+  const otherOfficeName = readText(record.other_office_name);
+  const travelMinutes = typeof record.travel_minutes === 'number' ? record.travel_minutes : undefined;
+  const travelRequired = typeof record.travel_required === 'boolean' ? record.travel_required : undefined;
   return {
     error,
     message,
     conflicts,
     ...(role === undefined ? {} : { role }),
     override_allowed: record.override_allowed === true,
+    ...(otherOfficeId === undefined ? {} : { other_office_id: otherOfficeId }),
+    ...(otherOfficeName === undefined ? {} : { other_office_name: otherOfficeName }),
+    ...(travelMinutes === undefined ? {} : { travel_minutes: travelMinutes }),
+    ...(travelRequired === undefined ? {} : { travel_required: travelRequired }),
   };
 }
 
@@ -2540,6 +2556,42 @@ export function importRulePack(body: {
 }): Promise<RulePackImportResultPayload> {
   return request<RulePackImportResultPayload>('/api/workflows/packs/import', {
     method: 'POST',
+    body: JSON.stringify(body),
+  });
+}
+
+export function readOfficeBillingConfig(officeId: string): Promise<OfficeBillingConfigPayload> {
+  return request<OfficeBillingConfigPayload>(
+    `/api/offices/${encodeURIComponent(officeId)}/billing-config`,
+  );
+}
+
+export function setOfficeBillingConfig(
+  officeId: string,
+  body: SetOfficeBillingConfigRequest,
+): Promise<OfficeBillingConfigPayload> {
+  return request<OfficeBillingConfigPayload>(
+    `/api/offices/${encodeURIComponent(officeId)}/billing-config`,
+    { method: 'PUT', body: JSON.stringify(body) },
+  );
+}
+
+export function listPlanOfficeFeeSchedules(params?: {
+  insurance_plan_id?: string;
+  office_id?: string;
+}): Promise<PlanOfficeFeeSchedulePayload[]> {
+  const query = new URLSearchParams();
+  if (params?.insurance_plan_id) query.set('insurance_plan_id', params.insurance_plan_id);
+  if (params?.office_id) query.set('office_id', params.office_id);
+  const suffix = query.toString() ? `?${query.toString()}` : '';
+  return request<PlanOfficeFeeSchedulePayload[]>(`/api/plan-office-fee-schedules${suffix}`);
+}
+
+export function setPlanOfficeFeeSchedule(
+  body: SetPlanOfficeFeeScheduleRequest,
+): Promise<PlanOfficeFeeSchedulePayload> {
+  return request<PlanOfficeFeeSchedulePayload>('/api/plan-office-fee-schedules', {
+    method: 'PUT',
     body: JSON.stringify(body),
   });
 }

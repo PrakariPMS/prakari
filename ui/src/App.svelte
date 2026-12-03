@@ -139,6 +139,8 @@
     createDhmoPlan,
     setFeeScheduleAmount,
     setIdleLockMinutes,
+    readOfficeBillingConfig,
+    setOfficeBillingConfig,
     setPersonDetails,
     setProviderOfRecord,
     setProviderPlanNetwork,
@@ -353,6 +355,7 @@
   import PerioHistoryCard from './lib/PerioHistoryCard.svelte';
   import { runCreateApiClient } from './lib/menu/integrations';
   import { IdleLockStopped, idleLockToast, runSetIdleLock } from './lib/menu/idleLock';
+  import { OfficeBillingStopped, officeBillingToast, runSetOfficeBilling } from './lib/menu/officeBilling';
   import { UsersStopped, runUsers } from './lib/menu/users';
   import { runSecondFactor } from './lib/menu/secondFactor';
   import { SessionsStopped, runSessions, sessionTimeZone } from './lib/menu/sessions';
@@ -746,6 +749,7 @@
     createDhmoPlan: () => void startCreateDhmoPlan(),
     setProviderNetwork: () => void startSetProviderNetwork(),
     setIdleLock: () => void startSetIdleLock(),
+    setOfficeBilling: () => void startSetOfficeBilling(),
     showReferralSources: () => void startReferralSources(),
     showLabs: () => void startLabs(),
     showReferralProviders: () => void startReferralProviders(),
@@ -836,7 +840,7 @@
       handle401(error);
       return;
     }
-    if (error instanceof RegistrationRefused || error instanceof CoverageRefused || error instanceof CardScanRefused || error instanceof MembershipRefused || error instanceof VerificationRefused || error instanceof EstimateRefused || error instanceof PredeterminationRefused || error instanceof PredeterminationRequestRefused || error instanceof PersonRefused || error instanceof RecallPlanRefused || error instanceof FormsRefused || error instanceof LedgerRefused || error instanceof DaySheetRefused || error instanceof DayEndRefused || error instanceof ClaimsRefused || error instanceof ReviewsRefused || error instanceof BookingRefused || error instanceof UsersStopped || error instanceof SessionsStopped || error instanceof FeesStopped || error instanceof IdleLockStopped || error instanceof ReferralRefused || error instanceof SetupLabsRefused || error instanceof ReferralFlowRefused || error instanceof WaitlistPolicyStopped || error instanceof OnlineIntakeStopped || error instanceof TaskFlowStopped) showRegistrationToast(error.message);
+    if (error instanceof RegistrationRefused || error instanceof CoverageRefused || error instanceof CardScanRefused || error instanceof MembershipRefused || error instanceof VerificationRefused || error instanceof EstimateRefused || error instanceof PredeterminationRefused || error instanceof PredeterminationRequestRefused || error instanceof PersonRefused || error instanceof RecallPlanRefused || error instanceof FormsRefused || error instanceof LedgerRefused || error instanceof DaySheetRefused || error instanceof DayEndRefused || error instanceof ClaimsRefused || error instanceof ReviewsRefused || error instanceof BookingRefused || error instanceof UsersStopped || error instanceof SessionsStopped || error instanceof FeesStopped || error instanceof IdleLockStopped || error instanceof OfficeBillingStopped || error instanceof ReferralRefused || error instanceof SetupLabsRefused || error instanceof ReferralFlowRefused || error instanceof WaitlistPolicyStopped || error instanceof OnlineIntakeStopped || error instanceof TaskFlowStopped) showRegistrationToast(error.message);
     else showRegistrationToast(failureText(error));
   }
 
@@ -3819,6 +3823,23 @@
       idleLockMinutes = saved.idle_lock_minutes;
       idleWatcher?.setMinutes(idleLockMinutes);
       showRegistrationToast(idleLockToast(idleLockMinutes));
+    } catch (error) {
+      reportFailure(error);
+    }
+  }
+
+  async function startSetOfficeBilling(): Promise<void> {
+    registrationToast = null;
+    try {
+      const saved = await runSetOfficeBilling({
+        menu: shell,
+        offices: listOffices,
+        read: readOfficeBillingConfig,
+        feeSchedules: listFeeSchedules,
+        save: setOfficeBillingConfig,
+        newKey: newIdempotencyKey,
+      });
+      showRegistrationToast(officeBillingToast(saved));
     } catch (error) {
       reportFailure(error);
     }

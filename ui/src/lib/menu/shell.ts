@@ -142,6 +142,7 @@ export type ShellDeps = {
   createDhmoPlan(): void;
   setProviderNetwork(): void;
   setIdleLock(): void;
+  setOfficeBilling?: () => void;
   showReferralSources(): void;
   showLabs(): void;
   showReferralProviders(): void;
@@ -274,6 +275,7 @@ export type ShellActions = {
   createDhmoPlan(): void;
   setProviderNetwork(): void;
   setIdleLock(): void;
+  setOfficeBilling?: () => void;
   showReferralSources(): void;
   showLabs(): void;
   showReferralProviders(): void;
@@ -381,6 +383,7 @@ export function shellRun(actions: ShellActions): Record<string, RunHandler> {
     create_dhmo_plan: { fn: actions.createDhmoPlan },
     set_provider_network: { fn: actions.setProviderNetwork },
     set_idle_lock: { fn: actions.setIdleLock },
+    set_office_billing: { fn: () => actions.setOfficeBilling?.() },
     show_referral_sources: { fn: actions.showReferralSources },
     show_labs: { fn: actions.showLabs },
     show_referral_providers: { fn: actions.showReferralProviders },
@@ -535,6 +538,7 @@ export function createMenuShell(deps: ShellDeps): MenuShell {
     createDhmoPlan: deps.createDhmoPlan,
     setProviderNetwork: deps.setProviderNetwork,
     setIdleLock: deps.setIdleLock,
+    setOfficeBilling: deps.setOfficeBilling,
     showReferralSources: deps.showReferralSources,
     showLabs: deps.showLabs,
     showReferralProviders: deps.showReferralProviders,

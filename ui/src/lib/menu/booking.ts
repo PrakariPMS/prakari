@@ -32,6 +32,7 @@ const SLOT_PREFIX = 'slot:';
 export const PICK_ANOTHER = 'pick-another';
 export const OVERRIDE = 'override';
 const RESERVED_CODE = 'resource_already_reserved';
+const OTHER_OFFICE_CODE = 'provider_booked_at_other_office';
 const PREDETERMINATION_REQUIRED_CODE = 'predetermination_required';
 const CONFIRM_PREDETERMINATION_OVERRIDE = 'confirm-predetermination-override';
 const MIN_PREDETERMINATION_OVERRIDE_LEN = 10;
@@ -1205,7 +1206,13 @@ export function predeterminationOverrideField(
 }
 
 export function refusedBooking(error: unknown): SlotConflictPayload | null {
-  if (!(error instanceof ApiError) || error.status !== 409 || error.code !== RESERVED_CODE) return null;
+  if (
+    !(error instanceof ApiError) ||
+    error.status !== 409 ||
+    (error.code !== RESERVED_CODE && error.code !== OTHER_OFFICE_CODE)
+  ) {
+    return null;
+  }
   const body = error.body;
   return 'conflicts' in body ? body : null;
 }

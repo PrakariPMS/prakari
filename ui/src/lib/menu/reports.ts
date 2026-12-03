@@ -447,7 +447,7 @@ async function chooseOne(menu: Pick<ReportMenu, 'select'>, options: SelectOption
   return value;
 }
 
-const GROUP_BY_KEYS: Readonly<Record<string, string>> = { dentist: 'p' };
+const GROUP_BY_KEYS: Readonly<Record<string, string>> = { dentist: 'p', office_provider: 'l' };
 
 async function pickFilterValue(
   menu: Pick<ReportMenu, 'wait' | 'select' | 'typed'>,

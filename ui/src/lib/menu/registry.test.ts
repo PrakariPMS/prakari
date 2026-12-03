@@ -269,6 +269,7 @@ describe('every registry row that reads or posts declares a permission', () => {
     'setup.integrations': 'list_integrations',
     'setup.workflows': 'list_workflow_rules',
     'setup.exception_thresholds': 'set_exception_thresholds',
+    'setup.office_billing': 'set_office_billing_config',
     'view.staging_evidence': 'staging_evidence',
     'view.srp_recommendations': 'current_perio_exam',
     'view.compare': 'compare_perio_exam',
