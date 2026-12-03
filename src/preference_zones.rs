@@ -341,18 +341,53 @@ pub(crate) fn busy_segments(
     resource: &Resource,
     except_appointment_id: Option<&str>,
 ) -> rusqlite::Result<Vec<Segment>> {
+    busy_segments_in_office(db, resource, None, except_appointment_id)
+}
+
+fn busy_segments_in_office(
+    db: &Db,
+    resource: &Resource,
+    target_office_id: Option<&str>,
+    except_appointment_id: Option<&str>,
+) -> rusqlite::Result<Vec<Segment>> {
+    let target_travel: i64 = match (resource, target_office_id) {
+        (Resource::Provider(_), Some(oid)) => db
+            .conn()
+            .query_row(
+                "SELECT COALESCE(require_inter_office_travel_minutes, 0) FROM office WHERE id = ?1",
+                [oid],
+                |row| row.get(0),
+            )
+            .optional()?
+            .unwrap_or(0),
+        _ => 0,
+    };
     let mut statement = db.conn().prepare(&format!(
-        "SELECT starts_at, ends_at FROM resource_reservation \
-         WHERE released_at IS NULL AND {} = ?1 \
-           AND (?2 IS NULL OR appointment_id IS NULL OR appointment_id <> ?2)",
+        "SELECT r.starts_at, r.ends_at, r.office_id, \
+                COALESCE(o.require_inter_office_travel_minutes, 0) \
+         FROM resource_reservation r \
+         LEFT JOIN office o ON o.id = r.office_id \
+         WHERE r.released_at IS NULL AND r.{} = ?1 \
+           AND (?2 IS NULL OR r.appointment_id IS NULL OR r.appointment_id <> ?2)",
         resource.column().name()
     ))?;
     statement
         .query_map(params![resource.id(), except_appointment_id], |row| {
-            Ok(Segment {
-                starts_at: row.get::<_, SqlInstant>(0)?.0,
-                ends_at: row.get::<_, SqlInstant>(1)?.0,
-            })
+            let mut starts_at = row.get::<_, SqlInstant>(0)?.0;
+            let mut ends_at = row.get::<_, SqlInstant>(1)?.0;
+            let res_office_id: String = row.get(2)?;
+            let other_travel: i64 = row.get(3)?;
+            if let (Resource::Provider(_), Some(target)) = (resource, target_office_id)
+                && res_office_id != target
+            {
+                let travel = target_travel.max(other_travel);
+                if travel > 0 {
+                    let pad = Duration::minutes(travel);
+                    starts_at -= pad;
+                    ends_at += pad;
+                }
+            }
+            Ok(Segment { starts_at, ends_at })
         })?
         .collect()
 }
@@ -478,7 +513,12 @@ fn free_stretches(
     from: NaiveDate,
     through: NaiveDate,
 ) -> Result<Vec<DayStretch>, ZoneError> {
-    let busy = busy_segments(db, resource, calendar.checked_appointment_id)?;
+    let busy = busy_segments_in_office(
+        db,
+        resource,
+        Some(calendar.office_id),
+        calendar.checked_appointment_id,
+    )?;
     let mut stretches = Vec::new();
     for on in from.iter_days().take_while(|day| *day <= through) {
         let available = merged(availability::available_intervals(

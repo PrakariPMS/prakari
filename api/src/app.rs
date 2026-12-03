@@ -916,6 +916,10 @@ enum ApiError {
         message: String,
         role: Option<payload::ReservationRolePayload>,
         override_allowed: bool,
+        other_office_id: Option<String>,
+        other_office_name: Option<String>,
+        travel_minutes: Option<i64>,
+        travel_required: Option<bool>,
     },
     DuplicatePatient {
         candidates: Vec<DuplicateCandidatePayload>,
@@ -1000,9 +1004,15 @@ impl ApiError {
             ApiError::SignInDisabled => (StatusCode::FORBIDDEN, "sign_in_disabled"),
             ApiError::Forbidden | ApiError::Denied(_) => (StatusCode::FORBIDDEN, "forbidden"),
             ApiError::Refused { code, .. } => (StatusCode::CONFLICT, code),
-            ApiError::SlotConflict { role, .. } => (
+            ApiError::SlotConflict {
+                role,
+                other_office_id,
+                ..
+            } => (
                 StatusCode::CONFLICT,
-                if role.is_some() {
+                if other_office_id.is_some() {
+                    "provider_booked_at_other_office"
+                } else if role.is_some() {
                     "resource_already_reserved"
                 } else {
                     "slot_conflict"
@@ -1055,6 +1065,10 @@ impl IntoResponse for ApiError {
                 message,
                 role,
                 override_allowed,
+                other_office_id,
+                other_office_name,
+                travel_minutes,
+                travel_required,
             } => {
                 let payload = SlotConflictPayload {
                     error: code.to_string(),
@@ -1062,6 +1076,10 @@ impl IntoResponse for ApiError {
                     role,
                     override_allowed,
                     conflicts,
+                    other_office_id,
+                    other_office_name,
+                    travel_minutes,
+                    travel_required,
                 };
                 (status, Json(payload)).into_response()
             }

@@ -167,6 +167,18 @@ pub struct Placement<'a> {
     pub hygienist: Option<ResourceSegment<'a>>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProviderOtherOfficeConflict {
+    pub role: ReservationRole,
+    pub provider_id: String,
+    pub provider_name: String,
+    pub other_office_id: String,
+    pub other_office_name: String,
+    pub travel_minutes: i64,
+    pub travel_required: bool,
+    pub conflicts: Vec<ReservationConflict>,
+}
+
 #[derive(Debug)]
 pub enum BookingError {
     UnknownAppointment,
@@ -212,6 +224,7 @@ pub enum BookingError {
         conflicts: Vec<ReservationConflict>,
         overridable: bool,
     },
+    ProviderBookedAtOtherOffice(Box<ProviderOtherOfficeConflict>),
     OverrideReasonRequired,
     PredeterminationRequired {
         planned_total_cents: i64,
@@ -1978,6 +1991,124 @@ fn refuse_conflicts(
     })
 }
 
+struct OtherOfficeConflict {
+    other_office_id: String,
+    other_office_name: String,
+    travel_minutes: i64,
+    travel_required: bool,
+    conflicts: Vec<ReservationConflict>,
+}
+
+fn other_office_provider_conflict(
+    db: &Db,
+    target_office_id: &str,
+    reservation: &Reservation,
+    ignoring_appointment_id: Option<&str>,
+) -> rusqlite::Result<Option<OtherOfficeConflict>> {
+    let Held::Provider(provider_id) = reservation.held else {
+        return Ok(None);
+    };
+    let target_travel: Option<i64> = db
+        .conn()
+        .query_row(
+            "SELECT require_inter_office_travel_minutes FROM office WHERE id = ?1",
+            [target_office_id],
+            |row| row.get(0),
+        )
+        .optional()?
+        .flatten();
+    let mut statement = db.conn().prepare(
+        "SELECT r.role, r.appointment_id, r.office_id, o.name, r.starts_at, r.ends_at, \
+                o.require_inter_office_travel_minutes \
+         FROM resource_reservation r \
+         JOIN office o ON o.id = r.office_id \
+         WHERE r.released_at IS NULL \
+           AND r.provider_id = ?1 \
+           AND r.office_id <> ?2 \
+           AND (?3 IS NULL OR r.appointment_id IS NULL OR r.appointment_id <> ?3) \
+         ORDER BY r.starts_at, r.id",
+    )?;
+    struct Row {
+        role: String,
+        appointment_id: Option<String>,
+        office_id: String,
+        office_name: String,
+        starts_at: NaiveDateTime,
+        ends_at: NaiveDateTime,
+        other_travel: Option<i64>,
+    }
+    let rows = statement
+        .query_map(
+            params![provider_id, target_office_id, ignoring_appointment_id],
+            |row| {
+                Ok(Row {
+                    role: row.get(0)?,
+                    appointment_id: row.get(1)?,
+                    office_id: row.get(2)?,
+                    office_name: row.get(3)?,
+                    starts_at: row.get::<_, SqlInstant>(4)?.0,
+                    ends_at: row.get::<_, SqlInstant>(5)?.0,
+                    other_travel: row.get(6)?,
+                })
+            },
+        )?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut matched: Vec<Row> = Vec::new();
+    let mut max_travel = 0i64;
+    for row in rows {
+        let travel = target_travel
+            .unwrap_or(0)
+            .max(row.other_travel.unwrap_or(0));
+        let buffer = Duration::minutes(travel);
+        let overlaps = row.starts_at < reservation.segment.ends_at + buffer
+            && reservation.segment.starts_at < row.ends_at + buffer;
+        if overlaps {
+            max_travel = max_travel.max(travel);
+            matched.push(row);
+        }
+    }
+    let Some(first) = matched.first() else {
+        return Ok(None);
+    };
+    let other_office_id = first.office_id.clone();
+    let other_office_name = first.office_name.clone();
+    let conflicts = matched
+        .into_iter()
+        .filter_map(|row| {
+            Some(ReservationConflict {
+                role: ReservationRole::from_stored(&row.role)?,
+                appointment_id: row.appointment_id,
+            })
+        })
+        .collect();
+    Ok(Some(OtherOfficeConflict {
+        other_office_id,
+        other_office_name,
+        travel_minutes: max_travel,
+        travel_required: max_travel > 0,
+        conflicts,
+    }))
+}
+
+fn refuse_other_office_conflict(
+    db: &Db,
+    reservation: &Reservation,
+    conflict: OtherOfficeConflict,
+) -> Result<BookingError, BookingError> {
+    Ok(BookingError::ProviderBookedAtOtherOffice(Box::new(
+        ProviderOtherOfficeConflict {
+            role: reservation.role,
+            provider_id: reservation.held.id().to_string(),
+            provider_name: reservation_resource_name(db, reservation.held)?,
+            other_office_id: conflict.other_office_id,
+            other_office_name: conflict.other_office_name,
+            travel_minutes: conflict.travel_minutes,
+            travel_required: conflict.travel_required,
+            conflicts: conflict.conflicts,
+        },
+    )))
+}
+
 fn reserve(
     db: &Db,
     appointment_id: &str,
@@ -1990,9 +2121,24 @@ fn reserve(
     let (operatory_id, provider_id, patient_id) = reservation.held.columns();
     let starts_at = SqlInstant(reservation.segment.starts_at);
     let ends_at = SqlInstant(reservation.segment.ends_at);
+    let mut double_booked = false;
+    if let Some(other_office) = other_office_provider_conflict(db, office_id, reservation, None)? {
+        if other_office.travel_required {
+            return Err(refuse_other_office_conflict(db, reservation, other_office)?);
+        }
+        match double_booking_override {
+            Some(reason) => {
+                if reason.trim().is_empty() {
+                    return Err(BookingError::OverrideReasonRequired);
+                }
+                double_booked = true;
+            }
+            None => return Err(refuse_other_office_conflict(db, reservation, other_office)?),
+        }
+    }
     let conflicts = reservation_conflicts(db, reservation, None)?;
-    let double_booked = !conflicts.is_empty();
-    if double_booked {
+    if !conflicts.is_empty() {
+        double_booked = true;
         match double_booking_override {
             Some(reason) if is_overridable(reservation.role, emergency) => {
                 if reason.trim().is_empty() {
@@ -2803,6 +2949,14 @@ fn check_typed_move(
     let assembled = assemble_move(db, &stored, move_to)?;
     let prepared = prepare(db, &stored.placed(&assembled.placement()))?;
     for reservation in &prepared.reservations {
+        if let Some(other_office) = other_office_provider_conflict(
+            db,
+            &stored.office_id,
+            reservation,
+            Some(appointment_id),
+        )? {
+            return Err(refuse_other_office_conflict(db, reservation, other_office)?);
+        }
         let conflicts = reservation_conflicts(db, reservation, Some(appointment_id))?;
         if !conflicts.is_empty() {
             return Err(refuse_conflicts(

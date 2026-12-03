@@ -237,6 +237,10 @@ pub(super) fn booking_refusal(db: &Db, reader: &Reader, failure: BookingError) -
                     message: "That time is no longer free.".to_string(),
                     role: None,
                     override_allowed: false,
+                    other_office_id: None,
+                    other_office_name: None,
+                    travel_minutes: None,
+                    travel_required: None,
                 },
                 Err(failure) => failure,
             }
@@ -315,6 +319,42 @@ pub(super) fn booking_refusal(db: &Db, reader: &Reader, failure: BookingError) -
                     message,
                     role: Some(role.into()),
                     override_allowed: overridable,
+                    other_office_id: None,
+                    other_office_name: None,
+                    travel_minutes: None,
+                    travel_required: None,
+                },
+                Err(failure) => failure,
+            }
+        }
+        BookingError::ProviderBookedAtOtherOffice(conflict) => {
+            let schedule::ProviderOtherOfficeConflict {
+                role,
+                provider_name,
+                other_office_id,
+                other_office_name,
+                travel_minutes,
+                travel_required,
+                conflicts,
+                ..
+            } = *conflict;
+            let message = if travel_required {
+                format!(
+                    "{provider_name} is scheduled at {other_office_name} ({travel_minutes} min inter-office travel time required)."
+                )
+            } else {
+                format!("{provider_name} is scheduled at {other_office_name}.")
+            };
+            match conflict_payloads(db, reader, conflicts) {
+                Ok(conflicts) => ApiError::SlotConflict {
+                    conflicts,
+                    message,
+                    role: Some(role.into()),
+                    override_allowed: !travel_required,
+                    other_office_id: Some(other_office_id),
+                    other_office_name: Some(other_office_name),
+                    travel_minutes: Some(travel_minutes),
+                    travel_required: Some(travel_required),
                 },
                 Err(failure) => failure,
             }

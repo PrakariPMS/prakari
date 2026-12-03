@@ -1377,7 +1377,9 @@ pub fn map_command_error(err: CommandError) -> ToolCallError {
             message: "That idempotency_key was already used with a different payload.".to_string(),
         },
         CommandError::Booking(
-            BookingError::ResourceAlreadyReserved { .. } | BookingError::SlotNoLongerFree { .. },
+            BookingError::ResourceAlreadyReserved { .. }
+            | BookingError::ProviderBookedAtOtherOffice(_)
+            | BookingError::SlotNoLongerFree { .. },
         ) => ToolCallError::DomainRefusal {
             code: "slot_conflict",
             message: "Requested slot conflicts with an existing reservation.".to_string(),

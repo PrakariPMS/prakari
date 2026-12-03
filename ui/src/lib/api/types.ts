@@ -238,7 +238,7 @@ export type ReservationRolePayload = "operatory" | "dentist" | "hygienist" | "pa
 
 export type ReservationConflictPayload = { role: ReservationRolePayload, appointment_id: string | null, patient_name: string | null, starts_local: string | null, ends_local: string | null, office_id: string | null, };
 
-export type SlotConflictPayload = { error: string, role?: ReservationRolePayload, override_allowed: boolean, message: string | null, conflicts: Array<ReservationConflictPayload>, };
+export type SlotConflictPayload = { error: string, role?: ReservationRolePayload, override_allowed: boolean, message: string | null, conflicts: Array<ReservationConflictPayload>, other_office_id?: string, other_office_name?: string, travel_minutes?: number, travel_required?: boolean, };
 
 export type ReplacementStillBookedPayload = { error: string, message: string | null, date: string, starts_local: string, ends_local: string, };
 

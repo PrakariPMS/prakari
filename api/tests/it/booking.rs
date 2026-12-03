@@ -1883,6 +1883,7 @@ async fn the_day_book_card_lab_object_has_stage_overdue_and_due_on() {
         .unwrap();
     let sent = day_card(&priced.app, &priced.cookie, &appointment_id).await;
     assert!(sent["starts_local"].as_str().unwrap().starts_with(OPEN_DAY));
+    let patient_name = sent["patient_name"].as_str().unwrap().to_string();
     assert_eq!(
         sent["lab"],
         json!({
@@ -1894,7 +1895,7 @@ async fn the_day_book_card_lab_object_has_stage_overdue_and_due_on() {
             "overdue": false,
             "due_on": due,
             "is_try_in": false,
-            "call_name": "Marisol Vega",
+            "call_name": patient_name,
             "call_phone": null,
             "allowed_actions": ["try_in", "record_contact"]
         })
@@ -3318,4 +3319,224 @@ async fn booking_large_unapproved_case_returns_predetermination_required_enforce
     )
     .await;
     assert_eq!(bad_group.status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn cross_office_provider_conflict_returns_409_and_enforces_travel_override_policy() {
+    let store = startup::every_day_demo_store().unwrap();
+    let app = router(AppState::new(store.clone(), Mode::Demo), None);
+
+    let (north_office, north_chair, patient_a, patient_b): (String, String, String, String) = store
+        .call(|db| {
+            let owner = prakari::users::owner_user_id(db).unwrap().unwrap();
+            let bldg = prakari::organization::create_building(
+                db,
+                &CommandRequest {
+                    user_id: &owner,
+                    idempotency_key: "co-bldg",
+                    request_hash: "co-bldg",
+                },
+                &prakari::organization::NewBuilding {
+                    street: "200 North Ave",
+                    city: "Chicago",
+                    region: "IL",
+                    postal_code: "60602",
+                    timezone: "America/Chicago",
+                },
+            )
+            .unwrap();
+            let north = prakari::organization::create_office(
+                db,
+                &CommandRequest {
+                    user_id: &owner,
+                    idempotency_key: "co-office",
+                    request_hash: "co-office",
+                },
+                &prakari::organization::NewOffice {
+                    practice_id: DEMO_PRACTICE_ID,
+                    building_id: &bldg,
+                    name: "Cedar Ridge North",
+                    sales_tax_bp: 0,
+                },
+            )
+            .unwrap();
+            let north_chair = "01JD0000000000000000000099".to_string();
+            db.conn()
+                .execute(
+                    "INSERT INTO operatory (id, office_id, name, kind) VALUES (?1, ?2, 'North Chair 1', 'chair')",
+                    [north_chair.as_str(), north.as_str()],
+                )
+                .unwrap();
+            db.conn()
+                .execute(
+                    "INSERT INTO provider_office (provider_id, office_id, effective_from) \
+                     VALUES (?1, ?2, '2020-01-01')",
+                    [DENTIST, north.as_str()],
+                )
+                .unwrap();
+            db.conn()
+                .execute(
+                    "INSERT INTO availability_rule (office_id, weekday, start_time, end_time, effective_from, repeat_weeks) \
+                     VALUES (?1, 1, '08:00', '17:00', '2020-01-01', 1)",
+                    [north.as_str()],
+                )
+                .unwrap();
+            prakari::organization::set_office_billing_config(
+                db,
+                &CommandRequest {
+                    user_id: &owner,
+                    idempotency_key: "co-travel-north",
+                    request_hash: "co-travel-north",
+                },
+                &north,
+                &prakari::organization::OfficeBillingConfig {
+                    billing_npi: Some("2222222222"),
+                    tax_id: Some("22-2222222"),
+                    default_fee_schedule_id: None,
+                    require_inter_office_travel_minutes: Some(30),
+                },
+            )
+            .unwrap();
+            let mut stmt = db
+                .conn()
+                .prepare("SELECT id FROM patient WHERE record_state = 'active' ORDER BY id LIMIT 2")
+                .unwrap();
+            let patients: Vec<String> = stmt
+                .query_map([], |row| row.get(0))
+                .unwrap()
+                .map(|r| r.unwrap())
+                .collect();
+            (north, north_chair, patients[0].clone(), patients[1].clone())
+        })
+        .await
+        .unwrap();
+
+    let sign_in = send(
+        &app,
+        post_json("/api/session", None, json!({ "user_id": DEMO_USER_ID })),
+    )
+    .await;
+    assert_eq!(sign_in.status, StatusCode::OK);
+    let cookie = sign_in.session_pair();
+
+    let north_ok = post_book(
+        &app,
+        &cookie,
+        json!({
+            "idempotency_key": "co-book-north",
+            "patient_id": patient_a,
+            "office_id": north_office,
+            "appointment_type_id": CROWN_TYPE,
+            "starts_local": format!("{OPEN_DAY}T09:00:00"),
+            "minutes": 60,
+            "operatory_id": north_chair,
+            "provider_id": DENTIST,
+            "exam_dentist_id": null
+        }),
+    )
+    .await;
+    assert_eq!(north_ok.status, StatusCode::OK, "{}", north_ok.json());
+
+    let main_refused = post_book(
+        &app,
+        &cookie,
+        json!({
+            "idempotency_key": "co-book-main-refused",
+            "patient_id": patient_b,
+            "office_id": DEMO_OFFICE_ID,
+            "appointment_type_id": CROWN_TYPE,
+            "starts_local": format!("{OPEN_DAY}T10:15:00"),
+            "minutes": 60,
+            "operatory_id": CHAIR,
+            "provider_id": DENTIST,
+            "exam_dentist_id": null,
+            "double_booking_override": "Trying to bypass travel time"
+        }),
+    )
+    .await;
+    assert_eq!(
+        main_refused.status,
+        StatusCode::CONFLICT,
+        "{}",
+        main_refused.json()
+    );
+    let body = main_refused.json();
+    assert_eq!(body["error"], "provider_booked_at_other_office");
+    assert_eq!(body["override_allowed"], false);
+    assert_eq!(body["other_office_id"], north_office);
+    assert_eq!(body["other_office_name"], "Cedar Ridge North");
+    assert_eq!(body["travel_minutes"], 30);
+    assert_eq!(body["travel_required"], true);
+
+    let north_for_clear = north_office.clone();
+    store
+        .call(move |db| {
+            let owner = prakari::users::owner_user_id(db).unwrap().unwrap();
+            prakari::organization::set_office_billing_config(
+                db,
+                &CommandRequest {
+                    user_id: &owner,
+                    idempotency_key: "co-clear-travel-north",
+                    request_hash: "co-clear-travel-north",
+                },
+                &north_for_clear,
+                &prakari::organization::OfficeBillingConfig {
+                    billing_npi: Some("2222222222"),
+                    tax_id: Some("22-2222222"),
+                    default_fee_schedule_id: None,
+                    require_inter_office_travel_minutes: None,
+                },
+            )
+            .unwrap();
+        })
+        .await
+        .unwrap();
+
+    let main_overridable = post_book(
+        &app,
+        &cookie,
+        json!({
+            "idempotency_key": "co-book-main-warn",
+            "patient_id": patient_b,
+            "office_id": DEMO_OFFICE_ID,
+            "appointment_type_id": CROWN_TYPE,
+            "starts_local": format!("{OPEN_DAY}T09:15:00"),
+            "minutes": 30,
+            "operatory_id": CHAIR,
+            "provider_id": DENTIST,
+            "exam_dentist_id": null
+        }),
+    )
+    .await;
+    assert_eq!(main_overridable.status, StatusCode::CONFLICT);
+    assert_eq!(
+        main_overridable.json()["error"],
+        "provider_booked_at_other_office"
+    );
+    assert_eq!(main_overridable.json()["override_allowed"], true);
+    assert_eq!(main_overridable.json()["travel_required"], false);
+
+    let main_overridden = post_book(
+        &app,
+        &cookie,
+        json!({
+            "idempotency_key": "co-book-main-override-ok",
+            "patient_id": patient_b,
+            "office_id": DEMO_OFFICE_ID,
+            "appointment_type_id": CROWN_TYPE,
+            "starts_local": format!("{OPEN_DAY}T09:15:00"),
+            "minutes": 30,
+            "operatory_id": CHAIR,
+            "provider_id": DENTIST,
+            "exam_dentist_id": null,
+            "double_booking_override": "No travel policy; doctor confirmed"
+        }),
+    )
+    .await;
+    assert_eq!(
+        main_overridden.status,
+        StatusCode::OK,
+        "{}",
+        main_overridden.json()
+    );
 }

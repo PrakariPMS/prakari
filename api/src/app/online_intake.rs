@@ -397,12 +397,20 @@ fn strip_slot_override(error: ApiError) -> ApiError {
             conflicts,
             message,
             role,
+            other_office_id,
+            other_office_name,
+            travel_minutes,
+            travel_required,
             ..
         } => ApiError::SlotConflict {
             conflicts,
             message,
             role,
             override_allowed: false,
+            other_office_id,
+            other_office_name,
+            travel_minutes,
+            travel_required,
         },
         other => other,
     }

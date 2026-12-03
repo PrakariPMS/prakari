@@ -3,11 +3,14 @@ use prakari::charges;
 use prakari::claims::{self, NewClaim};
 use prakari::clinical::{self, AnatomicalTargetInput, CompletedProcedure};
 use prakari::commands::{CommandError, Reader};
+use prakari::day_book;
 use prakari::fee_catalog::{self, NewFee};
+use prakari::local_time::LocalRange;
 use prakari::organization::{self, NewBuilding, NewOffice, OfficeBillingConfig, SetupError};
 use prakari::receipts;
 use prakari::reports::catalog;
 use prakari::reports::model::ReportRequest;
+use prakari::schedule::{self, BookingError, NewAppointment, ResourceSegment, TypedBooking};
 use rusqlite::params;
 
 const CROWN_CODE: &str = "01JA000000000000000000M010";
@@ -60,6 +63,12 @@ fn setup_two_locations() -> (Books, String) {
         db,
         "UPDATE provider SET npi = '1000000001', provider_role = 'dentist' WHERE id = ?1",
         [PRAKARI_PROVIDER],
+    );
+    execute(
+        db,
+        "INSERT OR IGNORE INTO provider_office (provider_id, office_id, effective_from) \
+         VALUES (?1, ?2, '2020-01-01')",
+        [PRAKARI_PROVIDER, PRAKARI_OFFICE],
     );
     execute(
         db,
@@ -432,4 +441,328 @@ fn adding_third_location_leaves_existing_fee_schedules_and_reports_unchanged() {
         .unwrap(),
         Some(165_000)
     );
+}
+
+#[test]
+fn shared_patient_record_across_locations_reuses_patient_and_attributes_production_to_visit_office()
+{
+    let (books, north_office) = setup_two_locations();
+    let db = &books.db;
+    let reader = Reader {
+        user_id: PRAKARI_ACTOR,
+    };
+
+    let main_proc = clinical::complete_procedure(
+        db,
+        &request("ml-w1701-main-proc", "ml-w1701-main-proc"),
+        &CompletedProcedure {
+            chart_id: &books.chart_id,
+            procedure_code_id: CROWN_CODE,
+            service_date: date("2025-08-14"),
+            office_id: PRAKARI_OFFICE,
+            provider_id: PRAKARI_PROVIDER,
+            appointment_id: None,
+            target: tooth_target("30"),
+            plan_item_id: None,
+            material: None,
+            alloy: None,
+            missing_tooth_override: None,
+        },
+    )
+    .unwrap()
+    .procedure_id;
+    charges::post_charge(
+        db,
+        &request("ml-w1701-main-chg", "ml-w1701-main-chg"),
+        &main_proc,
+    )
+    .unwrap();
+
+    let north_chair = "01JA000000000000000000M070";
+    execute(
+        db,
+        "INSERT INTO operatory (id, office_id, name, kind) VALUES (?1, ?2, 'North Chair 1', 'chair')",
+        [north_chair, north_office.as_str()],
+    );
+    execute(
+        db,
+        "INSERT INTO availability_rule (office_id, weekday, start_time, end_time, effective_from, repeat_weeks) \
+         VALUES (?1, 4, '08:00', '17:00', '2020-01-01', 1)",
+        [north_office.as_str()],
+    );
+
+    let patients_before: i64 = db
+        .conn()
+        .query_row("SELECT COUNT(*) FROM patient", [], |row| row.get(0))
+        .unwrap();
+
+    let visit = LocalRange {
+        starts_local: Some("2026-07-02T09:00:00"),
+        ends_local: Some("2026-07-02T10:00:00"),
+        start_utc_offset: None,
+        end_utc_offset: None,
+    };
+    let booked = schedule::book_appointment(
+        db,
+        &request("ml-w1701-book-north", "ml-w1701-book-north"),
+        &NewAppointment {
+            patient_id: &books.patient_id,
+            office_id: &north_office,
+            visit,
+            operatory: Some(ResourceSegment {
+                resource_id: north_chair,
+                range: visit,
+            }),
+            dentist: Some(ResourceSegment {
+                resource_id: PRAKARI_PROVIDER,
+                range: visit,
+            }),
+            hygienist: None,
+            appointment_type_id: None,
+        },
+    )
+    .unwrap();
+
+    let patients_after: i64 = db
+        .conn()
+        .query_row("SELECT COUNT(*) FROM patient", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(patients_before, patients_after);
+
+    let (appt_office, appt_chart): (String, String) = db
+        .conn()
+        .query_row(
+            "SELECT office_id, chart_id FROM appointment WHERE id = ?1",
+            [&booked.appointment_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(appt_office, north_office);
+    assert_eq!(appt_chart, books.chart_id);
+
+    let ledger = receipts::patient_ledger(db, &reader, &books.patient_id).unwrap();
+    assert_eq!(ledger.balance_cents, 150_000);
+}
+
+#[test]
+fn cross_office_provider_conflict_enforces_travel_time_policy_and_isolates_office_hours() {
+    let (books, north_office) = setup_two_locations();
+    let db = &books.db;
+    let reader = Reader {
+        user_id: PRAKARI_ACTOR,
+    };
+
+    let second_person = "01JA000000000000000000M080";
+    let second_patient = "01JA000000000000000000M081";
+    let second_chart = "01JA000000000000000000M082";
+    execute(
+        db,
+        "INSERT INTO person (id, first_name, last_name, birth_date) \
+         VALUES (?1, 'Noah', 'Kim', '1991-03-20')",
+        [second_person],
+    );
+    execute(
+        db,
+        "INSERT INTO patient (id, practice_id, person_id, home_office_id, record_state) \
+         VALUES (?1, ?2, ?3, ?4, 'active')",
+        [
+            second_patient,
+            PRAKARI_PRACTICE,
+            second_person,
+            PRAKARI_OFFICE,
+        ],
+    );
+    execute(
+        db,
+        "INSERT INTO chart (id, patient_id, role, document_folder) VALUES (?1, ?2, 'office', ?1)",
+        [second_chart, second_patient],
+    );
+
+    let main_chair = "01JA000000000000000000M083";
+    let north_chair = "01JA000000000000000000M084";
+    let appt_type = "01JA000000000000000000M085";
+    execute(
+        db,
+        "INSERT INTO operatory (id, office_id, name, kind) VALUES (?1, ?2, 'Main Chair 1', 'chair')",
+        [main_chair, PRAKARI_OFFICE],
+    );
+    execute(
+        db,
+        "INSERT INTO operatory (id, office_id, name, kind) VALUES (?1, ?2, 'North Chair 1', 'chair')",
+        [north_chair, north_office.as_str()],
+    );
+    execute(
+        db,
+        "INSERT INTO appointment_type (id, practice_id, name, color, default_minutes, provider_role) \
+         VALUES (?1, ?2, 'Crown Prep', 'slate', 60, 'dentist')",
+        [appt_type, PRAKARI_PRACTICE],
+    );
+
+    for weekday in [1i64, 2, 4] {
+        execute(
+            db,
+            "INSERT INTO availability_rule (office_id, weekday, start_time, end_time, effective_from, repeat_weeks) \
+             VALUES (?1, ?2, '08:00', '17:00', '2020-01-01', 1)",
+            params![PRAKARI_OFFICE, weekday],
+        );
+    }
+    execute(
+        db,
+        "INSERT INTO availability_rule (office_id, weekday, start_time, end_time, effective_from, repeat_weeks) \
+         VALUES (?1, 4, '08:00', '17:00', '2020-01-01', 1)",
+        [north_office.as_str()],
+    );
+
+    let north_visit = LocalRange {
+        starts_local: Some("2026-07-02T09:00:00"),
+        ends_local: Some("2026-07-02T10:00:00"),
+        start_utc_offset: None,
+        end_utc_offset: None,
+    };
+    schedule::book_appointment(
+        db,
+        &request("ml-w1703-north-thu", "ml-w1703-north-thu"),
+        &NewAppointment {
+            patient_id: &books.patient_id,
+            office_id: &north_office,
+            visit: north_visit,
+            operatory: Some(ResourceSegment {
+                resource_id: north_chair,
+                range: north_visit,
+            }),
+            dentist: Some(ResourceSegment {
+                resource_id: PRAKARI_PROVIDER,
+                range: north_visit,
+            }),
+            hygienist: None,
+            appointment_type_id: Some(appt_type),
+        },
+    )
+    .unwrap();
+
+    let main_overlap = schedule::book_typed_appointment(
+        db,
+        &request("ml-w1703-main-overlap", "ml-w1703-main-overlap"),
+        &TypedBooking {
+            patient_id: second_patient,
+            office_id: PRAKARI_OFFICE,
+            appointment_type_id: appt_type,
+            starts_local: "2026-07-02T09:30:00",
+            minutes: 60,
+            operatory_id: main_chair,
+            provider_id: PRAKARI_PROVIDER,
+            exam_dentist_id: None,
+            double_booking_override: Some("Trying to override mandatory travel"),
+        },
+    );
+    match main_overlap {
+        Err(CommandError::Booking(BookingError::ProviderBookedAtOtherOffice(conflict))) => {
+            assert_eq!(conflict.other_office_id, north_office);
+            assert_eq!(conflict.other_office_name, "Cedar Ridge North");
+            assert_eq!(conflict.travel_minutes, 30);
+            assert!(conflict.travel_required);
+        }
+        other => panic!("expected ProviderBookedAtOtherOffice, got {other:?}"),
+    }
+
+    let main_inside_travel = schedule::book_typed_appointment(
+        db,
+        &request("ml-w1703-main-travel", "ml-w1703-main-travel"),
+        &TypedBooking {
+            patient_id: second_patient,
+            office_id: PRAKARI_OFFICE,
+            appointment_type_id: appt_type,
+            starts_local: "2026-07-02T10:15:00",
+            minutes: 60,
+            operatory_id: main_chair,
+            provider_id: PRAKARI_PROVIDER,
+            exam_dentist_id: None,
+            double_booking_override: Some("Even with override, 15m < 30m travel"),
+        },
+    );
+    assert!(matches!(
+        main_inside_travel,
+        Err(CommandError::Booking(
+            BookingError::ProviderBookedAtOtherOffice(conflict)
+        )) if conflict.travel_required && conflict.travel_minutes == 30
+    ));
+
+    let main_after_travel = schedule::book_typed_appointment(
+        db,
+        &request("ml-w1703-main-after-travel", "ml-w1703-main-after-travel"),
+        &TypedBooking {
+            patient_id: second_patient,
+            office_id: PRAKARI_OFFICE,
+            appointment_type_id: appt_type,
+            starts_local: "2026-07-02T10:30:00",
+            minutes: 60,
+            operatory_id: main_chair,
+            provider_id: PRAKARI_PROVIDER,
+            exam_dentist_id: None,
+            double_booking_override: None,
+        },
+    );
+    assert!(main_after_travel.is_ok());
+
+    for (key, oid) in [
+        ("ml-clear-travel-main", PRAKARI_OFFICE),
+        ("ml-clear-travel-north", north_office.as_str()),
+    ] {
+        organization::set_office_billing_config(
+            db,
+            &request(key, key),
+            oid,
+            &OfficeBillingConfig {
+                billing_npi: Some("1111111111"),
+                tax_id: Some("11-1111111"),
+                default_fee_schedule_id: Some(PRACTICE_SCHEDULE),
+                require_inter_office_travel_minutes: None,
+            },
+        )
+        .unwrap();
+    }
+
+    let without_override = schedule::book_typed_appointment(
+        db,
+        &request("ml-w1703-no-override", "ml-w1703-no-override"),
+        &TypedBooking {
+            patient_id: second_patient,
+            office_id: PRAKARI_OFFICE,
+            appointment_type_id: appt_type,
+            starts_local: "2026-07-02T09:15:00",
+            minutes: 30,
+            operatory_id: main_chair,
+            provider_id: PRAKARI_PROVIDER,
+            exam_dentist_id: None,
+            double_booking_override: None,
+        },
+    );
+    assert!(matches!(
+        without_override,
+        Err(CommandError::Booking(
+            BookingError::ProviderBookedAtOtherOffice(conflict)
+        )) if !conflict.travel_required && conflict.travel_minutes == 0
+    ));
+
+    let with_override = schedule::book_typed_appointment(
+        db,
+        &request("ml-w1703-with-override", "ml-w1703-with-override"),
+        &TypedBooking {
+            patient_id: second_patient,
+            office_id: PRAKARI_OFFICE,
+            appointment_type_id: appt_type,
+            starts_local: "2026-07-02T09:15:00",
+            minutes: 30,
+            operatory_id: main_chair,
+            provider_id: PRAKARI_PROVIDER,
+            exam_dentist_id: None,
+            double_booking_override: Some("Same-campus telehealth check"),
+        },
+    );
+    assert!(with_override.is_ok());
+
+    let main_monday = day_book::day_book(db, &reader, PRAKARI_OFFICE, date("2026-06-29")).unwrap();
+    let north_monday = day_book::day_book(db, &reader, &north_office, date("2026-06-29")).unwrap();
+    assert!(main_monday.open_hours.is_some());
+    assert!(north_monday.open_hours.is_none());
 }

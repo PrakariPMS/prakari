@@ -420,6 +420,18 @@ pub struct SlotConflictPayload {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
     pub conflicts: Vec<ReservationConflictPayload>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub other_office_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub other_office_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub travel_minutes: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub travel_required: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, TS)]
