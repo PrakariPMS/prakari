@@ -2415,6 +2415,7 @@ async fn every_get_route_without_a_query_struct_refuses_any_parameter_as_malform
             || path == "/api/integrations"
             || path == "/api/hosted/replication-status"
             || path.starts_with("/api/workflows/")
+            || path == "/api/messaging/outbound-pause"
             || path.ends_with("/billing-config");
         let v1_bearer_only = path == "/api/v1/sandbox/status" || path == "/api/v1/integrations";
         if manager_forbidden {

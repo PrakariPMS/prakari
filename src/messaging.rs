@@ -22,7 +22,11 @@ const RECORD_MESSAGING_CONSENT: &str = "record_messaging_consent";
 const PERSON_MESSAGING_CONSENT_HISTORY: &str = "person_messaging_consent_history";
 const CURRENT_MESSAGING_CONSENT: &str = "current_messaging_consent";
 const QUEUE_PATIENT_MESSAGE: &str = "queue_patient_message";
+const OUTBOUND_MESSAGING_STATUS: &str = "outbound_messaging_status";
+const SET_OUTBOUND_MESSAGING_PAUSE: &str = "set_outbound_messaging_pause";
+const ACKNOWLEDGE_PATIENT_MESSAGE: &str = "acknowledge_patient_message";
 const PERSON_TABLE: &str = "person";
+const PRACTICE_TABLE: &str = "practice";
 const MESSAGING_CONSENT_TABLE: &str = "messaging_consent";
 const OUTBOX_MESSAGE_TABLE: &str = "outbox_message";
 const ACTIVE_STATE: &str = "active";
@@ -34,6 +38,11 @@ const VIEW: Access = Access {
     permission: Permission::PatientView,
     office_id: None,
 };
+const SETUP_OFFICE: Access = Access {
+    permission: Permission::SetupOffice,
+    office_id: None,
+};
+const MAX_DEDUP_WINDOW_MINUTES: i64 = 10_080;
 const ACKNOWLEDGEMENT_NOT_RECORDED: &str = "acknowledgement not recorded";
 const BASE_BACKOFF_SECONDS: i64 = 60;
 const MAX_BACKOFF_DOUBLINGS: u32 = 6;
@@ -143,7 +152,18 @@ pub struct BookkeepingFailure {
 pub struct OutboxRun {
     pub acknowledged: usize,
     pub failed: usize,
+    pub skipped_paused: usize,
     pub bookkeeping_failures: Vec<BookkeepingFailure>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutboundMessagingStatus {
+    pub paused: bool,
+    pub reason: Option<String>,
+    pub paused_at: Option<NaiveDateTime>,
+    pub paused_by: Option<String>,
+    pub dedup_window_minutes: i64,
+    pub pending_count: i64,
 }
 
 impl OutboxRun {
@@ -189,7 +209,8 @@ pub struct StoredInbox {
 
 struct PendingMessage {
     id: String,
-    claim_id: String,
+    destination: String,
+    claim_id: Option<String>,
     payload: String,
 }
 
@@ -200,20 +221,163 @@ pub(crate) fn enqueue(
     kind: &str,
     payload: &str,
 ) -> rusqlite::Result<String> {
+    enqueue_with_dedup(db, command_id, destination, kind, payload, None)
+}
+
+fn enqueue_with_dedup(
+    db: &Db,
+    command_id: &str,
+    destination: &str,
+    kind: &str,
+    payload: &str,
+    dedup_key: Option<&str>,
+) -> rusqlite::Result<String> {
     let id = new_ulid(db)?;
     db.conn().execute(
-        "INSERT INTO outbox_message (command_id, destination, kind, payload, created_at, id) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        "INSERT INTO outbox_message (command_id, destination, kind, payload, dedup_key, created_at, id) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
         params![
             command_id,
             destination,
             kind,
             payload,
+            dedup_key,
             SqlInstant(db.now_utc()),
             id
         ],
     )?;
     Ok(id)
+}
+
+fn read_outbound_messaging_status_row(db: &Db) -> rusqlite::Result<OutboundMessagingStatus> {
+    let (paused_flag, reason, paused_at, paused_by, dedup_window_minutes): (
+        i64,
+        Option<String>,
+        Option<SqlInstant>,
+        Option<String>,
+        i64,
+    ) = db.conn().query_row(
+        "SELECT outbound_messaging_paused, outbound_messaging_paused_reason, \
+                outbound_messaging_paused_at, outbound_messaging_paused_by, \
+                outbound_messaging_dedup_window_minutes \
+         FROM practice LIMIT 1",
+        [],
+        |row| {
+            Ok((
+                row.get(0)?,
+                row.get(1)?,
+                row.get(2)?,
+                row.get(3)?,
+                row.get(4)?,
+            ))
+        },
+    )?;
+    let pending_count: i64 = db.conn().query_row(
+        "SELECT COUNT(*) FROM outbox_message \
+         WHERE destination = ?1 AND delivery_state IN (?2, ?3)",
+        params![
+            PATIENT_MESSAGING_DESTINATION,
+            DeliveryState::Pending.as_str(),
+            DeliveryState::Failed.as_str(),
+        ],
+        |row| row.get(0),
+    )?;
+    Ok(OutboundMessagingStatus {
+        paused: paused_flag != 0,
+        reason,
+        paused_at: paused_at.map(|instant| instant.0),
+        paused_by,
+        dedup_window_minutes,
+        pending_count,
+    })
+}
+
+pub fn outbound_messaging_status(
+    db: &Db,
+    reader: &Reader,
+) -> Result<OutboundMessagingStatus, CommandError> {
+    commands::authorize_read(
+        db,
+        reader,
+        OUTBOUND_MESSAGING_STATUS,
+        SETUP_OFFICE,
+        ReadTarget::Query,
+    )?;
+    Ok(db.in_transaction(read_outbound_messaging_status_row)?)
+}
+
+pub fn set_outbound_messaging_pause(
+    db: &Db,
+    request: &CommandRequest,
+    paused: bool,
+    reason: Option<&str>,
+    dedup_window_minutes: Option<i64>,
+) -> Result<OutboundMessagingStatus, CommandError> {
+    commands::run_refusable(
+        db,
+        SET_OUTBOUND_MESSAGING_PAUSE,
+        request,
+        SETUP_OFFICE,
+        None,
+        |db, command_id| -> Result<String, MessagingError> {
+            let trimmed_reason = reason
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(ToString::to_string);
+            let (practice_id, current_window): (String, i64) = db.conn().query_row(
+                "SELECT id, outbound_messaging_dedup_window_minutes FROM practice LIMIT 1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?;
+            let next_window = dedup_window_minutes.unwrap_or(current_window);
+            if !(0..=MAX_DEDUP_WINDOW_MINUTES).contains(&next_window) {
+                return Err(MessagingError::InvalidDedupWindow);
+            }
+            let paused_at = paused.then(|| SqlInstant(db.now_utc()));
+            let paused_by = paused.then_some(request.user_id);
+            let stored_reason = if paused { trimmed_reason } else { None };
+            db.conn().execute(
+                "UPDATE practice \
+                 SET outbound_messaging_paused = ?1, \
+                     outbound_messaging_paused_reason = ?2, \
+                     outbound_messaging_paused_at = ?3, \
+                     outbound_messaging_paused_by = ?4, \
+                     outbound_messaging_dedup_window_minutes = ?5 \
+                 WHERE id = ?6",
+                params![
+                    i64::from(paused),
+                    stored_reason,
+                    paused_at,
+                    paused_by,
+                    next_window,
+                    practice_id,
+                ],
+            )?;
+            commands::audit_success(
+                db,
+                request,
+                SET_OUTBOUND_MESSAGING_PAUSE,
+                PRACTICE_TABLE,
+                &practice_id,
+                None,
+                command_id,
+            )?;
+            Ok(practice_id)
+        },
+    )?;
+    Ok(db.in_transaction(read_outbound_messaging_status_row)?)
+}
+
+fn is_outbound_messaging_paused(db: &Db) -> rusqlite::Result<bool> {
+    let flag: Option<i64> = db
+        .conn()
+        .query_row(
+            "SELECT outbound_messaging_paused FROM practice LIMIT 1",
+            [],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(flag.unwrap_or(0) != 0)
 }
 
 pub fn run_outbox_once(
@@ -224,7 +388,12 @@ pub fn run_outbox_once(
         return Err(OutboxError::InsideTransaction);
     }
     let mut run = OutboxRun::default();
+    let messaging_paused = is_outbound_messaging_paused(db)?;
     for message in due_messages(db)? {
+        if message.destination == PATIENT_MESSAGING_DESTINATION && messaging_paused {
+            run.skipped_paused += 1;
+            continue;
+        }
         let ready = db.in_transaction(|db| -> rusqlite::Result<bool> {
             match delivery_state(db, &message.id)? {
                 DeliveryState::Failed => {
@@ -239,17 +408,24 @@ pub fn run_outbox_once(
             continue;
         }
         match transport.send(&outbound(&message)) {
-            Ok(acknowledgement) => match acknowledge(db, &message, &acknowledgement) {
-                Ok(()) => run.acknowledged += 1,
-                Err(unrecorded) => {
-                    let note = format!("{ACKNOWLEDGEMENT_NOT_RECORDED}: {unrecorded:?}");
-                    run.keep_bookkeeping_result(message.id.clone(), Err(unrecorded));
-                    run.keep_bookkeeping_result(
-                        message.id.clone(),
-                        record_failure(db, &message, &note, DeliveryEvent::FailedDefinitely),
-                    );
+            Ok(acknowledgement) => {
+                let recorded = if message.destination == PATIENT_MESSAGING_DESTINATION {
+                    acknowledge_patient_message(db, &message)
+                } else {
+                    acknowledge(db, &message, &acknowledgement)
+                };
+                match recorded {
+                    Ok(()) => run.acknowledged += 1,
+                    Err(unrecorded) => {
+                        let note = format!("{ACKNOWLEDGEMENT_NOT_RECORDED}: {unrecorded:?}");
+                        run.keep_bookkeeping_result(message.id.clone(), Err(unrecorded));
+                        run.keep_bookkeeping_result(
+                            message.id.clone(),
+                            record_failure(db, &message, &note, DeliveryEvent::FailedDefinitely),
+                        );
+                    }
                 }
-            },
+            }
             Err(failure) => {
                 run.failed += 1;
                 run.keep_bookkeeping_result(
@@ -372,9 +548,13 @@ pub fn store_inbox(db: &Db, message: &NewInboxMessage) -> rusqlite::Result<Store
 
 fn due_messages(db: &Db) -> rusqlite::Result<Vec<PendingMessage>> {
     let mut statement = db.conn().prepare(&format!(
-        "SELECT id, json_extract(payload, '$.claim_id'), payload FROM outbox_message \
-         WHERE destination = ?1 AND kind = ?2 AND delivery_state IN ('{pending}', '{failed}') \
-           AND (next_attempt_at IS NULL OR next_attempt_at <= ?3) \
+        "SELECT id, destination, \
+                CASE WHEN destination = ?1 THEN json_extract(payload, '$.claim_id') ELSE NULL END, \
+                payload \
+         FROM outbox_message \
+         WHERE ((destination = ?1 AND kind = ?2) OR destination = ?3) \
+           AND delivery_state IN ('{pending}', '{failed}') \
+           AND (next_attempt_at IS NULL OR next_attempt_at <= ?4) \
          ORDER BY created_at, id",
         pending = DeliveryState::Pending.as_str(),
         failed = DeliveryState::Failed.as_str(),
@@ -384,13 +564,15 @@ fn due_messages(db: &Db) -> rusqlite::Result<Vec<PendingMessage>> {
             params![
                 CLEARINGHOUSE_DESTINATION,
                 CLAIM_SUBMISSION_KIND,
+                PATIENT_MESSAGING_DESTINATION,
                 SqlInstant(db.now_utc())
             ],
             |row| {
                 Ok(PendingMessage {
                     id: row.get(0)?,
-                    claim_id: row.get(1)?,
-                    payload: row.get(2)?,
+                    destination: row.get(1)?,
+                    claim_id: row.get(2)?,
+                    payload: row.get(3)?,
                 })
             },
         )?
@@ -411,7 +593,7 @@ pub(crate) fn acknowledge_claim_outbox(
     reference: &str,
 ) -> Result<(), CommandError> {
     let message = db.conn().query_row(
-        "SELECT id, json_extract(payload, '$.claim_id'), payload FROM outbox_message \
+        "SELECT id, destination, json_extract(payload, '$.claim_id'), payload FROM outbox_message \
          WHERE destination = ?1 AND kind = ?2 \
            AND json_extract(payload, '$.claim_id') = ?3 \
            AND delivery_state = ?4 \
@@ -425,8 +607,9 @@ pub(crate) fn acknowledge_claim_outbox(
         |row| {
             Ok(PendingMessage {
                 id: row.get(0)?,
-                claim_id: row.get(1)?,
-                payload: row.get(2)?,
+                destination: row.get(1)?,
+                claim_id: row.get(2)?,
+                payload: row.get(3)?,
             })
         },
     )?;
@@ -439,11 +622,46 @@ pub(crate) fn acknowledge_claim_outbox(
     )
 }
 
+fn acknowledge_patient_message(db: &Db, message: &PendingMessage) -> Result<(), CommandError> {
+    let key = format!("outbox-{}-acknowledged", message.id);
+    commands::run_as_system(
+        db,
+        ACKNOWLEDGE_PATIENT_MESSAGE,
+        &key,
+        &sha256_hex(key.as_bytes()),
+        |db, request, command_id| -> Result<String, rusqlite::Error> {
+            apply_delivery_event(db, &message.id, DeliveryEvent::SentOk)?;
+            db.conn().execute(
+                "UPDATE outbox_message \
+                 SET attempts = attempts + 1, sent_at = ?1, last_error = NULL, \
+                     next_attempt_at = NULL \
+                 WHERE id = ?2",
+                params![SqlInstant(db.now_utc()), message.id],
+            )?;
+            commands::audit_success(
+                db,
+                request,
+                ACKNOWLEDGE_PATIENT_MESSAGE,
+                OUTBOX_MESSAGE_TABLE,
+                &message.id,
+                None,
+                command_id,
+            )?;
+            Ok(message.id.clone())
+        },
+    )
+    .map(|_| ())
+}
+
 fn acknowledge(
     db: &Db,
     message: &PendingMessage,
     acknowledgement: &Acknowledgement,
 ) -> Result<(), CommandError> {
+    let claim_id = message
+        .claim_id
+        .as_deref()
+        .ok_or(CommandError::Database(rusqlite::Error::InvalidQuery))?;
     let key = format!("outbox-{}-acknowledged", message.id);
     commands::run_as_system(
         db,
@@ -454,7 +672,7 @@ fn acknowledge(
             let event_id = claims::append_acknowledged(
                 db,
                 request,
-                &message.claim_id,
+                claim_id,
                 &message.id,
                 &acknowledgement.reference,
                 command_id,
@@ -734,6 +952,12 @@ pub enum MessagingError {
         preferred: CommunicationChannel,
     },
     EmptyPayload,
+    DuplicateMessageSuppressed {
+        existing_outbox_id: String,
+        dedup_key: String,
+        window_minutes: i64,
+    },
+    InvalidDedupWindow,
     Zone(ZoneError),
     Database(rusqlite::Error),
 }
@@ -1044,6 +1268,15 @@ pub fn queue_patient_message(
     request: &CommandRequest,
     message: &NewPatientMessage,
 ) -> Result<String, CommandError> {
+    queue_patient_message_with_dedup(db, request, message, None)
+}
+
+pub fn queue_patient_message_with_dedup(
+    db: &Db,
+    request: &CommandRequest,
+    message: &NewPatientMessage,
+    explicit_dedup_key: Option<&str>,
+) -> Result<String, CommandError> {
     let patient_id = patients::patient_of_person(db, message.person_id)?;
     commands::run_refusable(
         db,
@@ -1051,7 +1284,9 @@ pub fn queue_patient_message(
         request,
         EDIT,
         patient_id.as_deref(),
-        |db, command_id| write_patient_message(db, request, message, command_id),
+        |db, command_id| {
+            write_patient_message_with_dedup(db, request, message, explicit_dedup_key, command_id)
+        },
     )
 }
 
@@ -1061,18 +1296,91 @@ pub(crate) fn write_patient_message(
     message: &NewPatientMessage,
     command_id: &str,
 ) -> Result<String, MessagingError> {
+    write_patient_message_with_dedup(db, request, message, None, command_id)
+}
+
+fn compute_dedup_key(
+    message: &NewPatientMessage,
+    payload: &str,
+    explicit_dedup_key: Option<&str>,
+) -> String {
+    if let Some(custom) = explicit_dedup_key
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        return format!("custom:{custom}");
+    }
+    sha256_hex(
+        format!(
+            "{}\0{}\0{}\0{}",
+            message.person_id,
+            message.channel.as_str(),
+            message.purpose.as_str(),
+            payload,
+        )
+        .as_bytes(),
+    )
+}
+
+fn write_patient_message_with_dedup(
+    db: &Db,
+    request: &CommandRequest,
+    message: &NewPatientMessage,
+    explicit_dedup_key: Option<&str>,
+    command_id: &str,
+) -> Result<String, MessagingError> {
     check_message_allowed(db, message.person_id, message.channel, message.purpose)?;
     let payload = message.payload.trim();
     if payload.is_empty() {
         return Err(MessagingError::EmptyPayload);
     }
+    let dedup_key = compute_dedup_key(message, payload, explicit_dedup_key);
+    let window_minutes: i64 = db
+        .conn()
+        .query_row(
+            "SELECT outbound_messaging_dedup_window_minutes FROM practice LIMIT 1",
+            [],
+            |row| row.get(0),
+        )
+        .optional()?
+        .unwrap_or(60);
+    if window_minutes > 0 {
+        let cutoff = db.now_utc() - Duration::minutes(window_minutes);
+        if let Some(existing_outbox_id) = db
+            .conn()
+            .query_row(
+                "SELECT id FROM outbox_message \
+                 WHERE destination = ?1 AND dedup_key = ?2 \
+                   AND created_at >= ?3 \
+                   AND delivery_state IN (?4, ?5, ?6) \
+                 ORDER BY created_at DESC, id DESC LIMIT 1",
+                params![
+                    PATIENT_MESSAGING_DESTINATION,
+                    dedup_key,
+                    SqlInstant(cutoff),
+                    DeliveryState::Pending.as_str(),
+                    DeliveryState::Sent.as_str(),
+                    DeliveryState::Unknown.as_str(),
+                ],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?
+        {
+            return Err(MessagingError::DuplicateMessageSuppressed {
+                existing_outbox_id,
+                dedup_key,
+                window_minutes,
+            });
+        }
+    }
     let kind = format!("{}:{}", message.channel.as_str(), message.purpose.as_str());
-    let outbox_id = enqueue(
+    let outbox_id = enqueue_with_dedup(
         db,
         command_id,
         PATIENT_MESSAGING_DESTINATION,
         &kind,
         payload,
+        Some(&dedup_key),
     )?;
     let patient_id = patients::patient_of_person(db, message.person_id)?;
     commands::audit_success(

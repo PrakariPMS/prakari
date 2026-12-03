@@ -10,7 +10,7 @@ use super::{ApiError, AppState, Authenticated, payload_hash, refusal};
 use crate::payload::{
     ApiClientActionRequest, ApiClientPayload, ApiClientRevokedPayload, CreateApiClientRequest,
     CreatedApiClientPayload, IntegrationActionRequest, IntegrationPayload, IntegrationRerunPayload,
-    IntegrationStatePayload,
+    IntegrationStatePayload, OutboundMessagingStatusPayload, SetOutboundMessagingPauseRequest,
 };
 
 pub(super) async fn read_api_clients(
@@ -282,6 +282,62 @@ fn integration_failure(failure: CommandError) -> ApiError {
             ),
             IntegrationError::Database(err) => ApiError::internal(err),
         },
+        CommandError::Messaging(prakari::messaging::MessagingError::InvalidDedupWindow) => refusal(
+            "invalid_dedup_window",
+            "Duplicate-send window must be between 0 and 10080 minutes.",
+        ),
         other => ApiError::internal(other),
     }
+}
+
+pub(super) async fn read_outbound_messaging_pause(
+    State(app): State<AppState>,
+    caller: Authenticated,
+) -> Result<Json<OutboundMessagingStatusPayload>, ApiError> {
+    let status = app
+        .store
+        .call(move |db| {
+            let reader = Reader {
+                user_id: &caller.user_id,
+            };
+            prakari::messaging::outbound_messaging_status(db, &reader)
+                .map(OutboundMessagingStatusPayload::from)
+                .map_err(integration_failure)
+        })
+        .await
+        .map_err(ApiError::internal)??;
+    Ok(Json(status))
+}
+
+pub(super) async fn put_outbound_messaging_pause(
+    State(app): State<AppState>,
+    caller: Authenticated,
+    body: Result<Json<SetOutboundMessagingPauseRequest>, JsonRejection>,
+) -> Result<Json<OutboundMessagingStatusPayload>, ApiError> {
+    let Json(body) = body.map_err(|_| ApiError::MalformedBody)?;
+    if body.idempotency_key.trim().is_empty() {
+        return Err(ApiError::EmptyIdempotencyKey);
+    }
+    let hash = payload_hash(&body)?;
+    let status = app
+        .store
+        .call(move |db| {
+            let request = CommandRequest {
+                user_id: &caller.user_id,
+                idempotency_key: &body.idempotency_key,
+                request_hash: &hash,
+            };
+            prakari::messaging::set_outbound_messaging_pause(
+                db,
+                &request,
+                body.paused,
+                body.reason.as_deref(),
+                body.dedup_window_minutes,
+            )
+            .map(OutboundMessagingStatusPayload::from)
+            .map_err(integration_failure)
+        })
+        .await
+        .map_err(ApiError::internal)??;
+    Ok(Json(status))
 }

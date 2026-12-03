@@ -1285,3 +1285,7 @@ export type SetOfficeBillingConfigRequest = { idempotency_key: string, billing_n
 export type PlanOfficeFeeSchedulePayload = { insurance_plan_id: string, office_id: string, allowed_fee_schedule_id: string, };
 
 export type SetPlanOfficeFeeScheduleRequest = { idempotency_key: string, insurance_plan_id: string, office_id: string, allowed_fee_schedule_id: string | null, };
+
+export type OutboundMessagingStatusPayload = { paused: boolean, reason: string | null, paused_at: string | null, paused_by: string | null, dedup_window_minutes: number, pending_count: number, };
+
+export type SetOutboundMessagingPauseRequest = { idempotency_key: string, paused: boolean, reason: string | null, dedup_window_minutes: number | null, };

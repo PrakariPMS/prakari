@@ -1,16 +1,27 @@
 <script lang="ts">
-  import type { IntegrationPayload } from './api/types';
+  import type { IntegrationPayload, OutboundMessagingStatusPayload } from './api/types';
 
   type Props = {
     integrations: readonly IntegrationPayload[];
+    outboundMessaging?: OutboundMessagingStatusPayload | null;
     highlightedId: string | null;
     onclose: () => void;
     onhighlight: (id: string) => void;
     onrerun: (integration: IntegrationPayload) => void;
     ontogglepause: (integration: IntegrationPayload) => void;
+    ontoggleoutboundpause?: (paused: boolean) => void;
   };
 
-  let { integrations, highlightedId, onclose, onhighlight, onrerun, ontogglepause }: Props = $props();
+  let {
+    integrations,
+    outboundMessaging = null,
+    highlightedId,
+    onclose,
+    onhighlight,
+    onrerun,
+    ontogglepause,
+    ontoggleoutboundpause,
+  }: Props = $props();
 
   const selected = $derived(
     integrations.find((item) => item.id === highlightedId) ?? integrations[0] ?? null,
@@ -48,6 +59,37 @@
     </div>
 
     <div class="body-scroll">
+      {#if outboundMessaging !== null}
+        <section
+          class="outbound-banner"
+          class:paused={outboundMessaging.paused}
+          data-testid="outbound-messaging-banner"
+          data-paused={outboundMessaging.paused ? 'true' : 'false'}
+          role={outboundMessaging.paused ? 'alert' : 'status'}
+        >
+          <div class="outbound-info">
+            <strong data-testid="outbound-messaging-state">
+              {outboundMessaging.paused
+                ? 'Outbound patient messaging paused'
+                : 'Outbound patient messaging active'}
+            </strong>
+            <span class="muted" data-testid="outbound-messaging-detail">
+              {outboundMessaging.pending_count} pending · {outboundMessaging.dedup_window_minutes} min duplicate guard{#if outboundMessaging.paused && outboundMessaging.reason} · {outboundMessaging.reason}{/if}
+            </span>
+          </div>
+          {#if ontoggleoutboundpause}
+            <button
+              type="button"
+              class="action"
+              class:primary={outboundMessaging.paused}
+              data-testid="outbound-messaging-toggle"
+              onclick={() => ontoggleoutboundpause(!outboundMessaging.paused)}
+            >
+              {outboundMessaging.paused ? 'Resume messaging' : 'Pause messaging'}
+            </button>
+          {/if}
+        </section>
+      {/if}
       {#if integrations.length === 0}
         <p class="muted" data-testid="integrations-empty">No integrations are configured.</p>
       {:else}
@@ -331,6 +373,30 @@
     background: var(--accent);
     border-color: var(--accent);
     color: var(--on-accent);
+  }
+
+  .outbound-banner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-3);
+    padding: var(--space-2) var(--space-3);
+    margin-bottom: var(--space-3);
+    border: 1px solid var(--hairline);
+    border-radius: 8px;
+    background: var(--bg);
+    font-size: var(--text-sm);
+  }
+
+  .outbound-banner.paused {
+    border-color: var(--warn-ink);
+    background: var(--warn-bg);
+  }
+
+  .outbound-info {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
   }
 
   .foot {

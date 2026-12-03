@@ -35,6 +35,8 @@
     createApiClient,
     listApiClients,
     listIntegrations,
+    readOutboundMessagingPause,
+    setOutboundMessagingPause,
     pauseIntegration,
     rerunIntegration,
     resumeIntegration,
@@ -375,7 +377,7 @@
   } from './lib/tasksCardState';
   import { TaskFlowStopped } from './lib/menu/tasks';
   import { failureText } from './lib/failureText';
-  import type { ApiClientPayload, AppointmentPayload, BatchActionSpecPayload, BreakglassReviewPayload, CreatedApiClientPayload, DaySheetPayload, FamilyStatementPayload, GlobalAutomationStatusPayload, IntegrationPayload, LedgerPayload, ModeKind, OfficePayload, PatientClaimsPayload, PatientFormsPayload, PerioExamVersionsPayload, PracticeExportPayload, RecordBundlePayload, ReportIndexEntryPayload, RegistrationPayload, RulePackImportPreviewPayload, RulePackImportResultPayload, SavedWorklistPayload, SessionPayload, StaffTaskPayload, TakePaymentRequest, WaitlistBoardPayload, WaitlistEntryPayload, WaitlistOfferPayload, WebIntakeRequestPayload, WorkflowAlertPayload, WorkflowApprovalPayload, WorkflowRulePayload, WorkflowRuleVersionPayload, WorkflowRunPayload, WorklistBatchTargetPayload } from './lib/api/types';
+  import type { ApiClientPayload, AppointmentPayload, BatchActionSpecPayload, BreakglassReviewPayload, CreatedApiClientPayload, DaySheetPayload, FamilyStatementPayload, GlobalAutomationStatusPayload, IntegrationPayload, LedgerPayload, ModeKind, OfficePayload, OutboundMessagingStatusPayload, PatientClaimsPayload, PatientFormsPayload, PerioExamVersionsPayload, PracticeExportPayload, RecordBundlePayload, ReportIndexEntryPayload, RegistrationPayload, RulePackImportPreviewPayload, RulePackImportResultPayload, SavedWorklistPayload, SessionPayload, StaffTaskPayload, TakePaymentRequest, WaitlistBoardPayload, WaitlistEntryPayload, WaitlistOfferPayload, WebIntakeRequestPayload, WorkflowAlertPayload, WorkflowApprovalPayload, WorkflowRulePayload, WorkflowRuleVersionPayload, WorkflowRunPayload, WorklistBatchTargetPayload } from './lib/api/types';
   import { watchIdle, type IdleWatcher } from './lib/idle';
   import LockScreen from './lib/LockScreen.svelte';
   import { clockSkewNotice, displayName, onServerNoted, serverNow, shiftDate, todayIn } from './lib/time';
@@ -1604,6 +1606,7 @@
 
   type IntegrationsView = {
     integrations: IntegrationPayload[];
+    outboundMessaging: OutboundMessagingStatusPayload | null;
     highlightedId: string | null;
   };
 
@@ -3982,13 +3985,17 @@
     stepIntegrations({ type: 'open' });
     const token = integrationsCard.token;
     try {
-      const items = await listIntegrations();
+      const [items, outboundMessaging] = await Promise.all([
+        listIntegrations(),
+        readOutboundMessagingPause().catch(() => null),
+      ]);
       if (!isLive(integrationsCard, token)) return;
       stepIntegrations({
         type: 'loaded',
         token,
         view: {
           integrations: items,
+          outboundMessaging,
           highlightedId: defaultIntegrationHighlight(items, null),
         },
       });
@@ -4046,6 +4053,7 @@
         token,
         view: {
           integrations: items,
+          outboundMessaging: shown.outboundMessaging,
           highlightedId: defaultIntegrationHighlight(items, shown.highlightedId),
         },
       });
@@ -4081,7 +4089,44 @@
         token,
         view: {
           integrations: items,
+          outboundMessaging: shown.outboundMessaging,
           highlightedId: defaultIntegrationHighlight(items, shown.highlightedId),
+        },
+      });
+    } catch (error) {
+      if (isLive(integrationsCard, token)) reportFailure(error);
+    } finally {
+      integrationsCard = release(integrationsCard, token);
+    }
+  }
+
+  async function toggleOutboundMessagingPause(paused: boolean): Promise<void> {
+    const shown = integrationsView;
+    if (shown === null) return;
+    const posting = beginPost(integrationsCard);
+    if (posting === null) return;
+    integrationsCard = posting;
+    const token = posting.token;
+    registrationToast = null;
+    try {
+      const outboundMessaging = await setOutboundMessagingPause({
+        idempotency_key: newIdempotencyKey(),
+        paused,
+        reason: paused ? 'Paused from Integrations' : null,
+        dedup_window_minutes: null,
+      });
+      if (!isLive(integrationsCard, token)) return;
+      showRegistrationToast(
+        outboundMessaging.paused
+          ? 'Paused outbound patient messaging'
+          : 'Resumed outbound patient messaging',
+      );
+      stepIntegrations({
+        type: 'settled',
+        token,
+        view: {
+          ...shown,
+          outboundMessaging,
         },
       });
     } catch (error) {
@@ -5786,6 +5831,7 @@
 {#if integrationsView !== null}
   <IntegrationsCard
     integrations={integrationsView.integrations}
+    outboundMessaging={integrationsView.outboundMessaging}
     highlightedId={integrationsView.highlightedId}
     onclose={() => {
       if (!isPosting(integrationsCard)) closeIntegrations();
@@ -5793,6 +5839,7 @@
     onhighlight={highlightIntegration}
     onrerun={(item) => void rerunSelectedIntegration(item)}
     ontogglepause={(item) => void togglePauseSelectedIntegration(item)}
+    ontoggleoutboundpause={(paused) => void toggleOutboundMessagingPause(paused)}
   />
 {/if}
 

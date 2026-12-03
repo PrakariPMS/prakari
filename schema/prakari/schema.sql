@@ -25,7 +25,14 @@ CREATE TABLE practice (
   long_visit_deposit_cents          INTEGER NOT NULL DEFAULT 0
                                     CHECK (long_visit_deposit_cents >= 0),
   forbid_delete_finalized_perio     INTEGER NOT NULL DEFAULT 0
-                                    CHECK (forbid_delete_finalized_perio IN (0, 1))
+                                    CHECK (forbid_delete_finalized_perio IN (0, 1)),
+  outbound_messaging_paused         INTEGER NOT NULL DEFAULT 0
+                                    CHECK (outbound_messaging_paused IN (0, 1)),
+  outbound_messaging_paused_reason  TEXT,
+  outbound_messaging_paused_at      TEXT,
+  outbound_messaging_paused_by      TEXT REFERENCES user (id),
+  outbound_messaging_dedup_window_minutes  INTEGER NOT NULL DEFAULT 60
+                                    CHECK (outbound_messaging_dedup_window_minutes >= 0)
 ) STRICT, WITHOUT ROWID;
 
 CREATE TRIGGER practice_singleton_insert
@@ -2574,6 +2581,7 @@ CREATE TABLE outbox_message (
   destination      TEXT NOT NULL,
   kind             TEXT NOT NULL,
   payload          TEXT NOT NULL,
+  dedup_key        TEXT,
   created_at       TEXT NOT NULL,
   delivery_state   TEXT NOT NULL DEFAULT 'pending' CHECK (delivery_state IN ('pending', 'sent', 'failed', 'unknown')),
   attempts         INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0),
@@ -2582,6 +2590,8 @@ CREATE TABLE outbox_message (
   last_error       TEXT
 ) STRICT, WITHOUT ROWID;
 CREATE INDEX outbox_message_command ON outbox_message (command_id);
+CREATE INDEX outbox_message_dedup ON outbox_message (destination, dedup_key, created_at)
+  WHERE dedup_key IS NOT NULL;
 
 CREATE TABLE inbox_message (
   id                    TEXT PRIMARY KEY,

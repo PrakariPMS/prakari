@@ -1945,6 +1945,9 @@ fn read_calls() -> Vec<(&'static str, ReadCall)> {
         ("list_integrations", |books, reader| {
             prakari::integrations::list_integrations(&books.db, reader).map(drop)
         }),
+        ("outbound_messaging_status", |books, reader| {
+            prakari::messaging::outbound_messaging_status(&books.db, reader).map(drop)
+        }),
         ("office_clock_status", |books, reader| {
             prakari::offline_clock::office_clock_status(
                 &books.db,

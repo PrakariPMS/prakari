@@ -493,6 +493,16 @@ fn messaging_refusal(failure: MessagingError) -> ApiError {
             ),
         ),
         MessagingError::EmptyPayload => refusal("empty_payload", "Enter a message payload."),
+        MessagingError::DuplicateMessageSuppressed { window_minutes, .. } => outreach_refusal(
+            "duplicate_message_suppressed",
+            format!(
+                "A duplicate message was already queued within the last {window_minutes} minutes."
+            ),
+        ),
+        MessagingError::InvalidDedupWindow => refusal(
+            "invalid_dedup_window",
+            "Duplicate-send window must be between 0 and 10080 minutes.",
+        ),
         MessagingError::Zone(_) | MessagingError::Database(_) => ApiError::internal(failure),
     }
 }

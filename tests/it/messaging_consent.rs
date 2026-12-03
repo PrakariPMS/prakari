@@ -2376,3 +2376,254 @@ fn deceased_person_is_excluded_from_schedule_calls_short_notice_and_unscheduled_
             .any(|row| row.patient_id.as_deref() == Some(living_patient.as_str()))
     );
 }
+
+struct RecordingTransport {
+    sent: std::cell::RefCell<Vec<String>>,
+}
+
+impl RecordingTransport {
+    fn new() -> Self {
+        Self {
+            sent: std::cell::RefCell::new(Vec::new()),
+        }
+    }
+
+    fn sent_ids(&self) -> Vec<String> {
+        self.sent.borrow().clone()
+    }
+}
+
+impl prakari::messaging::ClearinghouseTransport for RecordingTransport {
+    fn send(
+        &self,
+        message: &prakari::messaging::OutboundMessage,
+    ) -> Result<prakari::messaging::Acknowledgement, prakari::messaging::TransportError> {
+        self.sent
+            .borrow_mut()
+            .push(message.outbox_message_id.clone());
+        Ok(prakari::messaging::Acknowledgement {
+            reference: format!("ACK-{}", message.outbox_message_id),
+        })
+    }
+}
+
+#[test]
+fn outbound_messaging_pause_halts_patient_messages_while_clearinghouse_dispatches_and_resume_drains_pending()
+ {
+    let books = books();
+    let actor = Reader {
+        user_id: PRAKARI_ACTOR,
+    };
+    let initial = messaging::outbound_messaging_status(&books.db, &actor).unwrap();
+    assert!(!initial.paused);
+    assert_eq!(initial.dedup_window_minutes, 60);
+    assert_eq!(initial.pending_count, 0);
+
+    messaging::record_messaging_consent(
+        &books.db,
+        &request("consent-sms-pause", "consent-sms-pause"),
+        &NewMessagingConsent {
+            person_id: &books.person_id,
+            channel: MessagingChannel::Sms,
+            purpose: MessagingPurpose::AppointmentReminders,
+            status: ConsentStatus::Granted,
+            source: ConsentSource::WebForm,
+        },
+    )
+    .unwrap();
+
+    let patient_outbox_id = messaging::queue_patient_message(
+        &books.db,
+        &request("queue-pause-1", "queue-pause-1"),
+        &NewPatientMessage {
+            person_id: &books.person_id,
+            channel: MessagingChannel::Sms,
+            purpose: MessagingPurpose::AppointmentReminders,
+            payload: "Reminder: cleaning tomorrow at 9 AM.",
+        },
+    )
+    .unwrap();
+
+    let paused = messaging::set_outbound_messaging_pause(
+        &books.db,
+        &request("pause-outbound", "pause-outbound"),
+        true,
+        Some("Carrier maintenance"),
+        None,
+    )
+    .unwrap();
+    assert!(paused.paused);
+    assert_eq!(paused.reason.as_deref(), Some("Carrier maintenance"));
+    assert_eq!(paused.paused_by.as_deref(), Some(PRAKARI_ACTOR));
+    assert!(paused.paused_at.is_some());
+    assert_eq!(paused.pending_count, 1);
+
+    let transport = RecordingTransport::new();
+    let paused_run = messaging::run_outbox_once(&books.db, &transport).unwrap();
+    assert_eq!(paused_run.acknowledged, 0);
+    assert_eq!(paused_run.failed, 0);
+    assert_eq!(paused_run.skipped_paused, 1);
+    assert!(transport.sent_ids().is_empty());
+
+    let state_while_paused: String = books
+        .db
+        .conn()
+        .query_row(
+            "SELECT delivery_state FROM outbox_message WHERE id = ?1",
+            [&patient_outbox_id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(state_while_paused, "pending");
+
+    let resumed = messaging::set_outbound_messaging_pause(
+        &books.db,
+        &request("resume-outbound", "resume-outbound"),
+        false,
+        None,
+        None,
+    )
+    .unwrap();
+    assert!(!resumed.paused);
+    assert!(resumed.reason.is_none());
+    assert_eq!(resumed.pending_count, 1);
+
+    let resumed_run = messaging::run_outbox_once(&books.db, &transport).unwrap();
+    assert_eq!(resumed_run.acknowledged, 1);
+    assert_eq!(resumed_run.skipped_paused, 0);
+    assert_eq!(transport.sent_ids(), vec![patient_outbox_id.clone()]);
+
+    let state_after_resume: String = books
+        .db
+        .conn()
+        .query_row(
+            "SELECT delivery_state FROM outbox_message WHERE id = ?1",
+            [&patient_outbox_id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(state_after_resume, "sent");
+
+    let after = messaging::outbound_messaging_status(&books.db, &actor).unwrap();
+    assert_eq!(after.pending_count, 0);
+}
+
+#[test]
+fn duplicate_send_window_suppresses_identical_and_keyed_messages_with_audit_and_allows_after_cooldown()
+ {
+    let mut books = books();
+    messaging::record_messaging_consent(
+        &books.db,
+        &request("consent-dedup", "consent-dedup"),
+        &NewMessagingConsent {
+            person_id: &books.person_id,
+            channel: MessagingChannel::Email,
+            purpose: MessagingPurpose::AppointmentReminders,
+            status: ConsentStatus::Granted,
+            source: ConsentSource::WebForm,
+        },
+    )
+    .unwrap();
+
+    let first_id = messaging::queue_patient_message(
+        &books.db,
+        &request("dedup-first", "dedup-first"),
+        &NewPatientMessage {
+            person_id: &books.person_id,
+            channel: MessagingChannel::Email,
+            purpose: MessagingPurpose::AppointmentReminders,
+            payload: "Confirming your Thursday visit at 10 AM.",
+        },
+    )
+    .unwrap();
+
+    let refused_before = audit_count_for(&books, "queue_patient_message", "failed");
+    let duplicate = messaging::queue_patient_message(
+        &books.db,
+        &request("dedup-second-distinct-key", "dedup-second-distinct-key"),
+        &NewPatientMessage {
+            person_id: &books.person_id,
+            channel: MessagingChannel::Email,
+            purpose: MessagingPurpose::AppointmentReminders,
+            payload: "Confirming your Thursday visit at 10 AM.",
+        },
+    );
+    assert!(matches!(
+        duplicate,
+        Err(CommandError::Messaging(
+            MessagingError::DuplicateMessageSuppressed {
+                ref existing_outbox_id,
+                window_minutes: 60,
+                ..
+            }
+        )) if existing_outbox_id == &first_id
+    ));
+    assert_eq!(
+        audit_count_for(&books, "queue_patient_message", "failed"),
+        refused_before + 1
+    );
+
+    let different_payload = messaging::queue_patient_message(
+        &books.db,
+        &request("dedup-different-payload", "dedup-different-payload"),
+        &NewPatientMessage {
+            person_id: &books.person_id,
+            channel: MessagingChannel::Email,
+            purpose: MessagingPurpose::AppointmentReminders,
+            payload: "Updated time: Thursday visit at 11 AM.",
+        },
+    )
+    .unwrap();
+    assert_ne!(different_payload, first_id);
+
+    let keyed_first = messaging::queue_patient_message_with_dedup(
+        &books.db,
+        &request("dedup-keyed-1", "dedup-keyed-1"),
+        &NewPatientMessage {
+            person_id: &books.person_id,
+            channel: MessagingChannel::Email,
+            purpose: MessagingPurpose::AppointmentReminders,
+            payload: "Reminder copy A",
+        },
+        Some("appt-123:24h"),
+    )
+    .unwrap();
+    let keyed_dup = messaging::queue_patient_message_with_dedup(
+        &books.db,
+        &request("dedup-keyed-2", "dedup-keyed-2"),
+        &NewPatientMessage {
+            person_id: &books.person_id,
+            channel: MessagingChannel::Email,
+            purpose: MessagingPurpose::AppointmentReminders,
+            payload: "Reminder copy B with same dedup key",
+        },
+        Some("appt-123:24h"),
+    );
+    assert!(matches!(
+        keyed_dup,
+        Err(CommandError::Messaging(
+            MessagingError::DuplicateMessageSuppressed {
+                ref existing_outbox_id,
+                ..
+            }
+        )) if existing_outbox_id == &keyed_first
+    ));
+
+    books.db.set_clock(Clock::Fixed(
+        (books.db.now_utc() + Duration::minutes(61))
+            .and_utc()
+            .fixed_offset(),
+    ));
+    let after_window = messaging::queue_patient_message(
+        &books.db,
+        &request("dedup-after-window", "dedup-after-window"),
+        &NewPatientMessage {
+            person_id: &books.person_id,
+            channel: MessagingChannel::Email,
+            purpose: MessagingPurpose::AppointmentReminders,
+            payload: "Confirming your Thursday visit at 10 AM.",
+        },
+    )
+    .unwrap();
+    assert_ne!(after_window, first_id);
+}

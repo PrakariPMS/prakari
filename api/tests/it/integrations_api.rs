@@ -830,3 +830,105 @@ async fn integrations_routes_surface_last_success_alerts_unsynced_records_and_re
     assert!(recovered["unsynced_records"].as_array().unwrap().is_empty());
     assert!(recovered["active_alerts"].as_array().unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn outbound_messaging_pause_endpoint_enforces_setup_office_persists_state_and_rejects_unknown_fields()
+ {
+    let store = startup::every_day_demo_store().unwrap();
+    let app = router(AppState::new(store.clone(), Mode::Demo), None);
+
+    let owner_id = store
+        .call(|db| prakari::users::owner_user_id(db).unwrap().unwrap())
+        .await
+        .unwrap();
+    let owner_cookie = sign_in_demo(&app, &owner_id).await;
+    let front_desk_cookie = sign_in_demo(&app, DEMO_STOCK_FRONT_DESK_USER_ID).await;
+
+    let denied_get = send(
+        &app,
+        get_with(
+            "/api/messaging/outbound-pause",
+            Some(("cookie", &front_desk_cookie)),
+        ),
+    )
+    .await;
+    assert_eq!(denied_get.status, StatusCode::FORBIDDEN);
+
+    let initial = send(
+        &app,
+        get_with(
+            "/api/messaging/outbound-pause",
+            Some(("cookie", &owner_cookie)),
+        ),
+    )
+    .await;
+    assert_eq!(initial.status, StatusCode::OK);
+    assert_eq!(initial.json()["paused"], json!(false));
+    assert_eq!(initial.json()["dedup_window_minutes"], json!(60));
+
+    let put_pause = send(
+        &app,
+        Request::builder()
+            .method(Method::PUT)
+            .uri("/api/messaging/outbound-pause")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header("cookie", &owner_cookie)
+            .body(Body::from(
+                json!({
+                    "idempotency_key": "http-pause-outbound-1",
+                    "paused": true,
+                    "reason": "Testing emergency stop",
+                    "dedup_window_minutes": 90
+                })
+                .to_string(),
+            ))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(put_pause.status, StatusCode::OK);
+    assert_eq!(put_pause.json()["paused"], json!(true));
+    assert_eq!(put_pause.json()["reason"], json!("Testing emergency stop"));
+    assert_eq!(put_pause.json()["dedup_window_minutes"], json!(90));
+
+    let unknown_field = send(
+        &app,
+        Request::builder()
+            .method(Method::PUT)
+            .uri("/api/messaging/outbound-pause")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header("cookie", &owner_cookie)
+            .body(Body::from(
+                json!({
+                    "idempotency_key": "http-pause-unknown",
+                    "paused": false,
+                    "unexpected": true
+                })
+                .to_string(),
+            ))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(unknown_field.status, StatusCode::BAD_REQUEST);
+
+    let put_resume = send(
+        &app,
+        Request::builder()
+            .method(Method::PUT)
+            .uri("/api/messaging/outbound-pause")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header("cookie", &owner_cookie)
+            .body(Body::from(
+                json!({
+                    "idempotency_key": "http-resume-outbound-1",
+                    "paused": false,
+                    "dedup_window_minutes": 60
+                })
+                .to_string(),
+            ))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(put_resume.status, StatusCode::OK);
+    assert_eq!(put_resume.json()["paused"], json!(false));
+    assert_eq!(put_resume.json()["dedup_window_minutes"], json!(60));
+}

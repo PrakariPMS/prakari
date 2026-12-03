@@ -122,7 +122,8 @@ use self::hosted_replication::read_hosted_replication_status;
 use self::hours::post_hours;
 use self::integrations::{
     post_api_client, post_pause_integration, post_rerun_integration, post_resume_integration,
-    post_revoke_api_client, read_api_clients, read_integrations,
+    post_revoke_api_client, put_outbound_messaging_pause, read_api_clients, read_integrations,
+    read_outbound_messaging_pause,
 };
 use self::lab_cases::{post_lab_case_patient_contact, post_lab_case_try_in};
 use self::labs::{post_lab, read_labs};
@@ -796,6 +797,10 @@ pub fn router(state: AppState, ui_directory: Option<PathBuf>) -> Router {
             post(post_revoke_api_client),
         )
         .route("/integrations", get(read_integrations))
+        .route(
+            "/messaging/outbound-pause",
+            get(read_outbound_messaging_pause).put(put_outbound_messaging_pause),
+        )
         .route(
             "/integrations/{integration_id}/rerun",
             post(post_rerun_integration),

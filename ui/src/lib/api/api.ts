@@ -68,6 +68,8 @@ import type {
   IntegrationPayload,
   IntegrationRerunPayload,
   IntegrationStatePayload,
+  OutboundMessagingStatusPayload,
+  SetOutboundMessagingPauseRequest,
   AcceptedWaitlistOfferPayload,
   AddWaitlistEntryRequest,
   AppointmentDepositPayload,
@@ -2591,6 +2593,19 @@ export function setPlanOfficeFeeSchedule(
   body: SetPlanOfficeFeeScheduleRequest,
 ): Promise<PlanOfficeFeeSchedulePayload> {
   return request<PlanOfficeFeeSchedulePayload>('/api/plan-office-fee-schedules', {
+    method: 'PUT',
+    body: JSON.stringify(body),
+  });
+}
+
+export function readOutboundMessagingPause(): Promise<OutboundMessagingStatusPayload> {
+  return request<OutboundMessagingStatusPayload>('/api/messaging/outbound-pause');
+}
+
+export function setOutboundMessagingPause(
+  body: SetOutboundMessagingPauseRequest,
+): Promise<OutboundMessagingStatusPayload> {
+  return request<OutboundMessagingStatusPayload>('/api/messaging/outbound-pause', {
     method: 'PUT',
     body: JSON.stringify(body),
   });

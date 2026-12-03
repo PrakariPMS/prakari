@@ -914,6 +914,8 @@ pub fn render() -> String {
         SetOfficeBillingConfigRequest::decl(&config),
         PlanOfficeFeeSchedulePayload::decl(&config),
         SetPlanOfficeFeeScheduleRequest::decl(&config),
+        crate::payload::OutboundMessagingStatusPayload::decl(&config),
+        crate::payload::SetOutboundMessagingPauseRequest::decl(&config),
     ];
     declarations
         .iter()

@@ -6963,3 +6963,42 @@ impl From<RecordedRefusal> for RecordedHipaaRefusalPayload {
         }
     }
 }
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+pub struct OutboundMessagingStatusPayload {
+    pub paused: bool,
+    pub reason: Option<String>,
+    pub paused_at: Option<String>,
+    pub paused_by: Option<String>,
+    #[ts(type = "number")]
+    pub dedup_window_minutes: i64,
+    #[ts(type = "number")]
+    pub pending_count: i64,
+}
+
+impl From<prakari::messaging::OutboundMessagingStatus> for OutboundMessagingStatusPayload {
+    fn from(status: prakari::messaging::OutboundMessagingStatus) -> Self {
+        OutboundMessagingStatusPayload {
+            paused: status.paused,
+            reason: status.reason,
+            paused_at: status
+                .paused_at
+                .map(|instant| instant.format("%Y-%m-%dT%H:%M:%SZ").to_string()),
+            paused_by: status.paused_by,
+            dedup_window_minutes: status.dedup_window_minutes,
+            pending_count: status.pending_count,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct SetOutboundMessagingPauseRequest {
+    pub idempotency_key: String,
+    pub paused: bool,
+    #[serde(default)]
+    pub reason: Option<String>,
+    #[serde(default)]
+    #[ts(type = "number | null")]
+    pub dedup_window_minutes: Option<i64>,
+}
