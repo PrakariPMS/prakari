@@ -1553,6 +1553,50 @@ fn collect_integration_sync_failures(
             allowed_actions: vec![ExceptionAction::OpenIntegrations],
         });
     }
+
+    let mut wf_stmt = db.conn().prepare(
+        "SELECT wr.id, wr.name, COUNT(*), MIN(r.started_at) \
+         FROM workflow_run r \
+         JOIN workflow_rule wr ON wr.id = r.rule_id \
+         WHERE r.status = ?1 \
+         GROUP BY wr.id, wr.name \
+         ORDER BY wr.id",
+    )?;
+    let wf_rows = wf_stmt
+        .query_map(
+            [prakari_rules::workflow_run_lifecycle::WorkflowRunState::Failed.as_str()],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, i64>(2)?,
+                    row.get::<_, Option<String>>(3)?,
+                ))
+            },
+        )?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for (rule_id, rule_name, fail_count, oldest_at) in wf_rows {
+        let anchor_day = oldest_at
+            .as_deref()
+            .and_then(|text| text.get(..10))
+            .and_then(parse_date)
+            .unwrap_or(today);
+        let age_days = (today - anchor_day).num_days().max(0);
+        out.push(ExceptionItem {
+            kind: ExceptionKind::IntegrationSyncFailures,
+            severity: ExceptionSeverity::Urgent,
+            summary: format!("Workflow rule '{rule_name}': {fail_count} failed run(s)"),
+            target_kind: ExceptionTargetKind::Integration,
+            target_id: rule_id,
+            office_id: None,
+            patient_id: None,
+            patient_name: None,
+            chart_id: None,
+            age_days,
+            count: fail_count,
+            allowed_actions: vec![ExceptionAction::OpenIntegrations],
+        });
+    }
     Ok(())
 }
 

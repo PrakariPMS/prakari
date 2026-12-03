@@ -1993,6 +1993,16 @@ fn read_calls() -> Vec<(&'static str, ReadCall)> {
         ("list_mcp_dead_letters", |books, reader| {
             prakari::mcp_events::list_mcp_dead_letters(&books.db, reader).map(drop)
         }),
+        ("list_workflow_runs", |books, reader| {
+            prakari::workflows::list_workflow_runs(&books.db, reader, None, 20).map(drop)
+        }),
+        ("get_workflow_run", |books, reader| {
+            prakari::workflows::get_workflow_run(&books.db, reader, MISSING_ID).map(drop)
+        }),
+        ("list_workflow_alerts", |books, reader| {
+            prakari::workflows::actions::list_workflow_alerts(&books.db, reader, None, None, true)
+                .map(drop)
+        }),
         ("list_patient_tasks", |books, reader| {
             prakari::tasks::list_patient_tasks(&books.db, reader, &books.patient_id, None).map(drop)
         }),

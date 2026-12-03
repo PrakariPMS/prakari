@@ -461,6 +461,8 @@ pub const PERMISSION_MAP: &[(&str, Permission)] = &[
     ("reopen_staff_task", Permission::PatientEdit),
     ("complete_staff_task", Permission::PatientEdit),
     ("cancel_staff_task", Permission::PatientEdit),
+    ("acknowledge_workflow_alert", Permission::PatientView),
+    ("dismiss_workflow_alert", Permission::PatientView),
     ("send_consult_report", Permission::NoteWrite),
     ("set_holiday", Permission::SetupCatalog),
     ("remove_holiday", Permission::SetupCatalog),
@@ -571,6 +573,9 @@ pub const READ_PERMISSION_MAP: &[(&str, Permission)] = &[
     ("list_mcp_subscriptions", Permission::ScheduleView),
     ("poll_subscription_events", Permission::ScheduleView),
     ("list_mcp_dead_letters", Permission::SetupOffice),
+    ("list_workflow_runs", Permission::SetupOffice),
+    ("get_workflow_run", Permission::SetupOffice),
+    ("list_workflow_alerts", Permission::ScheduleView),
     ("list_patient_tasks", Permission::ScheduleView),
     ("list_patient_tasks", Permission::PatientView),
     ("get_task", Permission::ScheduleView),
@@ -861,6 +866,11 @@ pub const NO_PATIENT_DATA_READS: &[&str] = &[
     "approval_allowed_actions",
     "alert_transition",
     "alert_allowed_actions",
+    "validate_rule_spec",
+    "evaluate_criteria",
+    "render_template",
+    "describe_planned_action",
+    "is_global_automation_paused",
 ];
 
 pub const AUTHENTICATION_OPERATIONS: &[&str] = &[
@@ -902,6 +912,11 @@ pub const SYSTEM_OPERATIONS: &[&str] = &[
     "mcp_ack_events_cursor",
     "mcp_enqueue_webhook_deliveries",
     "mcp_record_webhook_attempt",
+    "dispatch_domain_event_range",
+    "evaluate_domain_event",
+    "run_scheduled_workflow_rules",
+    "resume_due_workflow_runs",
+    "retry_failed_workflow_run",
 ];
 
 pub struct RoleTemplate {

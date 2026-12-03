@@ -251,8 +251,17 @@ fn run_writer_job(
     commit_tx: &watch::Sender<CommitSignal>,
 ) {
     let before = db.committed_commands();
+    let before_cursor = db.latest_domain_event_cursor().unwrap_or(0);
     job(db);
     if db.committed_commands() != before {
+        let after_cursor = db.latest_domain_event_cursor().unwrap_or(0);
+        if after_cursor > before_cursor {
+            let _ = prakari::workflows::runner::dispatch_domain_event_range(
+                db,
+                before_cursor,
+                after_cursor,
+            );
+        }
         *version += 1;
         let cursor = db.latest_domain_event_cursor().unwrap_or(0);
         let signal = CommitSignal {

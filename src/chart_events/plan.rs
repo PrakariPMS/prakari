@@ -1897,3 +1897,45 @@ pub(crate) fn item_chart_effect_and_tooth(
         .find_map(|target| target.tooth);
     Ok(Some((chart_effect, tooth)))
 }
+
+pub(crate) struct WorkflowAcceptedPlanRow {
+    pub item_id: String,
+    pub office_id: String,
+    pub patient_id: String,
+    pub code: String,
+    pub recorded_at: String,
+}
+
+pub(crate) fn accepted_plan_items_for_workflow(
+    db: &Db,
+    office_id: Option<&str>,
+    limit: usize,
+) -> rusqlite::Result<Vec<WorkflowAcceptedPlanRow>> {
+    let mut stmt = db.conn().prepare(
+        "SELECT i.id, p.home_office_id, p.id, pc.code, ce.recorded_at \
+         FROM treatment_plan_item i \
+         JOIN treatment_plan_version v ON v.id = i.version_id \
+         JOIN treatment_plan tp ON tp.id = v.plan_id \
+         JOIN chart c ON c.id = tp.chart_id \
+         JOIN patient p ON p.id = c.patient_id \
+         JOIN procedurecode pc ON pc.id = i.procedure_code_id \
+         JOIN chart_event ce ON ce.id = i.last_event_id \
+         WHERE i.status = ?1 \
+           AND (?2 IS NULL OR p.home_office_id = ?2) \
+         ORDER BY ce.recorded_at ASC \
+         LIMIT ?3",
+    )?;
+    stmt.query_map(
+        params![PlanItemState::Accepted.as_str(), office_id, limit as i64],
+        |row| {
+            Ok(WorkflowAcceptedPlanRow {
+                item_id: row.get(0)?,
+                office_id: row.get(1)?,
+                patient_id: row.get(2)?,
+                code: row.get(3)?,
+                recorded_at: row.get(4)?,
+            })
+        },
+    )?
+    .collect()
+}
