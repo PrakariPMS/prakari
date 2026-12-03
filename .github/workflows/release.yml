@@ -122,6 +122,21 @@ jobs:
           sh packaging/linux/build-linux-installer.sh "$VERSION" dist-linux
           cp dist-linux/prakari-linux-x86_64.tar.gz .
           [ -f dist-linux/prakari-linux-x86_64.deb ] && cp dist-linux/prakari-linux-x86_64.deb . || true
+      - name: Build native Windows installer (.exe)
+        if: matrix.target == 'windows-x86_64'
+        shell: pwsh
+        env:
+          WINDOWS_SIGN_PFX: ${{ secrets.WINDOWS_SIGN_PFX }}
+          WINDOWS_SIGN_PASSWORD: ${{ secrets.WINDOWS_SIGN_PASSWORD }}
+          PRAKARI_SERVER_BIN: target\${{ matrix.rust_target }}\release\prakari-server.exe
+          PRAKARI_ADMIN_BIN: target\${{ matrix.rust_target }}\release\prakari-admin.exe
+        run: |
+          $ver = "${{ inputs.version || github.ref_name }}".TrimStart('v')
+          .\packaging\windows\build-windows-installer.ps1 -Version $ver -OutDir dist-windows
+          if (Test-Path dist-windows\Prakari-Setup-windows-x86_64.exe) {
+            Copy-Item dist-windows\Prakari-Setup-windows-x86_64.exe .
+          }
+          .\install\install.Tests.ps1
       - uses: actions/upload-artifact@v4
         with:
           name: bundle-${{ matrix.target }}
@@ -130,6 +145,7 @@ jobs:
             Prakari-macos-*.dmg
             prakari-linux-x86_64.tar.gz
             prakari-linux-x86_64.deb
+            Prakari-Setup-windows-x86_64.exe
 
   sign-and-publish:
     needs: build-server
