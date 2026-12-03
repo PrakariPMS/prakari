@@ -75,6 +75,7 @@ export async function runCreateApiClient(flow: CreateApiClientFlow): Promise<Cre
       name,
       scopes,
       office_id: null,
+      acting_user_id: null,
       rate_limit_per_minute: rateLimit,
       sandbox,
     }),

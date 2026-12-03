@@ -3335,6 +3335,7 @@ CREATE TABLE api_client (
   key_hash               TEXT NOT NULL UNIQUE CHECK (length(key_hash) = 64),
   scopes                 TEXT NOT NULL CHECK (json_valid(scopes) AND json_type(scopes) = 'array'),
   office_id              TEXT REFERENCES office (id),
+  acting_user_id         TEXT REFERENCES user (id),
   rate_limit_per_minute  INTEGER NOT NULL DEFAULT 60 CHECK (rate_limit_per_minute > 0),
   sandbox                INTEGER NOT NULL DEFAULT 0 CHECK (sandbox IN (0, 1)),
   created_at             TEXT NOT NULL CHECK (created_at <> ''),
@@ -3346,6 +3347,7 @@ CREATE TABLE api_client (
 ) STRICT, WITHOUT ROWID;
 CREATE INDEX api_client_practice ON api_client (practice_id);
 CREATE INDEX api_client_office ON api_client (office_id) WHERE office_id IS NOT NULL;
+CREATE INDEX api_client_acting_user ON api_client (acting_user_id);
 CREATE INDEX api_client_created_by ON api_client (created_by);
 CREATE INDEX api_client_revoked_by ON api_client (revoked_by) WHERE revoked_by IS NOT NULL;
 CREATE INDEX api_client_command ON api_client (command_id);

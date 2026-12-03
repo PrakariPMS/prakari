@@ -1086,7 +1086,7 @@ export type CreateOnlineBookingRequest = { idempotency_key: string, office_id: s
 
 export type CreatedOnlineBookingPayload = { request_id: string, patient_id: string, person_id: string, chart_id: string, appointment_id: string, coverage_id: string | null, card_document_ids: Array<string>, form_signature_ids: Array<string>, missing_forms_count: number, };
 
-export type CreateApiClientRequest = { idempotency_key: string, name: string, scopes: Array<string>, office_id: string | null, rate_limit_per_minute: number | null, sandbox: boolean, };
+export type CreateApiClientRequest = { idempotency_key: string, name: string, scopes: Array<string>, office_id: string | null, acting_user_id: string | null, rate_limit_per_minute: number | null, sandbox: boolean, };
 
 export type ApiClientActionRequest = { idempotency_key: string, };
 

@@ -2021,6 +2021,7 @@ impl World {
                         name: "Existence Leak Client",
                         scopes: &["report.production"],
                         office_id: None,
+                        acting_user_id: None,
                         rate_limit_per_minute: Some(60),
                         sandbox: true,
                     },

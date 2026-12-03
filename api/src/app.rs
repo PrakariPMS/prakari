@@ -208,7 +208,7 @@ pub enum Mode {
 
 #[derive(Clone)]
 pub struct AppState {
-    store: Store,
+    pub(crate) store: Store,
     mode: Mode,
     sessions: Sessions,
     office_networks: Arc<Vec<Cidr>>,
@@ -261,6 +261,7 @@ impl AppState {
 }
 
 pub fn router(state: AppState, ui_directory: Option<PathBuf>) -> Router {
+    let root = Router::new().route("/mcp", post(crate::mcp::handle_mcp));
     let api = Router::new()
         .route("/mode", get(read_mode))
         .route("/tls/status", get(read_tls_status))
@@ -745,9 +746,8 @@ pub fn router(state: AppState, ui_directory: Option<PathBuf>) -> Router {
         .route("/offline/heartbeat", post(post_offline_heartbeat))
         .route("/offline/clock-status", get(read_offline_clock_status))
         .route("/offline/commands", get(read_offline_commands))
-        .fallback(api_not_found)
-        .with_state(state);
-    let app = refuse_undeclared_queries(Router::new().nest("/api", api));
+        .fallback(api_not_found);
+    let app = refuse_undeclared_queries(root.nest("/api", api).with_state(state));
     match ui_directory {
         Some(directory) => {
             let index = directory.join(INDEX_FILE);

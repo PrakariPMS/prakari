@@ -20,6 +20,8 @@ pub struct CreateApiClientRequest {
     #[serde(default)]
     pub office_id: Option<String>,
     #[serde(default)]
+    pub acting_user_id: Option<String>,
+    #[serde(default)]
     pub rate_limit_per_minute: Option<i64>,
     #[serde(default)]
     pub sandbox: bool,

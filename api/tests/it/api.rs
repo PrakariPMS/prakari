@@ -2309,6 +2309,7 @@ async fn every_get_route_with_a_query_struct_refuses_an_undeclared_parameter_as_
                     name: "Query Strictness Client",
                     scopes: &["report.production", "schedule.view"],
                     office_id: None,
+                    acting_user_id: None,
                     rate_limit_per_minute: Some(60),
                     sandbox: false,
                 },

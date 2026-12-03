@@ -38,6 +38,7 @@ pub struct NewApiClient<'a> {
     pub name: &'a str,
     pub scopes: &'a [&'a str],
     pub office_id: Option<&'a str>,
+    pub acting_user_id: Option<&'a str>,
     pub rate_limit_per_minute: Option<i64>,
     pub sandbox: bool,
 }
@@ -50,6 +51,7 @@ pub struct CreatedApiClient {
     pub token: Option<String>,
     pub scopes: Vec<String>,
     pub office_id: Option<String>,
+    pub acting_user_id: String,
     pub rate_limit_per_minute: i64,
     pub sandbox: bool,
     pub created_at: NaiveDateTime,
@@ -73,6 +75,7 @@ pub struct ApiClientSummary {
     pub scopes: Vec<String>,
     pub office_id: Option<String>,
     pub office_name: Option<String>,
+    pub acting_user_id: String,
     pub rate_limit_per_minute: i64,
     pub sandbox: bool,
     pub created_at: NaiveDateTime,
@@ -89,6 +92,7 @@ pub struct AuthenticatedApiClient {
     pub name: String,
     pub scopes: Vec<Permission>,
     pub office_id: Option<String>,
+    pub acting_user_id: String,
     pub rate_limit_per_minute: i64,
     pub remaining_in_window: i64,
     pub sandbox: bool,
@@ -143,6 +147,7 @@ pub enum ApiClientError {
     UnknownScope(String),
     InvalidRateLimit,
     UnknownOffice,
+    UnknownActingUser,
     UnknownClient,
     AlreadyRevoked,
     InvalidDateRange,
@@ -260,6 +265,7 @@ pub fn authenticate_api_client(
         name: String,
         scopes_json: String,
         office_id: Option<String>,
+        acting_user_id: String,
         rate_limit_per_minute: i64,
         sandbox: bool,
         revoked_at: Option<String>,
@@ -267,7 +273,8 @@ pub fn authenticate_api_client(
     let row = db
         .conn()
         .query_row(
-            "SELECT id, practice_id, name, scopes, office_id, rate_limit_per_minute, sandbox, revoked_at \
+            "SELECT id, practice_id, name, scopes, office_id, COALESCE(acting_user_id, created_by), \
+                    rate_limit_per_minute, sandbox, revoked_at \
              FROM api_client WHERE key_hash = ?1",
             [&key_hash],
             |row| {
@@ -277,9 +284,10 @@ pub fn authenticate_api_client(
                     name: row.get(2)?,
                     scopes_json: row.get(3)?,
                     office_id: row.get(4)?,
-                    rate_limit_per_minute: row.get(5)?,
-                    sandbox: row.get::<_, i64>(6)? != 0,
-                    revoked_at: row.get(7)?,
+                    acting_user_id: row.get(5)?,
+                    rate_limit_per_minute: row.get(6)?,
+                    sandbox: row.get::<_, i64>(7)? != 0,
+                    revoked_at: row.get(8)?,
                 })
             },
         )
@@ -290,6 +298,7 @@ pub fn authenticate_api_client(
         name,
         scopes_json,
         office_id,
+        acting_user_id,
         rate_limit_per_minute,
         sandbox,
         revoked_at,
@@ -328,6 +337,7 @@ pub fn authenticate_api_client(
         name,
         scopes,
         office_id,
+        acting_user_id,
         rate_limit_per_minute,
         remaining_in_window: (rate_limit_per_minute - used_in_window - 1).max(0),
         sandbox,
@@ -619,15 +629,28 @@ fn create_in_tx(
             return Err(ApiClientError::UnknownOffice);
         }
     }
+    if let Some(acting_user_id) = input.acting_user_id {
+        if acting_user_id == crate::db::SYSTEM_USER_ID {
+            return Err(ApiClientError::UnknownActingUser);
+        }
+        let known: bool = db.conn().query_row(
+            "SELECT EXISTS (SELECT 1 FROM user WHERE id = ?1)",
+            [acting_user_id],
+            |row| row.get(0),
+        )?;
+        if !known {
+            return Err(ApiClientError::UnknownActingUser);
+        }
+    }
     let token = generate_token(input.sandbox)?;
     let key_prefix: String = token.chars().take(KEY_PREFIX_LEN).collect();
     let key_hash = sha256_hex(token.as_bytes());
     let client_id = new_ulid(db)?;
     db.conn().execute(
         "INSERT INTO api_client \
-         (id, practice_id, name, key_prefix, key_hash, scopes, office_id, rate_limit_per_minute, \
-          sandbox, created_at, created_by, command_id) \
-         VALUES (?1, ?2, ?3, ?4, ?5, json(?6), ?7, ?8, ?9, ?10, ?11, ?12)",
+         (id, practice_id, name, key_prefix, key_hash, scopes, office_id, acting_user_id, \
+          rate_limit_per_minute, sandbox, created_at, created_by, command_id) \
+         VALUES (?1, ?2, ?3, ?4, ?5, json(?6), ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
         params![
             client_id,
             practice_id,
@@ -636,6 +659,7 @@ fn create_in_tx(
             key_hash,
             scopes_json,
             input.office_id,
+            input.acting_user_id,
             rate_limit,
             i64::from(input.sandbox),
             SqlInstant(db.now_utc()),
@@ -695,25 +719,35 @@ fn load_created_client(
     client_id: &str,
     token: Option<String>,
 ) -> Result<CreatedApiClient, CommandError> {
-    let row: (String, String, String, String, Option<String>, i64, bool, SqlInstant) = db
-        .conn()
-        .query_row(
-            "SELECT id, name, key_prefix, scopes, office_id, rate_limit_per_minute, sandbox, created_at \
-             FROM api_client WHERE id = ?1",
-            [client_id],
-            |row| {
-                Ok((
-                    row.get(0)?,
-                    row.get(1)?,
-                    row.get(2)?,
-                    row.get(3)?,
-                    row.get(4)?,
-                    row.get(5)?,
-                    row.get::<_, i64>(6)? != 0,
-                    row.get(7)?,
-                ))
-            },
-        )?;
+    let row: (
+        String,
+        String,
+        String,
+        String,
+        Option<String>,
+        String,
+        i64,
+        bool,
+        SqlInstant,
+    ) = db.conn().query_row(
+        "SELECT id, name, key_prefix, scopes, office_id, COALESCE(acting_user_id, created_by), \
+                rate_limit_per_minute, sandbox, created_at \
+         FROM api_client WHERE id = ?1",
+        [client_id],
+        |row| {
+            Ok((
+                row.get(0)?,
+                row.get(1)?,
+                row.get(2)?,
+                row.get(3)?,
+                row.get(4)?,
+                row.get(5)?,
+                row.get(6)?,
+                row.get::<_, i64>(7)? != 0,
+                row.get(8)?,
+            ))
+        },
+    )?;
     let scopes = json_array_strings(db, &row.3)?;
     Ok(CreatedApiClient {
         id: row.0,
@@ -722,16 +756,18 @@ fn load_created_client(
         token,
         scopes,
         office_id: row.4,
-        rate_limit_per_minute: row.5,
-        sandbox: row.6,
-        created_at: row.7.0,
+        acting_user_id: row.5,
+        rate_limit_per_minute: row.6,
+        sandbox: row.7,
+        created_at: row.8.0,
     })
 }
 
 fn load_client_summaries(db: &Db) -> Result<Vec<ApiClientSummary>, ApiClientError> {
     let mut statement = db.conn().prepare(
         "SELECT client.id, client.name, client.key_prefix, client.scopes, client.office_id, \
-                office.name, client.rate_limit_per_minute, client.sandbox, client.created_at, \
+                office.name, COALESCE(client.acting_user_id, client.created_by), \
+                client.rate_limit_per_minute, client.sandbox, client.created_at, \
                 client.revoked_at, \
                 (SELECT COUNT(*) FROM api_client_log WHERE api_client_id = client.id), \
                 (SELECT COUNT(*) FROM api_client_log WHERE api_client_id = client.id AND rate_limited = 1) \
@@ -748,12 +784,13 @@ fn load_client_summaries(db: &Db) -> Result<Vec<ApiClientSummary>, ApiClientErro
                 row.get::<_, String>(3)?,
                 row.get::<_, Option<String>>(4)?,
                 row.get::<_, Option<String>>(5)?,
-                row.get::<_, i64>(6)?,
-                row.get::<_, i64>(7)? != 0,
-                row.get::<_, SqlInstant>(8)?.0,
-                row.get::<_, Option<SqlInstant>>(9)?.map(|t| t.0),
-                row.get::<_, i64>(10)?,
+                row.get::<_, String>(6)?,
+                row.get::<_, i64>(7)?,
+                row.get::<_, i64>(8)? != 0,
+                row.get::<_, SqlInstant>(9)?.0,
+                row.get::<_, Option<SqlInstant>>(10)?.map(|t| t.0),
                 row.get::<_, i64>(11)?,
+                row.get::<_, i64>(12)?,
             ))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -765,6 +802,7 @@ fn load_client_summaries(db: &Db) -> Result<Vec<ApiClientSummary>, ApiClientErro
         scopes_json,
         office_id,
         office_name,
+        acting_user_id,
         rate_limit_per_minute,
         sandbox,
         created_at,
@@ -782,6 +820,7 @@ fn load_client_summaries(db: &Db) -> Result<Vec<ApiClientSummary>, ApiClientErro
             scopes,
             office_id,
             office_name,
+            acting_user_id,
             rate_limit_per_minute,
             sandbox,
             created_at,

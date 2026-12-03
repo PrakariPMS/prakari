@@ -26,6 +26,7 @@ mod lab_cases;
 mod labs;
 mod lan_tls;
 mod managed_backup;
+mod mcp;
 mod migrations;
 mod money;
 mod network_fees;

@@ -55,6 +55,7 @@ pub(super) async fn post_api_client(
                 name: &body.name,
                 scopes: &scope_refs,
                 office_id: body.office_id.as_deref(),
+                acting_user_id: body.acting_user_id.as_deref(),
                 rate_limit_per_minute: body.rate_limit_per_minute,
                 sandbox: body.sandbox,
             };
@@ -232,6 +233,7 @@ fn api_client_failure(failure: CommandError) -> ApiError {
                 "Rate limit per minute must be at least 1.",
             ),
             ApiClientError::UnknownOffice => ApiError::UnknownResource("unknown_office"),
+            ApiClientError::UnknownActingUser => ApiError::UnknownResource("unknown_acting_user"),
             ApiClientError::UnknownClient => ApiError::UnknownResource("unknown_api_client"),
             ApiClientError::AlreadyRevoked => refusal(
                 "api_client_already_revoked",

@@ -16,6 +16,10 @@ path = "src/bin/prakari_admin.rs"
 name = "export-types"
 path = "src/bin/export_types.rs"
 
+[[bin]]
+name = "prakari-mcp-stdio"
+path = "src/bin/prakari_mcp_stdio.rs"
+
 [dependencies]
 age = "=0.12.1"
 axum = "0.8.9"
