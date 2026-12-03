@@ -113,6 +113,7 @@
     readings: PerioSiteReadingPayload[];
     carriedFrom?: string | null;
     comparison?: PerioComparisonPayload | null;
+    compareBleeding?: { previousPctTenths: number | null; currentPctTenths: number | null };
     mobilityRows?: PerioToothReadingPayload[];
     readonly?: boolean;
     selected?: readonly string[];
@@ -153,6 +154,7 @@
     readings,
     carriedFrom = null,
     comparison = null,
+    compareBleeding,
     mobilityRows = [],
     readonly = false,
     selected = [],
@@ -225,7 +227,7 @@
   );
   const patientProgress = $derived(
     patientView && comparison !== null && compareOn !== null
-      ? patientProgressSummary(comparison, shortDate(compareOn.previous), shortDate(compareOn.shown))
+      ? patientProgressSummary(comparison, shortDate(compareOn.previous), shortDate(compareOn.shown), compareBleeding)
       : null,
   );
   const activeFocusTeeth = $derived.by(() => {
@@ -935,7 +937,7 @@
           type="button"
           class="probe-bar-btn"
           class:active-toggle={siteHistoryOpen}
-          data-testid="perio-site-history-toggle"
+          data-testid="perio-longitudinal-toggle"
           aria-expanded={siteHistoryOpen}
           onclick={() => (siteHistoryOpen = !siteHistoryOpen)}
         >
@@ -1016,11 +1018,11 @@
   {#if siteHistoryOpen}
     <section
       class="site-history-drawer"
-      data-testid="perio-site-history"
+      data-testid="perio-longitudinal"
       aria-label="Longitudinal site history"
     >
       <div class="site-history-head">
-        <strong data-testid="perio-site-history-title">
+        <strong data-testid="perio-longitudinal-title">
           {#if activeSite}
             Longitudinal history · #{activeSite.tooth} {activeSite.site} (up to 6 exams)
           {:else}
@@ -1030,7 +1032,7 @@
         <button
           type="button"
           class="probe-bar-btn"
-          data-testid="perio-site-history-close"
+          data-testid="perio-longitudinal-close"
           onclick={() => (siteHistoryOpen = false)}
         >
           Close
@@ -1039,9 +1041,9 @@
       {#if siteHistoryLoading}
         <p class="site-history-empty">Loading site history…</p>
       {:else if siteHistory.length === 0}
-        <p class="site-history-empty" data-testid="perio-site-history-empty">No dated exams recorded for this site.</p>
+        <p class="site-history-empty" data-testid="perio-longitudinal-empty">No dated exams recorded for this site.</p>
       {:else}
-        <table class="site-history-table" data-testid="perio-site-history-table">
+        <table class="site-history-table" data-testid="perio-longitudinal-table">
           <thead>
             <tr>
               <th>Exam date</th>
@@ -1055,7 +1057,7 @@
           </thead>
           <tbody>
             {#each siteHistory as row (row.examId)}
-              <tr data-testid={`perio-site-history-row-${row.examOn}`}>
+              <tr data-testid={`perio-longitudinal-row-${row.examOn}`}>
                 <td>{row.examOn}</td>
                 <td>{row.depthMm !== null ? `${row.depthMm} mm` : row.underThreshold ? UNDER_THRESHOLD_MARK : '—'}</td>
                 <td>{row.recessionMm !== null ? `${signedMm(row.recessionMm)} mm` : '—'}</td>
@@ -1180,6 +1182,9 @@
         {/if}
         <div class="patient-orientation" data-testid="perio-patient-orientation">
           <span>Your Right</span>
+          {#if compareOn !== null}
+            <span class="patient-compare-key" data-testid="perio-patient-compare-key">↓ Improved · ↑ Deeper</span>
+          {/if}
           <span>Your Left</span>
         </div>
       {:else}

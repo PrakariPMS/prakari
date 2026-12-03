@@ -4,7 +4,7 @@ import { after, beforeEach, it } from 'node:test';
 import type { PerioExamSummaryPayload } from '../src/lib/api/types.ts';
 import { Browser, expectLocator as expect } from './browser.ts';
 import { chartIdNamed, officeLocal, openChartAsClinician, pageJson, signInClinician } from './chart.ts';
-import { untilRequestsSettle } from './keyboard.ts';
+import { pressSequence, untilRequestsSettle } from './keyboard.ts';
 
 const page = new Browser('prakari-perio-patient-view', process.env.PRAKARI_DEMO_URL ?? '');
 beforeEach(async () => {
@@ -19,6 +19,12 @@ let chartId = '';
 
 async function today(): Promise<string> {
   return (await officeLocal(page, new Date().toISOString())).slice(0, 10);
+}
+
+async function daysBefore(days: number): Promise<string> {
+  const date = new Date(`${await today()}T00:00:00Z`);
+  date.setUTCDate(date.getUTCDate() - days);
+  return date.toISOString().slice(0, 10);
 }
 
 async function postCommand(command: Record<string, unknown>): Promise<void> {
@@ -99,7 +105,7 @@ it('shows Patient View with Gum Health Bar, visual pocket key, auto-grouped focu
     await expect(page.getByTestId('perio-pocket-guide')).toBeVisible();
 
     await page.getByTestId('perio-focus-area-upper-right-back').click();
-    await expect(page.getByTestId('perio-tooth-explainer')).toBeVisible();
+    await expect(page.getByTestId('perio-explainer')).toBeVisible();
     await expect(page.getByTestId('perio-explainer-title')).toContainText('Upper right first molar (#3)');
     await expect(page.getByTestId('perio-explainer-status')).toContainText('Deep gum pocket (7 mm)');
     await expect(page.getByTestId('perio-explainer-gauge')).toContainText('7 mm');
@@ -113,13 +119,76 @@ it('shows Patient View with Gum Health Bar, visual pocket key, auto-grouped focu
     await expect(page.getByTestId('perio-explainer-findings')).toContainText('healthy 1–3 mm range');
 
     await page.getByTestId('perio-explainer-close').click();
-    await expect(page.getByTestId('perio-tooth-explainer')).toHaveCount(0);
+    await expect(page.getByTestId('perio-explainer')).toHaveCount(0);
 
     await page.getByTestId('perio-patient-view-toggle').click();
     await expect(page.getByTestId('perio-grid')).toHaveAttribute('data-patient-view', 'false');
     await expect(page.getByTestId('perio-grid')).toHaveAttribute('data-overlay', 'false');
     await expect(page.getByTestId('perio-probe-bar')).toBeVisible();
     await expect(page.getByTestId('perio-rec-3-B')).toBeVisible();
+  } finally {
+    await cleanupExams();
+  }
+});
+
+it('shows healthy-zone shading, plain-English progress headline with bleeding delta, and Patient View tooth change highlights when comparing', async () => {
+  try {
+    await signInClinician(page);
+    chartId = await chartIdNamed(page, PATIENT);
+    await cleanupExams();
+
+    const priorDate = await daysBefore(60);
+    const currentDate = await today();
+    await postCommand({
+      command: 'record_perio_readings',
+      input: {
+        chart_id: chartId,
+        exam_on: priorDate,
+        entries: [
+          { teeth: { first: 3, last: 3 }, sites: ['DB', 'B', 'MB', 'DL', 'L', 'ML'], depth_mm: 6, bleeding: true },
+          { teeth: { first: 14, last: 14 }, sites: ['DB', 'B', 'MB', 'DL', 'L', 'ML'], depth_mm: 3, bleeding: false },
+        ],
+      },
+    });
+    await postCommand({
+      command: 'record_perio_readings',
+      input: {
+        chart_id: chartId,
+        exam_on: currentDate,
+        entries: [
+          { teeth: { first: 3, last: 3 }, sites: ['DB', 'B', 'MB', 'DL', 'L', 'ML'], depth_mm: 3, bleeding: false },
+          { teeth: { first: 14, last: 14 }, sites: ['DB', 'B', 'MB'], depth_mm: 5, bleeding: true },
+          { teeth: { first: 14, last: 14 }, sites: ['DL', 'L', 'ML'], depth_mm: 3, bleeding: false },
+        ],
+      },
+    });
+
+    await openChartAsClinician(page, PATIENT);
+    await page.press('p');
+    await expect(page.getByTestId('perio-grid')).toBeVisible();
+    await untilRequestsSettle(page);
+
+    await pressSequence(page, ['Control+Space', 'v', 'c']);
+    await untilRequestsSettle(page);
+    await pressSequence(page, ['Control+Space', 'v', 'l']);
+    await expect(page.getByTestId('perio-compare-graph')).toBeVisible();
+    await expect(page.getByTestId('perio-compare-healthy-zone')).toBeVisible();
+    await expect(page.getByTestId('perio-compare-healthy-zone')).toHaveAttribute('data-max-mm', '3');
+    await expect(page.getByTestId('perio-compare-progress')).toContainText('6 pockets shrank');
+    await expect(page.getByTestId('perio-compare-progress')).toContainText('3 deepened');
+    await expect(page.getByTestId('perio-compare-progress')).toContainText('bleeding dropped from 50% to 25%');
+
+    await page.getByTestId('perio-compare-metric-cal').click();
+    await expect(page.getByTestId('perio-compare-healthy-zone')).toHaveCount(0);
+    await page.getByTestId('perio-compare-metric-pd').click();
+    await expect(page.getByTestId('perio-compare-healthy-zone')).toBeVisible();
+
+    await page.getByTestId('perio-patient-view-toggle').click();
+    await expect(page.getByTestId('perio-patient-progress')).toContainText('6 pockets shrank');
+    await expect(page.getByTestId('perio-patient-progress')).toContainText('bleeding dropped from 50% to 25%');
+    await expect(page.getByTestId('perio-patient-compare-key')).toContainText('↓ Improved');
+    await expect(page.getByTestId('perio-patient-change-3')).toHaveAttribute('data-change-direction', 'improved');
+    await expect(page.getByTestId('perio-patient-change-14')).toHaveAttribute('data-change-direction', 'worsened');
   } finally {
     await cleanupExams();
   }

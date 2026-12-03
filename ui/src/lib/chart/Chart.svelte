@@ -409,6 +409,17 @@
       ? perioComparison
       : null,
   );
+  const compareBleeding = $derived.by(() => {
+    if (comparisonShown === null || comparisonShown.previous === null) return undefined;
+    const prevId = comparisonShown.previous.exam_id;
+    const currId = comparisonShown.exam_id;
+    const prevExam = summary?.perio_exams.find((item) => item.id === prevId) ?? perioExamCache.get(prevId);
+    const currExam = perioExam?.id === currId ? perioExam : summary?.perio_exams.find((item) => item.id === currId);
+    return {
+      previousPctTenths: prevExam?.bleeding_pct_tenths ?? null,
+      currentPctTenths: currExam?.bleeding_pct_tenths ?? null,
+    };
+  });
   const printedExam = $derived(surface === 'perio' && printRefusal(perioExam, '', false) === null ? perioExam : null);
   const reportLines = $derived.by(() => {
     if (printedExam === null || payload === null) return [];
@@ -3064,9 +3075,9 @@
               {#if printedExam}
                 <PerioReportHead lines={reportLines} />
               {/if}
-              <PerioGrid bind:this={perioGrid} printNotes={printedExam !== null && comparisonShown === null ? reportLegend(printedExam) : []} absentTeeth={perioAbsent} readings={perioExam?.sites ?? []} carriedFrom={carriedFromLabel(perioExam)} comparison={comparisonShown} mobilityRows={perioExam?.teeth ?? []} readonly={!perioTakesReadings} selected={perioSelected} implantTeeth={perioImplants} skipImplants={probePrefs.skipImplants} alternateRecession={probePrefs.alternateRecession} probeScript={scriptFromPrefs(probePrefs)} bind:zoom={perioZoom} bind:overlay={perioOverlay} bind:overlaySide={perioOverlaySide} bind:patientView={perioPatientView} stage={perioExam?.stage ?? null} grade={perioExam?.grade ?? null} thresholds={perioThresholds} canEditThresholds={heldAnywhere.includes('setup.catalog')} thresholdError={perioThresholdError} siteHistory={siteHistoryRows} {siteHistoryLoading} bind:reversed={probeReversed} {probeBlock} pending={pendingCells} examKey={perioExam?.id ?? ''} onprobe={onProbePost} onprobecondition={onProbeCondition} onprobestatus={onProbeStatus} onprobeleave={() => root?.focus()} onscriptchange={onProbeScriptChange} onthresholdchange={onPerioThresholdsChange} oninspectsite={onInspectPerioSite} onselect={selectPerioSite} oncontext={onPerioContext} />
+              <PerioGrid bind:this={perioGrid} printNotes={printedExam !== null && comparisonShown === null ? reportLegend(printedExam) : []} absentTeeth={perioAbsent} readings={perioExam?.sites ?? []} carriedFrom={carriedFromLabel(perioExam)} comparison={comparisonShown} {compareBleeding} mobilityRows={perioExam?.teeth ?? []} readonly={!perioTakesReadings} selected={perioSelected} implantTeeth={perioImplants} skipImplants={probePrefs.skipImplants} alternateRecession={probePrefs.alternateRecession} probeScript={scriptFromPrefs(probePrefs)} bind:zoom={perioZoom} bind:overlay={perioOverlay} bind:overlaySide={perioOverlaySide} bind:patientView={perioPatientView} stage={perioExam?.stage ?? null} grade={perioExam?.grade ?? null} thresholds={perioThresholds} canEditThresholds={heldAnywhere.includes('setup.catalog')} thresholdError={perioThresholdError} siteHistory={siteHistoryRows} {siteHistoryLoading} bind:reversed={probeReversed} {probeBlock} pending={pendingCells} examKey={perioExam?.id ?? ''} onprobe={onProbePost} onprobecondition={onProbeCondition} onprobestatus={onProbeStatus} onprobeleave={() => root?.focus()} onscriptchange={onProbeScriptChange} onthresholdchange={onPerioThresholdsChange} oninspectsite={onInspectPerioSite} onselect={selectPerioSite} oncontext={onPerioContext} />
               {#if comparisonShown !== null}
-                <PerioCompareGraph comparison={comparisonShown} open={compareGraphOpen} zoom={perioZoom} onzoomchange={(nextZoom) => (perioZoom = nextZoom)} onclose={() => (compareGraphOpen = false)} />
+                <PerioCompareGraph comparison={comparisonShown} open={compareGraphOpen} zoom={perioZoom} thresholds={perioThresholds} bleeding={compareBleeding} onzoomchange={(nextZoom) => (perioZoom = nextZoom)} onclose={() => (compareGraphOpen = false)} />
               {/if}
             {:else}
               <div class="board-chart">

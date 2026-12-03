@@ -25,7 +25,7 @@
 
 <section
   class="tooth-explainer"
-  data-testid="perio-tooth-explainer"
+  data-testid="perio-explainer"
   data-tooth={String(detail.tooth)}
   aria-label={`Explanation for ${detail.friendlyName}`}
 >

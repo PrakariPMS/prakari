@@ -1,12 +1,15 @@
 <script lang="ts">
   import type { PerioComparisonPayload } from '../api/types';
   import { shortDate } from '../time';
-  import { PERIO_ZOOMS, toothInZoom, type PerioZoom } from './perioGrid';
+  import { DEFAULT_PERIO_THRESHOLDS, PERIO_ZOOMS, toothInZoom, type PerioThresholds, type PerioZoom } from './perioGrid';
+  import { patientProgressSummary } from './perioPatient';
 
   type Props = {
     comparison: PerioComparisonPayload;
     open: boolean;
     zoom?: PerioZoom;
+    thresholds?: PerioThresholds;
+    bleeding?: { previousPctTenths: number | null; currentPctTenths: number | null };
     onzoomchange?: (zoom: PerioZoom) => void;
     onclose?: () => void;
   };
@@ -30,11 +33,23 @@
   const PLOT_W = WIDTH - PAD_LEFT - PAD_RIGHT;
   const PLOT_H = HEIGHT - PAD_TOP - PAD_BOTTOM;
 
-  let { comparison, open, zoom = 'full', onzoomchange, onclose }: Props = $props();
+  let {
+    comparison,
+    open,
+    zoom = 'full',
+    thresholds = DEFAULT_PERIO_THRESHOLDS,
+    bleeding,
+    onzoomchange,
+    onclose,
+  }: Props = $props();
   let metric = $state<CompareMetric>('pd');
 
   const previousDate = $derived(comparison.previous ? shortDate(comparison.previous.exam_on) : '');
   const currentDate = $derived(shortDate(comparison.exam_on));
+  const healthyTopMm = $derived(Math.max(1, thresholds.warnMm - 1));
+  const progress = $derived(
+    previousDate !== '' ? patientProgressSummary(comparison, previousDate, currentDate, bleeding) : null,
+  );
 
   const metricName = $derived(metric === 'cal' ? 'Clinical attachment level (CAL)' : 'Probing depth (PD)');
   const metricShort = $derived(metric === 'cal' ? 'CAL' : 'PD');
@@ -234,6 +249,10 @@
     </div>
   </div>
 
+  {#if progress !== null}
+    <p class="progress-headline" data-testid="perio-compare-progress">{progress.headline}</p>
+  {/if}
+
   <div class="graph-legend" data-testid="perio-compare-graph-legend">
     <span class="legend-metric">Measure: <strong>{metricShort} (millimeters, mm)</strong></span>
     <span class="legend-granularity" data-testid="perio-compare-granularity">{granularityLabel}</span>
@@ -261,6 +280,33 @@
     data-testid="perio-compare-graph-svg"
   >
     <title>{metricShort} (millimeters) comparison: {previousDate} (dashed, hollow circle) vs {currentDate} (solid, filled diamond)</title>
+
+    {#if metric === 'pd'}
+      <g class="healthy-zone-group" data-testid="perio-compare-healthy-zone" data-max-mm={String(healthyTopMm)}>
+        <rect
+          x={PAD_LEFT}
+          y={yOf(healthyTopMm)}
+          width={PLOT_W}
+          height={yOf(0) - yOf(healthyTopMm)}
+          class="healthy-zone"
+        ></rect>
+        <line
+          x1={PAD_LEFT}
+          y1={yOf(healthyTopMm)}
+          x2={PAD_LEFT + PLOT_W}
+          y2={yOf(healthyTopMm)}
+          class="healthy-zone-line"
+        ></line>
+        <text
+          x={PAD_LEFT + PLOT_W - 6}
+          y={yOf(healthyTopMm) + 12}
+          text-anchor="end"
+          class="healthy-zone-label"
+        >
+          Healthy zone (1–{healthyTopMm} mm)
+        </text>
+      </g>
+    {/if}
 
     {#each yTicks as mm (mm)}
       {@const y = yOf(mm)}
@@ -410,6 +456,36 @@
     color: var(--ink);
   }
 
+  .progress-headline {
+    margin: 0;
+    padding: var(--space-1) var(--space-2);
+    border-radius: var(--radius-card);
+    background: var(--accent-soft);
+    border: 1px solid var(--accent-line);
+    color: var(--accent-ink);
+    font-size: var(--text-sm);
+    font-weight: 600;
+  }
+
+  .healthy-zone {
+    fill: var(--done-fill);
+    opacity: 0.7;
+  }
+
+  .healthy-zone-line {
+    stroke: var(--secondary);
+    stroke-width: 1;
+    stroke-dasharray: 3 3;
+    opacity: 0.6;
+  }
+
+  .healthy-zone-label {
+    fill: var(--secondary);
+    font-family: var(--font-ui);
+    font-size: var(--text-xs);
+    font-weight: 600;
+  }
+
   .graph-close {
     border: 1px solid var(--hairline);
     border-radius: var(--radius-card);
@@ -546,9 +622,25 @@
     .series-label,
     .graph-title,
     .graph-legend,
-    .legend-metric {
+    .legend-metric,
+    .progress-headline,
+    .healthy-zone-label {
       fill: currentColor;
       color: currentColor;
+    }
+
+    .progress-headline {
+      background: transparent;
+      border: 0;
+      padding: 0;
+    }
+
+    .healthy-zone {
+      fill: none;
+    }
+
+    .healthy-zone-line {
+      stroke: currentColor;
     }
   }
 </style>

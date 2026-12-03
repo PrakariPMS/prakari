@@ -32,7 +32,7 @@ function carriedNote(from: string): string {
 }
 
 export const PERIO_SECONDARY_LEGEND =
-  'under each trio: Rec mm, then CAL mm. Ring = suppuration, dot = bleeding, square = plaque, diamond = calculus';
+  'Rec/CAL below · dot=BOP · ring=pus · sq=plq · dia=calc';
 
 const WARN_FROM_MM = 4;
 const ALERT_FROM_MM = 6;

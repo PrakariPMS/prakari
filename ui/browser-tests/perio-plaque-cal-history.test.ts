@@ -99,11 +99,11 @@ it('shows plaque/calculus markers & summary indices, CAL comparison toggle, and 
     await expect(page.getByTestId('perio-calculus-3-DB')).toBeVisible();
 
     await page.getByTestId('perio-site-3-DB').click();
-    await page.getByTestId('perio-site-history-toggle').click();
-    await expect(page.getByTestId('perio-site-history-table')).toBeVisible();
-    await expect(page.locator('[data-testid^="perio-site-history-row-"]')).toHaveCount(6);
-    await expect(page.getByTestId(`perio-site-history-row-${await today()}`)).toContainText('9 mm');
-    await page.getByTestId('perio-site-history-close').click();
+    await page.getByTestId('perio-longitudinal-toggle').click();
+    await expect(page.getByTestId('perio-longitudinal-table')).toBeVisible();
+    await expect(page.locator('[data-testid^="perio-longitudinal-row-"]')).toHaveCount(6);
+    await expect(page.getByTestId(`perio-longitudinal-row-${await today()}`)).toContainText('9 mm');
+    await page.getByTestId('perio-longitudinal-close').click();
 
     await pressSequence(page, ['Control+Space', 'v', 'c']);
     await untilRequestsSettle(page);
