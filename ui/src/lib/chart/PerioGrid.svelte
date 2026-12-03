@@ -19,6 +19,7 @@
     toothChangeLabel,
   } from './perioCompare';
   import {
+    DEFAULT_PERIO_THRESHOLDS,
     PERIO_CAL_FORMULA,
     PERIO_LEGEND_LEFT,
     PERIO_LEGEND_RIGHT,
@@ -42,6 +43,7 @@
     perioFocusGridForLayout,
     perioLayoutForZoom,
     perioSilhouetteFrames,
+    perioThresholdLegend,
     signedMm,
     siteOrder,
     surfaceObservationRows,
@@ -51,6 +53,7 @@
     type PerioBand,
     type PerioFocusPlace,
     type PerioSiteName,
+    type PerioThresholds,
     type PerioZoom,
   } from './perioGrid';
   import {
@@ -92,6 +95,9 @@
     probeScript?: ProbeScript;
     zoom?: PerioZoom;
     overlay?: boolean;
+    thresholds?: PerioThresholds;
+    canEditThresholds?: boolean;
+    thresholdError?: string;
     reversed?: boolean;
     probeBlock?: string;
     printNotes?: readonly string[];
@@ -102,6 +108,7 @@
     onprobestatus?: (text: string) => void;
     onprobeleave?: () => void;
     onscriptchange?: (script: ProbeScript) => void;
+    onthresholdchange?: (thresholds: PerioThresholds) => void;
     onselect?: (tooth: number, site: PerioSiteName) => void;
     oncontext?: (tooth: number, site: PerioSiteName, event: MouseEvent) => void;
   };
@@ -120,6 +127,9 @@
     probeScript = { id: 'standard' },
     zoom = $bindable<PerioZoom>('full'),
     overlay = $bindable(false),
+    thresholds = DEFAULT_PERIO_THRESHOLDS,
+    canEditThresholds = false,
+    thresholdError = '',
     reversed = $bindable(false),
     probeBlock = '',
     printNotes = [],
@@ -130,6 +140,7 @@
     onprobestatus,
     onprobeleave,
     onscriptchange,
+    onthresholdchange,
     onselect,
     oncontext,
   }: Props = $props();
@@ -153,6 +164,9 @@
   let probing = $state(false);
   let keyBlocked = $state(false);
   let customEditorOpen = $state(false);
+  let thresholdEditorOpen = $state(false);
+  let draftWarnMm = $state(DEFAULT_PERIO_THRESHOLDS.warnMm);
+  let draftAlertMm = $state(DEFAULT_PERIO_THRESHOLDS.alertMm);
   let padOpen = $state(
     typeof window !== 'undefined' && typeof window.matchMedia === 'function'
       ? window.matchMedia('(pointer: coarse)').matches
@@ -217,6 +231,17 @@
     const [item] = next.splice(index, 1);
     next.splice(target, 0, item);
     updateCustomPasses(next);
+  }
+
+  function openThresholdEditor() {
+    draftWarnMm = thresholds.warnMm;
+    draftAlertMm = thresholds.alertMm;
+    thresholdEditorOpen = !thresholdEditorOpen;
+  }
+
+  function submitThresholds(event: SubmitEvent) {
+    event.preventDefault();
+    onthresholdchange?.({ warnMm: Number(draftWarnMm), alertMm: Number(draftAlertMm) });
   }
 
   export function resumeProbe(): boolean {
@@ -464,7 +489,7 @@
       {@const isNext = upcoming !== null && upcoming.tooth === tooth && upcoming.site === site}
       <button
         type="button"
-        class="cell band-{depthBand(cell.depthMm)}"
+        class="cell band-{depthBand(cell.depthMm, thresholds)}"
         class:missing={cell.missing}
         class:picked={selected.includes(`${tooth}:${site}`)}
         class:probe-current={isCurrent}
@@ -474,6 +499,7 @@
         tabindex={tabIndexOf(spot, cell.missing)}
         data-perio-cell={spot ? `${spot.row}:${spot.column}` : undefined}
         data-testid={`perio-site-${tooth}-${site}`}
+        data-depth-band={depthBand(cell.depthMm, thresholds)}
         data-probe-current={isCurrent ? 'true' : undefined}
         data-probe-next={isNext ? 'true' : undefined}
         data-depth={cell.depthMm === null ? '' : String(cell.depthMm)}
@@ -558,11 +584,15 @@
         {#each siteOrder(tooth, name) as site (site)}
           {@const cell = pendingCell(perioCell(tooth, site, missing, readings), pending.get(`${tooth}:${site}`))}
           {@const cal = perioCalFigure(cell)}
+          {@const calSeverity = row === 'cal' && !cell.calInconsistent ? depthBand(cell.calMm, thresholds) : 'empty'}
           <span
             class="figure"
             class:inconsistent={row === 'cal' && cell.calInconsistent}
+            class:cal-warn={calSeverity === 'warn'}
+            class:cal-alert={calSeverity === 'alert'}
             class:carried={row === 'rec' && cell.recessionCarried}
             data-carried={row === 'rec' && cell.recessionCarried ? 'true' : 'false'}
+            data-cal-band={row === 'cal' ? calSeverity : undefined}
             data-testid={`perio-${row}-${tooth}-${site}`}
             aria-label={row === 'rec' ? perioRecessionLabel(cell, carriedFrom) : cal.label}
           >{row === 'rec' ? signedMm(cell.recessionMm) : cal.text}</span>
@@ -579,7 +609,9 @@
   {@const buccalCells = siteOrder(tooth, 'buccal').map((site) =>
     pendingCell(perioCell(tooth, site, missing, readings), pending.get(`${tooth}:${site}`)),
   )}
-  {@const anatomical = overlay ? anatomicalToothOverlay(tooth, arch, frame, buccalCells, missing.has(tooth)) : null}
+  {@const anatomical = overlay
+    ? anatomicalToothOverlay(tooth, arch, frame, buccalCells, missing.has(tooth), thresholds)
+    : null}
   <div class="face" class:lower={arch === 'lower'}>
     <div class="art" style:aspect-ratio="{frame.width} / {frame.height}">
       {#if drawing}
@@ -682,17 +714,61 @@
         </button>
       {/each}
     </div>
-    <button
-      type="button"
-      class="probe-bar-btn"
-      class:active-toggle={overlay}
-      data-testid="perio-overlay-toggle"
-      aria-pressed={overlay}
-      onclick={() => (overlay = !overlay)}
-    >
-      {overlay ? 'Hide anatomical overlay' : 'Anatomical overlay'}
-    </button>
+    <div class="view-actions">
+      {#if canEditThresholds}
+        <button
+          type="button"
+          class="probe-bar-btn"
+          class:active-toggle={thresholdEditorOpen}
+          data-testid="perio-thresholds-toggle"
+          aria-expanded={thresholdEditorOpen}
+          onclick={openThresholdEditor}
+        >
+          Thresholds ({thresholds.warnMm}/{thresholds.alertMm} mm)
+        </button>
+      {/if}
+      <button
+        type="button"
+        class="probe-bar-btn"
+        class:active-toggle={overlay}
+        data-testid="perio-overlay-toggle"
+        aria-pressed={overlay}
+        onclick={() => (overlay = !overlay)}
+      >
+        {overlay ? 'Hide anatomical overlay' : 'Anatomical overlay'}
+      </button>
+    </div>
   </div>
+  {#if canEditThresholds && thresholdEditorOpen}
+    <form class="threshold-editor" data-testid="perio-thresholds-editor" onsubmit={submitThresholds}>
+      <label class="threshold-field">
+        <span>Warn ≥ (mm)</span>
+        <input
+          type="number"
+          min="1"
+          max="14"
+          data-testid="perio-threshold-warn-input"
+          bind:value={draftWarnMm}
+        />
+      </label>
+      <label class="threshold-field">
+        <span>Alert ≥ (mm)</span>
+        <input
+          type="number"
+          min="2"
+          max="15"
+          data-testid="perio-threshold-alert-input"
+          bind:value={draftAlertMm}
+        />
+      </label>
+      <button type="submit" class="probe-bar-btn active-toggle" data-testid="perio-threshold-save">
+        Save thresholds
+      </button>
+      {#if thresholdError !== ''}
+        <span class="threshold-error" data-testid="perio-threshold-error" role="alert">{thresholdError}</span>
+      {/if}
+    </form>
+  {/if}
   {#if !readonly}
     <div class="probe-bar" data-testid="perio-probe-bar">
       <label class="probe-script-control">
@@ -800,6 +876,9 @@
         {#if carriedFrom !== null}
           <div class="legend carried-legend" data-testid="perio-carried-legend">{carriedLegend(carriedFrom)}</div>
         {/if}
+        <div class="legend threshold-legend" data-testid="perio-threshold-legend">
+          {perioThresholdLegend(thresholds)}
+        </div>
         {#if overlay}
           <div class="legend overlay-legend" data-testid="perio-overlay-legend">{PERIO_OVERLAY_LEGEND}</div>
         {/if}
@@ -920,13 +999,73 @@
   .perio.quadrant-zoom .secondary-legend,
   .perio.quadrant-zoom .formula-legend,
   .perio.quadrant-zoom .carried-legend,
+  .perio.quadrant-zoom .threshold-legend,
   .perio.quadrant-zoom .overlay-legend {
     grid-column: 2 / 10;
   }
 
-  .overlay-legend {
+  .threshold-legend {
     grid-column: 2 / 18;
     grid-row: 4;
+  }
+
+  .overlay-legend {
+    grid-column: 2 / 18;
+    grid-row: 5;
+  }
+
+  .view-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-1);
+  }
+
+  .threshold-editor {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-2);
+    padding: var(--space-1) var(--space-2);
+    background: var(--surface);
+    border: 1px dashed var(--hairline);
+    border-radius: var(--radius-card);
+    font-family: var(--font-ui);
+    font-size: var(--text-xs);
+    color: var(--ink);
+  }
+
+  .threshold-field {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-1);
+  }
+
+  .threshold-field input {
+    width: 3.5rem;
+    padding: 2px var(--space-1);
+    border: 1px solid var(--hairline);
+    border-radius: var(--radius-control);
+    background: var(--ground);
+    color: var(--ink);
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+  }
+
+  .threshold-error {
+    color: var(--alert);
+    font-weight: 600;
+  }
+
+  .secondary[data-row='cal'] .figure.cal-warn {
+    color: var(--perio-warn-ink);
+    font-weight: 700;
+  }
+
+  .secondary[data-row='cal'] .figure.cal-alert {
+    color: var(--perio-alert-ink);
+    font-weight: 700;
+    text-decoration: underline;
   }
 
   .view-bar {
@@ -1665,6 +1804,7 @@
     .cell.probe-next::before,
     .probe-bar,
     .view-bar,
+    .threshold-editor,
     .custom-passes {
       display: none;
     }

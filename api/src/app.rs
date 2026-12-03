@@ -154,7 +154,9 @@ use self::perio::{
     record_perio_print,
 };
 use self::practice_export::post_practice_export;
-use self::practice_preferences::{post_menu_overlay, read_menu_overlay};
+use self::practice_preferences::{
+    post_menu_overlay, post_perio_thresholds, read_menu_overlay, read_perio_thresholds,
+};
 use self::prescriptions::{
     check_prescription_safety, post_prescription, post_prescription_annotation,
     read_chart_prescriptions,
@@ -313,6 +315,10 @@ pub fn router(state: AppState, ui_directory: Option<PathBuf>) -> Router {
         .route(
             "/practice/menu-overlay",
             get(read_menu_overlay).post(post_menu_overlay),
+        )
+        .route(
+            "/practice/perio-thresholds",
+            get(read_perio_thresholds).post(post_perio_thresholds),
         )
         .route("/practice/export", post(post_practice_export))
         .route(
@@ -989,6 +995,7 @@ enum ApiError {
     InvalidQueryParameter(String),
     InvalidPlan,
     InvalidMenuOverlay(String),
+    InvalidPerioThresholds(String),
     UnknownTender,
     NotFound,
     UnknownResource(&'static str),
@@ -1062,6 +1069,9 @@ impl ApiError {
             }
             ApiError::InvalidPlan => (StatusCode::BAD_REQUEST, "invalid_plan"),
             ApiError::InvalidMenuOverlay(_) => (StatusCode::BAD_REQUEST, "invalid_menu_overlay"),
+            ApiError::InvalidPerioThresholds(_) => {
+                (StatusCode::BAD_REQUEST, "invalid_perio_thresholds")
+            }
             ApiError::UnknownTender => (StatusCode::BAD_REQUEST, "unknown_tender"),
             ApiError::NotFound => (StatusCode::NOT_FOUND, "not_found"),
             ApiError::UnknownResource(code) => (StatusCode::NOT_FOUND, code),
@@ -1230,7 +1240,9 @@ impl IntoResponse for ApiError {
                     (status, Json(payload)).into_response()
                 }
             },
-            ApiError::InvalidQueryParameter(message) | ApiError::InvalidMenuOverlay(message) => {
+            ApiError::InvalidQueryParameter(message)
+            | ApiError::InvalidMenuOverlay(message)
+            | ApiError::InvalidPerioThresholds(message) => {
                 let payload = ErrorPayload {
                     error: code.to_string(),
                     message: Some(message),

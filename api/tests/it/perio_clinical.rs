@@ -662,3 +662,102 @@ async fn api_proves_d4341_auto_attachment_d4910_interval_warning_on_claim_and_st
         Some(format!("Periodontitis Stage III Grade B · diagnosed {five_weeks_ago}").as_str())
     );
 }
+
+#[tokio::test]
+async fn practice_perio_thresholds_persist_validate_and_audit() {
+    let store = startup::every_day_demo_store().unwrap();
+    let app = router(AppState::new(store.clone(), Mode::Demo), None);
+    let manager = sign_in(&app, prakari::demo::DEMO_MANAGER_USER_ID).await;
+    let dentist = sign_in(&app, DENTIST_USER_ID).await;
+
+    let (initial, _) = send(&app, get("/api/practice/perio-thresholds", Some(&dentist))).await;
+    assert_eq!(initial.status, StatusCode::OK);
+    assert_eq!(
+        initial.json(),
+        json!({ "perio_warn_mm": 4, "perio_alert_mm": 6 })
+    );
+
+    let (forbidden, _) = send(
+        &app,
+        post(
+            "/api/practice/perio-thresholds",
+            Some(&dentist),
+            json!({ "idempotency_key": "pt-denied", "perio_warn_mm": 3, "perio_alert_mm": 5 }),
+        ),
+    )
+    .await;
+    assert_eq!(forbidden.status, StatusCode::FORBIDDEN);
+
+    let (invalid_order, _) = send(
+        &app,
+        post(
+            "/api/practice/perio-thresholds",
+            Some(&manager),
+            json!({ "idempotency_key": "pt-bad-order", "perio_warn_mm": 5, "perio_alert_mm": 5 }),
+        ),
+    )
+    .await;
+    assert_eq!(invalid_order.status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        invalid_order.json()["error"],
+        json!("invalid_perio_thresholds")
+    );
+
+    let (invalid_range, _) = send(
+        &app,
+        post(
+            "/api/practice/perio-thresholds",
+            Some(&manager),
+            json!({ "idempotency_key": "pt-bad-range", "perio_warn_mm": 3, "perio_alert_mm": 16 }),
+        ),
+    )
+    .await;
+    assert_eq!(invalid_range.status, StatusCode::BAD_REQUEST);
+
+    let (unknown_field, _) = send(
+        &app,
+        post(
+            "/api/practice/perio-thresholds",
+            Some(&manager),
+            json!({ "idempotency_key": "pt-extra", "perio_warn_mm": 3, "perio_alert_mm": 5, "bogus": 1 }),
+        ),
+    )
+    .await;
+    assert_eq!(unknown_field.status, StatusCode::BAD_REQUEST);
+
+    let (saved, _) = send(
+        &app,
+        post(
+            "/api/practice/perio-thresholds",
+            Some(&manager),
+            json!({ "idempotency_key": "pt-save-1", "perio_warn_mm": 3, "perio_alert_mm": 5 }),
+        ),
+    )
+    .await;
+    assert_eq!(saved.status, StatusCode::OK, "{}", saved.json());
+    assert_eq!(
+        saved.json(),
+        json!({ "perio_warn_mm": 3, "perio_alert_mm": 5 })
+    );
+
+    let (reloaded, _) = send(&app, get("/api/practice/perio-thresholds", Some(&dentist))).await;
+    assert_eq!(reloaded.status, StatusCode::OK);
+    assert_eq!(
+        reloaded.json(),
+        json!({ "perio_warn_mm": 3, "perio_alert_mm": 5 })
+    );
+
+    let audited: i64 = store
+        .call(|db| {
+            db.conn()
+                .query_row(
+                    "SELECT COUNT(*) FROM audit_event WHERE action = 'set_perio_thresholds' AND outcome = 'success'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap()
+        })
+        .await
+        .unwrap();
+    assert_eq!(audited, 1);
+}

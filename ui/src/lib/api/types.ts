@@ -1132,6 +1132,10 @@ export type MenuOverlayPayload = { overlay: Record<string, unknown> | null, };
 
 export type SetMenuOverlayRequest = { idempotency_key?: string, overlay: Record<string, unknown> | null, };
 
+export type PerioThresholdsPayload = { perio_warn_mm: number, perio_alert_mm: number, };
+
+export type SetPerioThresholdsRequest = { idempotency_key?: string, perio_warn_mm: number, perio_alert_mm: number, };
+
 export type WebSubmissionKindPayload = "online_booking" | "intake_form";
 
 export type WebSubmissionOutcomePayload = "pending" | "matched_existing" | "created_new" | "booked" | "declined";

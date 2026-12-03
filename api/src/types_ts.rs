@@ -232,7 +232,9 @@ use crate::payload::{
 use crate::payload::{
     LostToothPayload, StagingEvidencePayload, ToothLossPayload, WorstAttachmentPayload,
 };
-use crate::payload::{MenuOverlayPayload, SetMenuOverlayRequest};
+use crate::payload::{
+    MenuOverlayPayload, PerioThresholdsPayload, SetMenuOverlayRequest, SetPerioThresholdsRequest,
+};
 use crate::payload::{
     OfficeBillingConfigPayload, PlanOfficeFeeSchedulePayload, SetOfficeBillingConfigRequest,
     SetPlanOfficeFeeScheduleRequest,
@@ -837,6 +839,8 @@ pub fn render() -> String {
         OfflineClockSkewExceededPayload::decl(&config),
         MenuOverlayPayload::decl(&config),
         SetMenuOverlayRequest::decl(&config),
+        PerioThresholdsPayload::decl(&config),
+        SetPerioThresholdsRequest::decl(&config),
         WebSubmissionKindPayload::decl(&config),
         WebSubmissionOutcomePayload::decl(&config),
         WebSubmissionActionPayload::decl(&config),

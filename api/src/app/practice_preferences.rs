@@ -3,10 +3,12 @@ use axum::extract::State;
 use axum::extract::rejection::JsonRejection;
 use prakari::commands::{CommandError, CommandRequest, Reader};
 use prakari::ids::new_ulid;
-use prakari::practice_preferences::{self, PracticePreferenceError};
+use prakari::practice_preferences::{self, PerioThresholds, PracticePreferenceError};
 
 use super::{ApiError, AppState, Authenticated, payload_hash};
-use crate::payload::{MenuOverlayPayload, SetMenuOverlayRequest};
+use crate::payload::{
+    MenuOverlayPayload, PerioThresholdsPayload, SetMenuOverlayRequest, SetPerioThresholdsRequest,
+};
 
 pub(super) async fn read_menu_overlay(
     State(app): State<AppState>,
@@ -63,6 +65,66 @@ pub(super) async fn post_menu_overlay(
     Ok(Json(payload))
 }
 
+pub(super) async fn read_perio_thresholds(
+    State(app): State<AppState>,
+    caller: Authenticated,
+) -> Result<Json<PerioThresholdsPayload>, ApiError> {
+    let user_id = caller.user_id;
+    let stored = app
+        .store
+        .call(move |db| {
+            let reader = Reader { user_id: &user_id };
+            practice_preferences::perio_thresholds(db, &reader).map_err(menu_overlay_failure)
+        })
+        .await
+        .map_err(ApiError::internal)??;
+    Ok(Json(PerioThresholdsPayload {
+        perio_warn_mm: stored.perio_warn_mm,
+        perio_alert_mm: stored.perio_alert_mm,
+    }))
+}
+
+pub(super) async fn post_perio_thresholds(
+    State(app): State<AppState>,
+    caller: Authenticated,
+    body: Result<Json<SetPerioThresholdsRequest>, JsonRejection>,
+) -> Result<Json<PerioThresholdsPayload>, ApiError> {
+    let Json(body) = body.map_err(|_| ApiError::MalformedBody)?;
+    if matches!(body.idempotency_key.as_deref(), Some("")) {
+        return Err(ApiError::EmptyIdempotencyKey);
+    }
+    let user_id = caller.user_id;
+    let stored = app
+        .store
+        .call(move |db| {
+            let request_hash = payload_hash(&body)?;
+            let idempotency_key = match body.idempotency_key {
+                Some(key) => key,
+                None => new_ulid(db).map_err(ApiError::internal)?,
+            };
+            let request = CommandRequest {
+                user_id: &user_id,
+                idempotency_key: &idempotency_key,
+                request_hash: &request_hash,
+            };
+            practice_preferences::set_perio_thresholds(
+                db,
+                &request,
+                PerioThresholds {
+                    perio_warn_mm: body.perio_warn_mm,
+                    perio_alert_mm: body.perio_alert_mm,
+                },
+            )
+            .map_err(menu_overlay_failure)
+        })
+        .await
+        .map_err(ApiError::internal)??;
+    Ok(Json(PerioThresholdsPayload {
+        perio_warn_mm: stored.perio_warn_mm,
+        perio_alert_mm: stored.perio_alert_mm,
+    }))
+}
+
 fn overlay_payload(raw: Option<String>) -> Result<MenuOverlayPayload, ApiError> {
     let overlay = match raw {
         Some(text) => Some(serde_json::from_str(&text).map_err(ApiError::internal)?),
@@ -93,6 +155,12 @@ fn menu_overlay_failure(failure: CommandError) -> ApiError {
             limit,
             ..
         }) => ApiError::InvalidMenuOverlay(format!("Menu overlay exceeds the {limit}-byte limit.")),
+        CommandError::PracticePreference(PracticePreferenceError::InvalidPerioThresholds {
+            warn_mm,
+            alert_mm,
+        }) => ApiError::InvalidPerioThresholds(format!(
+            "Perio thresholds require 1 <= warn ({warn_mm}) < alert ({alert_mm}) <= 15 mm."
+        )),
         other => ApiError::internal(other),
     }
 }

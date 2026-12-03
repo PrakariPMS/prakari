@@ -21,12 +21,17 @@ describe('perioGrid helpers', () => {
     assert.deepEqual(siteOrder(25, 'lingual'), ['DL', 'L', 'ML']);
   });
 
-  it('classifies depth bands accurately', () => {
+  it('classifies depth bands accurately for default and custom thresholds', () => {
     assert.equal(depthBand(null), 'empty');
     assert.equal(depthBand(3), 'neutral');
     assert.equal(depthBand(4), 'warn');
     assert.equal(depthBand(5), 'warn');
     assert.equal(depthBand(6), 'alert');
+
+    const strict = { warnMm: 3, alertMm: 5 };
+    assert.equal(depthBand(2, strict), 'neutral');
+    assert.equal(depthBand(3, strict), 'warn');
+    assert.equal(depthBand(5, strict), 'alert');
   });
 
   it('skips missing teeth during keyboard grid focus movement', () => {

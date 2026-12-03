@@ -81,7 +81,9 @@ import type {
   PracticeExportPayload,
   PracticeExportRequest,
   MenuOverlayPayload,
+  PerioThresholdsPayload,
   SetMenuOverlayRequest,
+  SetPerioThresholdsRequest,
   PracticePoliciesPayload,
   SetPracticePoliciesRequest,
   WaitlistActionRequest,
@@ -2131,6 +2133,17 @@ export function readMenuOverlay(): Promise<MenuOverlayPayload> {
 
 export function setMenuOverlay(body: SetMenuOverlayRequest): Promise<MenuOverlayPayload> {
   return request<MenuOverlayPayload>('/api/practice/menu-overlay', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  });
+}
+
+export function readPerioThresholds(): Promise<PerioThresholdsPayload> {
+  return request<PerioThresholdsPayload>('/api/practice/perio-thresholds');
+}
+
+export function setPerioThresholds(body: SetPerioThresholdsRequest): Promise<PerioThresholdsPayload> {
+  return request<PerioThresholdsPayload>('/api/practice/perio-thresholds', {
     method: 'POST',
     body: JSON.stringify(body),
   });

@@ -38,6 +38,20 @@ const ALERT_FROM_MM = 6;
 const MESIAL_ON_LEFT_FROM = 9;
 const MESIAL_ON_LEFT_THROUGH = 24;
 
+export type PerioThresholds = {
+  warnMm: number;
+  alertMm: number;
+};
+
+export const DEFAULT_PERIO_THRESHOLDS: PerioThresholds = {
+  warnMm: WARN_FROM_MM,
+  alertMm: ALERT_FROM_MM,
+};
+
+export function perioThresholdLegend(thresholds: PerioThresholds = DEFAULT_PERIO_THRESHOLDS): string {
+  return `Thresholds: warn ≥ ${thresholds.warnMm} mm · alert ≥ ${thresholds.alertMm} mm`;
+}
+
 export type DepthBand = 'empty' | 'neutral' | 'warn' | 'alert';
 
 export const UPPER_TEETH = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16] as const;
@@ -250,10 +264,13 @@ export function movePerioFocus(grid: PerioFocusGrid, place: PerioFocusPlace, key
   return place;
 }
 
-export function depthBand(depthMm: number | null): DepthBand {
+export function depthBand(
+  depthMm: number | null,
+  thresholds: PerioThresholds = DEFAULT_PERIO_THRESHOLDS,
+): DepthBand {
   if (depthMm === null) return 'empty';
-  if (depthMm >= ALERT_FROM_MM) return 'alert';
-  if (depthMm >= WARN_FROM_MM) return 'warn';
+  if (depthMm >= thresholds.alertMm) return 'alert';
+  if (depthMm >= thresholds.warnMm) return 'warn';
   return 'neutral';
 }
 
@@ -581,6 +598,7 @@ export function anatomicalToothOverlay(
   frame: PerioSilhouetteFrame,
   cells: readonly PerioCell[],
   missing: boolean,
+  thresholds: PerioThresholds = DEFAULT_PERIO_THRESHOLDS,
 ): AnatomicalToothOverlay | null {
   if (missing || cells.length === 0) return null;
   const y0 = parseFrameTop(frame.viewBox);
@@ -616,7 +634,7 @@ export function anatomicalToothOverlay(
         y: top,
         height: barH,
         depthMm: cell.depthMm,
-        band: depthBand(cell.depthMm),
+        band: depthBand(cell.depthMm, thresholds),
       });
     }
     if (cell.mgjMm !== null) {
