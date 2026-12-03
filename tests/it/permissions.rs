@@ -1719,6 +1719,9 @@ fn read_calls() -> Vec<(&'static str, ReadCall)> {
         ("stored_claim", |books, reader| {
             claims::stored_claim(&books.db, reader, MISSING_ID).map(drop)
         }),
+        ("scrub_claim", |books, reader| {
+            claims::scrub_claim(&books.db, reader, MISSING_ID).map(drop)
+        }),
         ("replay_claim", |books, reader| {
             claims::replay_claim(&books.db, reader, MISSING_ID).map(drop)
         }),
@@ -1966,6 +1969,29 @@ fn read_calls() -> Vec<(&'static str, ReadCall)> {
         ("read_domain_events", |books, reader| {
             prakari::domain_events::read_domain_events(&books.db, reader, None, &[], None, 50)
                 .map(drop)
+        }),
+        ("list_mcp_subscriptions", |books, reader| {
+            prakari::mcp_events::list_mcp_subscriptions(&books.db, reader, MISSING_ID).map(drop)
+        }),
+        ("poll_subscription_events", |books, reader| {
+            let client = prakari::api_clients::AuthenticatedApiClient {
+                id: MISSING_ID.to_string(),
+                practice_id: PRAKARI_PRACTICE.to_string(),
+                name: "Test".to_string(),
+                scopes: vec![Permission::ScheduleView],
+                office_id: None,
+                acting_user_id: reader.user_id.to_string(),
+                rate_limit_per_minute: 60,
+                remaining_in_window: 60,
+                sandbox: false,
+            };
+            prakari::mcp_events::poll_subscription_events(
+                &books.db, reader, &client, MISSING_ID, None, 50,
+            )
+            .map(drop)
+        }),
+        ("list_mcp_dead_letters", |books, reader| {
+            prakari::mcp_events::list_mcp_dead_letters(&books.db, reader).map(drop)
         }),
         ("list_patient_tasks", |books, reader| {
             prakari::tasks::list_patient_tasks(&books.db, reader, &books.patient_id, None).map(drop)

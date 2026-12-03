@@ -568,6 +568,9 @@ pub const READ_PERMISSION_MAP: &[(&str, Permission)] = &[
     ("get_web_submission", Permission::PatientView),
     ("list_tasks", Permission::ScheduleView),
     ("read_domain_events", Permission::ScheduleView),
+    ("list_mcp_subscriptions", Permission::ScheduleView),
+    ("poll_subscription_events", Permission::ScheduleView),
+    ("list_mcp_dead_letters", Permission::SetupOffice),
     ("list_patient_tasks", Permission::ScheduleView),
     ("list_patient_tasks", Permission::PatientView),
     ("get_task", Permission::ScheduleView),
@@ -648,6 +651,7 @@ pub const READ_PERMISSION_MAP: &[(&str, Permission)] = &[
     ("patient_membership", Permission::PatientView),
     ("open_claims", Permission::ClaimView),
     ("stored_claim", Permission::ClaimView),
+    ("scrub_claim", Permission::ClaimView),
     ("replay_claim", Permission::ClaimView),
     ("patient_claims", Permission::ClaimView),
     ("attachable_documents", Permission::ClaimPrepare),
@@ -850,6 +854,7 @@ pub const NO_PATIENT_DATA_READS: &[&str] = &[
     "skew_refusal_sentence",
     "format_reconciliation_markdown",
     "write_reconciliation_reports",
+    "hmac_sha256_hex",
 ];
 
 pub const AUTHENTICATION_OPERATIONS: &[&str] = &[
@@ -886,6 +891,11 @@ pub const SYSTEM_OPERATIONS: &[&str] = &[
     "record_sync_failure",
     "record_sync_success",
     "stage_web_submission",
+    "mcp_subscribe_events",
+    "mcp_unsubscribe_events",
+    "mcp_ack_events_cursor",
+    "mcp_enqueue_webhook_deliveries",
+    "mcp_record_webhook_attempt",
 ];
 
 pub struct RoleTemplate {

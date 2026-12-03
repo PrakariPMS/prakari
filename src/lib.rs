@@ -47,6 +47,7 @@ pub mod labs;
 mod lifecycle;
 pub mod lists;
 pub mod local_time;
+pub mod mcp_events;
 pub mod membership;
 pub mod messaging;
 pub mod migrations;
@@ -91,4 +92,6 @@ pub mod verifications;
 pub mod waitlist_policy;
 pub mod web_staging;
 pub mod worklist_batch;
-pub use prakari_rules::{finding_types, perio_rules, prescribing, task_lifecycle, visit_state};
+pub use prakari_rules::{
+    finding_types, mcp_delivery_lifecycle, perio_rules, prescribing, task_lifecycle, visit_state,
+};

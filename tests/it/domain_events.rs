@@ -1126,3 +1126,167 @@ fn all_sixteen_canonical_domain_events_are_emitted_through_core_commands() {
         assert!(!row.payload_json.contains("Secret remittance"));
     }
 }
+
+#[test]
+fn every_mcp_delivery_state_and_event_follows_the_transition_table() {
+    use prakari::mcp_delivery_lifecycle::{
+        McpDeliveryAction, McpDeliveryEvent, McpDeliveryRefusal, McpDeliveryState, allowed_actions,
+        transition,
+    };
+
+    let expected: &[(
+        McpDeliveryState,
+        McpDeliveryEvent,
+        Result<McpDeliveryState, McpDeliveryRefusal>,
+    )] = &[
+        (
+            McpDeliveryState::Pending,
+            McpDeliveryEvent::Succeed,
+            Ok(McpDeliveryState::Delivered),
+        ),
+        (
+            McpDeliveryState::Pending,
+            McpDeliveryEvent::RetryLater,
+            Ok(McpDeliveryState::Failed),
+        ),
+        (
+            McpDeliveryState::Pending,
+            McpDeliveryEvent::Exhaust,
+            Ok(McpDeliveryState::DeadLetter),
+        ),
+        (
+            McpDeliveryState::Failed,
+            McpDeliveryEvent::Succeed,
+            Ok(McpDeliveryState::Delivered),
+        ),
+        (
+            McpDeliveryState::Failed,
+            McpDeliveryEvent::RetryLater,
+            Ok(McpDeliveryState::Failed),
+        ),
+        (
+            McpDeliveryState::Failed,
+            McpDeliveryEvent::Exhaust,
+            Ok(McpDeliveryState::DeadLetter),
+        ),
+        (
+            McpDeliveryState::Delivered,
+            McpDeliveryEvent::Succeed,
+            Err(McpDeliveryRefusal::AlreadyDelivered),
+        ),
+        (
+            McpDeliveryState::Delivered,
+            McpDeliveryEvent::RetryLater,
+            Err(McpDeliveryRefusal::AlreadyDelivered),
+        ),
+        (
+            McpDeliveryState::Delivered,
+            McpDeliveryEvent::Exhaust,
+            Err(McpDeliveryRefusal::AlreadyDelivered),
+        ),
+        (
+            McpDeliveryState::DeadLetter,
+            McpDeliveryEvent::Succeed,
+            Err(McpDeliveryRefusal::AlreadyDeadLettered),
+        ),
+        (
+            McpDeliveryState::DeadLetter,
+            McpDeliveryEvent::RetryLater,
+            Err(McpDeliveryRefusal::AlreadyDeadLettered),
+        ),
+        (
+            McpDeliveryState::DeadLetter,
+            McpDeliveryEvent::Exhaust,
+            Err(McpDeliveryRefusal::AlreadyDeadLettered),
+        ),
+    ];
+
+    assert_eq!(
+        expected.len(),
+        McpDeliveryState::ALL.len() * McpDeliveryEvent::ALL.len()
+    );
+    for (state, event, want) in expected {
+        assert_eq!(transition(*state, *event), *want);
+    }
+    assert_eq!(
+        allowed_actions(McpDeliveryState::Pending),
+        vec![
+            McpDeliveryAction::Succeed,
+            McpDeliveryAction::RetryLater,
+            McpDeliveryAction::Exhaust,
+        ]
+    );
+    assert_eq!(
+        allowed_actions(McpDeliveryState::Failed),
+        vec![
+            McpDeliveryAction::Succeed,
+            McpDeliveryAction::RetryLater,
+            McpDeliveryAction::Exhaust,
+        ]
+    );
+    assert!(allowed_actions(McpDeliveryState::Delivered).is_empty());
+    assert!(allowed_actions(McpDeliveryState::DeadLetter).is_empty());
+    for state in McpDeliveryState::ALL {
+        assert_eq!(McpDeliveryState::parse(state.as_str()), Some(state));
+    }
+}
+
+#[test]
+fn mcp_event_subscription_and_delivery_indexes_cover_every_foreign_key() {
+    let books = books();
+    let sub_expected: &[(&str, &[&str])] = &[
+        ("mcp_event_subscription_client", &["api_client_id"]),
+        ("mcp_event_subscription_office", &["office_id"]),
+        ("mcp_event_subscription_command", &["command_id"]),
+    ];
+    for (name, cols) in sub_expected {
+        assert_eq!(
+            index_table(&books.db, name).as_deref(),
+            Some("mcp_event_subscription")
+        );
+        let actual = index_columns(&books.db, name);
+        let want: Vec<String> = cols.iter().map(|c| (*c).to_string()).collect();
+        assert_eq!(actual, want);
+    }
+    let sub_leading: BTreeSet<String> = sub_expected
+        .iter()
+        .filter_map(|(_, cols)| cols.first().map(|c| (*c).to_string()))
+        .collect();
+    for fk_col in fk_columns(&books.db, "mcp_event_subscription") {
+        assert!(
+            sub_leading.contains(&fk_col),
+            "mcp_event_subscription FK column {fk_col} must have a leading index"
+        );
+    }
+
+    let del_expected: &[(&str, &[&str])] = &[
+        (
+            "mcp_event_delivery_subscription",
+            &["subscription_id", "delivery_state"],
+        ),
+        ("mcp_event_delivery_cursor", &["event_cursor"]),
+        (
+            "mcp_event_delivery_due",
+            &["delivery_state", "next_attempt_at"],
+        ),
+    ];
+    for (name, cols) in del_expected {
+        assert_eq!(
+            index_table(&books.db, name).as_deref(),
+            Some("mcp_event_delivery")
+        );
+        let actual = index_columns(&books.db, name);
+        let want: Vec<String> = cols.iter().map(|c| (*c).to_string()).collect();
+        assert_eq!(actual, want);
+    }
+    let del_leading: BTreeSet<String> = del_expected
+        .iter()
+        .filter_map(|(_, cols)| cols.first().map(|c| (*c).to_string()))
+        .collect();
+    for fk_col in fk_columns(&books.db, "mcp_event_delivery") {
+        assert!(
+            del_leading.contains(&fk_col),
+            "mcp_event_delivery FK column {fk_col} must have a leading index"
+        );
+    }
+}

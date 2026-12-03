@@ -1080,6 +1080,27 @@ pub fn stored_claim(
     )
 }
 
+pub fn scrub_claim(
+    db: &Db,
+    reader: &Reader,
+    claim_id: &str,
+) -> Result<Option<(ClaimProjection, Vec<Problem>)>, CommandError> {
+    commands::read(
+        db,
+        reader,
+        "scrub_claim",
+        VIEW_CLAIMS,
+        claim_target(claim_id),
+        |db| -> Result<Option<(ClaimProjection, Vec<Problem>)>, ClaimError> {
+            let Some(claim) = load_claim(db, claim_id)? else {
+                return Ok(None);
+            };
+            let problems = scrub(db, &claim)?;
+            Ok(Some((claim, problems)))
+        },
+    )
+}
+
 pub fn replay_claim(
     db: &Db,
     reader: &Reader,

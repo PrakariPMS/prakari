@@ -1508,6 +1508,51 @@ fn collect_integration_sync_failures(
             allowed_actions: vec![ExceptionAction::OpenIntegrations],
         });
     }
+
+    let mut dlq_stmt = db.conn().prepare(
+        "SELECT s.id, c.name, COUNT(*), MIN(d.updated_at) \
+         FROM mcp_event_delivery d \
+         JOIN mcp_event_subscription s ON s.id = d.subscription_id \
+         JOIN api_client c ON c.id = s.api_client_id \
+         WHERE d.delivery_state = ?1 \
+         GROUP BY s.id, c.name \
+         ORDER BY s.id",
+    )?;
+    let dlq_rows = dlq_stmt
+        .query_map(
+            [crate::mcp_delivery_lifecycle::McpDeliveryState::DeadLetter.as_str()],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, i64>(2)?,
+                    row.get::<_, Option<String>>(3)?,
+                ))
+            },
+        )?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for (sub_id, client_name, dead_count, oldest_at) in dlq_rows {
+        let anchor_day = oldest_at
+            .as_deref()
+            .and_then(|text| text.get(..10))
+            .and_then(parse_date)
+            .unwrap_or(today);
+        let age_days = (today - anchor_day).num_days().max(0);
+        out.push(ExceptionItem {
+            kind: ExceptionKind::IntegrationSyncFailures,
+            severity: ExceptionSeverity::Urgent,
+            summary: format!("{client_name}: {dead_count} dead-lettered MCP webhook event(s)"),
+            target_kind: ExceptionTargetKind::Integration,
+            target_id: sub_id,
+            office_id: None,
+            patient_id: None,
+            patient_name: None,
+            chart_id: None,
+            age_days,
+            count: dead_count,
+            allowed_actions: vec![ExceptionAction::OpenIntegrations],
+        });
+    }
     Ok(())
 }
 

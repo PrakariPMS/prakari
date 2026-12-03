@@ -639,15 +639,22 @@ fn run_find_unscheduled_treatment(
         office_id: target_office.map(ToString::to_string),
         ..ReportRequest::default()
     };
-    let report = catalog::run_report(db, &reader, "unscheduled_treatment", &req).map_err(
-        |err| match err {
+    let pending = db
+        .in_transaction(|db| catalog::read_for_audit(db, &reader, "unscheduled_treatment", &req))
+        .map_err(|err| match err {
             ReportError::Command(cmd) => map_command_error(cmd),
             other => ToolCallError::DomainRefusal {
                 code: "report_refused",
                 message: format!("{other:?}"),
             },
+        })?;
+    let report = pending.finish(db).map_err(|err| match err {
+        ReportError::Command(cmd) => map_command_error(cmd),
+        other => ToolCallError::DomainRefusal {
+            code: "report_refused",
+            message: format!("{other:?}"),
         },
-    )?;
+    })?;
     let limit = args.limit.unwrap_or(50).clamp(1, 200);
     let rows: Vec<Value> = report
         .rows
@@ -1264,18 +1271,14 @@ fn run_prepare_claim_submission(
     let reader = Reader {
         user_id: &client.acting_user_id,
     };
-    let Some(claim) =
-        claims::stored_claim(db, &reader, &args.claim_id).map_err(map_command_error)?
+    let Some((claim, problems)) =
+        claims::scrub_claim(db, &reader, &args.claim_id).map_err(map_command_error)?
     else {
         return Err(ToolCallError::DomainRefusal {
             code: "unknown_claim",
             message: "Claim not found.".to_string(),
         });
     };
-    let problems = claims::scrub(db, &claim).map_err(|err| ToolCallError::DomainRefusal {
-        code: "claim_scrub_error",
-        message: format!("{err:?}"),
-    })?;
     let ready_to_submit = problems.is_empty();
     let problems_json: Vec<Value> = problems
         .into_iter()

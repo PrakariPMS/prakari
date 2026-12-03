@@ -3701,3 +3701,46 @@ BEFORE DELETE ON domain_event
 BEGIN
   SELECT RAISE(ABORT, 'domain event is immutable');
 END;
+
+CREATE TABLE mcp_event_subscription (
+  id                   TEXT PRIMARY KEY,
+  api_client_id        TEXT NOT NULL REFERENCES api_client (id),
+  event_types_json     TEXT NOT NULL CHECK (json_valid(event_types_json) AND json_type(event_types_json) = 'array'),
+  office_id            TEXT REFERENCES office (id),
+  delivery_mode        TEXT NOT NULL CHECK (delivery_mode IN ('poll', 'sse', 'webhook')),
+  webhook_url          TEXT CHECK (webhook_url IS NULL OR trim(webhook_url) <> ''),
+  webhook_secret       TEXT CHECK (webhook_secret IS NULL OR trim(webhook_secret) <> ''),
+  webhook_secret_hash  TEXT CHECK (webhook_secret_hash IS NULL OR length(webhook_secret_hash) = 64),
+  last_acked_cursor    INTEGER NOT NULL DEFAULT 0 CHECK (last_acked_cursor >= 0),
+  max_attempts         INTEGER NOT NULL DEFAULT 5 CHECK (max_attempts BETWEEN 1 AND 20),
+  active               INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
+  created_at           TEXT NOT NULL CHECK (created_at <> ''),
+  unsubscribed_at      TEXT,
+  command_id           TEXT NOT NULL REFERENCES command (id),
+  CHECK ((delivery_mode = 'webhook') = (webhook_url IS NOT NULL)),
+  CHECK ((delivery_mode = 'webhook') = (webhook_secret IS NOT NULL)),
+  CHECK ((delivery_mode = 'webhook') = (webhook_secret_hash IS NOT NULL)),
+  CHECK ((active = 0) = (unsubscribed_at IS NOT NULL))
+) STRICT, WITHOUT ROWID;
+CREATE INDEX mcp_event_subscription_client ON mcp_event_subscription (api_client_id);
+CREATE INDEX mcp_event_subscription_office ON mcp_event_subscription (office_id);
+CREATE INDEX mcp_event_subscription_command ON mcp_event_subscription (command_id);
+
+CREATE TABLE mcp_event_delivery (
+  id                TEXT PRIMARY KEY,
+  subscription_id   TEXT NOT NULL REFERENCES mcp_event_subscription (id),
+  event_cursor      INTEGER NOT NULL REFERENCES domain_event (cursor),
+  event_id          TEXT NOT NULL CHECK (event_id <> ''),
+  delivery_state    TEXT NOT NULL CHECK (delivery_state IN ('pending', 'delivered', 'failed', 'dead_letter')),
+  attempts          INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0),
+  max_attempts      INTEGER NOT NULL DEFAULT 5 CHECK (max_attempts BETWEEN 1 AND 20),
+  next_attempt_at   TEXT,
+  last_http_status  INTEGER CHECK (last_http_status IS NULL OR last_http_status BETWEEN 100 AND 599),
+  last_error        TEXT,
+  created_at        TEXT NOT NULL CHECK (created_at <> ''),
+  updated_at        TEXT NOT NULL CHECK (updated_at <> ''),
+  UNIQUE (subscription_id, event_cursor)
+) STRICT, WITHOUT ROWID;
+CREATE INDEX mcp_event_delivery_subscription ON mcp_event_delivery (subscription_id, delivery_state);
+CREATE INDEX mcp_event_delivery_cursor ON mcp_event_delivery (event_cursor);
+CREATE INDEX mcp_event_delivery_due ON mcp_event_delivery (delivery_state, next_attempt_at);

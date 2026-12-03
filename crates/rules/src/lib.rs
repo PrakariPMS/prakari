@@ -11,6 +11,7 @@ pub mod finding_types;
 pub mod integration_lifecycle;
 pub mod journal_lifecycle;
 pub mod lab_case_lifecycle;
+pub mod mcp_delivery_lifecycle;
 pub mod money;
 pub mod patient_record_lifecycle;
 pub mod perio_lifecycle;

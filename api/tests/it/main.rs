@@ -27,6 +27,7 @@ mod labs;
 mod lan_tls;
 mod managed_backup;
 mod mcp;
+mod mcp_events;
 mod mcp_tools;
 mod migrations;
 mod money;

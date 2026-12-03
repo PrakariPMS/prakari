@@ -36,6 +36,7 @@ machine	integration	server	crates/rules/src/integration_lifecycle.rs	transition	
 machine	integration sync record	server	crates/rules/src/integration_lifecycle.rs	sync_record_transition	tests/it/integrations_api.rs "every_integration_sync_record_state_and_event_follows_the_transition_table"	sync_record_allowed_actions	integration_sync_record.status
 machine	patient record	server	crates/rules/src/patient_record_lifecycle.rs	transition	tests/it/patients.rs "every_patient_record_state_and_merge_context_follows_the_transition_table"	allowed_actions	patient.record_state
 machine	staff task	server	crates/rules/src/task_lifecycle.rs	transition	tests/it/tasks.rs "every_staff_task_state_and_event_follows_the_transition_table"	allowed_actions	staff_task.status
+machine	mcp event delivery	server	crates/rules/src/mcp_delivery_lifecycle.rs	transition	tests/it/domain_events.rs "every_mcp_delivery_state_and_event_follows_the_transition_table"	allowed_actions	mcp_event_delivery.delivery_state
 machine	probe queue	ui	ui/src/lib/chart/probeQueue.ts	transition	ui/src/lib/chart/probeQueue.test.ts "every accepted state and event pair leads to the literal target state"	allowedActions	-
 machine	card request	ui	ui/src/lib/cardRequest.ts	transition	ui/src/lib/cardRequest.test.ts "every phase and event pair has exactly the outcome in the literal table"	allowedActions	-
 machine	key owner	ui	ui/src/lib/keyOwner.ts	keyOwner	ui/src/lib/keyOwner.test.ts "every overlay and card snapshot is owned by the literal owner written out for it"	- it routes keys and offers no server action	-

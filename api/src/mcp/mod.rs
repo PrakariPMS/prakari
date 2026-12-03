@@ -1,4 +1,5 @@
 pub mod auth;
+pub mod events;
 pub mod protocol;
 pub mod stdio;
 pub mod tools;
@@ -67,12 +68,23 @@ pub(crate) async fn handle_mcp(
         log_mcp_call(&app, client.id.clone(), "POST", MCP_PATH, 202).await;
         return StatusCode::ACCEPTED.into_response();
     }
+    if req.method == "events/stream" {
+        log_mcp_call(&app, client.id.clone(), "POST", MCP_PATH, 200).await;
+        return events::handle_events_stream(&app, &headers, &client, req.params).await;
+    }
     let id = req.id.unwrap_or(Value::Null);
     let response = match req.method.as_str() {
         "initialize" => handle_initialize(id, req.params),
         "ping" => JsonRpcResponse::ok(id, json!({})),
         "tools/list" => handle_tools_list(&app, id, &client).await,
         "tools/call" => handle_tools_call(&app, id, &client, req.params).await,
+        "events/catalog" => events::handle_events_catalog(id),
+        "events/subscribe" => events::handle_events_subscribe(&app, id, &client, req.params).await,
+        "events/unsubscribe" => {
+            events::handle_events_unsubscribe(&app, id, &client, req.params).await
+        }
+        "events/list" => events::handle_events_list(&app, id, &client).await,
+        "events/poll" => events::handle_events_poll(&app, id, &client, req.params).await,
         _ => JsonRpcResponse::err(
             id,
             CODE_METHOD_NOT_FOUND,
@@ -111,6 +123,10 @@ fn handle_initialize(id: Value, params: Option<Value>) -> JsonRpcResponse {
             "capabilities": {
                 "tools": {
                     "listChanged": false
+                },
+                "events": {
+                    "modes": ["poll", "sse", "webhook"],
+                    "cursorResumption": true
                 }
             },
             "serverInfo": {
