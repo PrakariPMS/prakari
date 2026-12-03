@@ -328,6 +328,7 @@
   let perioZoom = $state<PerioZoom>('full');
   let perioOverlay = $state(false);
   let perioOverlaySide = $state<PerioOverlaySide>('buccal');
+  let perioPatientView = $state(false);
   let perioThresholds = $state<PerioThresholds>(DEFAULT_PERIO_THRESHOLDS);
   let perioThresholdError = $state('');
   let siteHistoryRows = $state<SiteHistoryRow[]>([]);
@@ -953,6 +954,7 @@
     perioConflict = null;
     endComparison();
     showPerioErrors = false;
+    perioPatientView = false;
     perioSelected = [];
     pickedExamId = null;
     pickRequest += 1;
@@ -3062,7 +3064,7 @@
               {#if printedExam}
                 <PerioReportHead lines={reportLines} />
               {/if}
-              <PerioGrid bind:this={perioGrid} printNotes={printedExam !== null && comparisonShown === null ? reportLegend(printedExam) : []} absentTeeth={perioAbsent} readings={perioExam?.sites ?? []} carriedFrom={carriedFromLabel(perioExam)} comparison={comparisonShown} mobilityRows={perioExam?.teeth ?? []} readonly={!perioTakesReadings} selected={perioSelected} implantTeeth={perioImplants} skipImplants={probePrefs.skipImplants} alternateRecession={probePrefs.alternateRecession} probeScript={scriptFromPrefs(probePrefs)} bind:zoom={perioZoom} bind:overlay={perioOverlay} bind:overlaySide={perioOverlaySide} thresholds={perioThresholds} canEditThresholds={heldAnywhere.includes('setup.catalog')} thresholdError={perioThresholdError} siteHistory={siteHistoryRows} {siteHistoryLoading} bind:reversed={probeReversed} {probeBlock} pending={pendingCells} examKey={perioExam?.id ?? ''} onprobe={onProbePost} onprobecondition={onProbeCondition} onprobestatus={onProbeStatus} onprobeleave={() => root?.focus()} onscriptchange={onProbeScriptChange} onthresholdchange={onPerioThresholdsChange} oninspectsite={onInspectPerioSite} onselect={selectPerioSite} oncontext={onPerioContext} />
+              <PerioGrid bind:this={perioGrid} printNotes={printedExam !== null && comparisonShown === null ? reportLegend(printedExam) : []} absentTeeth={perioAbsent} readings={perioExam?.sites ?? []} carriedFrom={carriedFromLabel(perioExam)} comparison={comparisonShown} mobilityRows={perioExam?.teeth ?? []} readonly={!perioTakesReadings} selected={perioSelected} implantTeeth={perioImplants} skipImplants={probePrefs.skipImplants} alternateRecession={probePrefs.alternateRecession} probeScript={scriptFromPrefs(probePrefs)} bind:zoom={perioZoom} bind:overlay={perioOverlay} bind:overlaySide={perioOverlaySide} bind:patientView={perioPatientView} stage={perioExam?.stage ?? null} grade={perioExam?.grade ?? null} thresholds={perioThresholds} canEditThresholds={heldAnywhere.includes('setup.catalog')} thresholdError={perioThresholdError} siteHistory={siteHistoryRows} {siteHistoryLoading} bind:reversed={probeReversed} {probeBlock} pending={pendingCells} examKey={perioExam?.id ?? ''} onprobe={onProbePost} onprobecondition={onProbeCondition} onprobestatus={onProbeStatus} onprobeleave={() => root?.focus()} onscriptchange={onProbeScriptChange} onthresholdchange={onPerioThresholdsChange} oninspectsite={onInspectPerioSite} onselect={selectPerioSite} oncontext={onPerioContext} />
               {#if comparisonShown !== null}
                 <PerioCompareGraph comparison={comparisonShown} open={compareGraphOpen} zoom={perioZoom} onzoomchange={(nextZoom) => (perioZoom = nextZoom)} onclose={() => (compareGraphOpen = false)} />
               {/if}

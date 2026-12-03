@@ -83,7 +83,18 @@
     type ProbeSite,
     type ProbeState,
   } from './probePath';
+  import { shortDate } from '../time';
   import PerioPad from './PerioPad.svelte';
+  import PerioPatientSummary from './PerioPatientSummary.svelte';
+  import PerioToothExplainer from './PerioToothExplainer.svelte';
+  import {
+    focusAreas,
+    gumHealthSummary,
+    patientProgressSummary,
+    plainStageSummary,
+    toothPatientDetail,
+    type PatientFocusArea,
+  } from './perioPatient';
 
   export type SiteHistoryRow = {
     examId: string;
@@ -112,6 +123,9 @@
     zoom?: PerioZoom;
     overlay?: boolean;
     overlaySide?: PerioOverlaySide;
+    patientView?: boolean;
+    stage?: number | null;
+    grade?: string | null;
     thresholds?: PerioThresholds;
     canEditThresholds?: boolean;
     thresholdError?: string;
@@ -131,6 +145,7 @@
     oninspectsite?: (site: ProbeSite | null) => void;
     onselect?: (tooth: number, site: PerioSiteName) => void;
     oncontext?: (tooth: number, site: PerioSiteName, event: MouseEvent) => void;
+    onprintpatient?: () => void;
   };
 
   let {
@@ -148,6 +163,9 @@
     zoom = $bindable<PerioZoom>('full'),
     overlay = $bindable(false),
     overlaySide = $bindable<PerioOverlaySide>('buccal'),
+    patientView = $bindable(false),
+    stage = null,
+    grade = null,
     thresholds = DEFAULT_PERIO_THRESHOLDS,
     canEditThresholds = false,
     thresholdError = '',
@@ -167,6 +185,7 @@
     oninspectsite,
     onselect,
     oncontext,
+    onprintpatient,
   }: Props = $props();
 
   const frames = perioSilhouetteFrames();
@@ -190,6 +209,72 @@
   let customEditorOpen = $state(false);
   let thresholdEditorOpen = $state(false);
   let siteHistoryOpen = $state(false);
+  let explainedTooth = $state<number | null>(null);
+  let activeRegionId = $state<string | null>(null);
+  let savedOverlay = false;
+  let savedOverlaySide: PerioOverlaySide = 'buccal';
+
+  const patientSummary = $derived(
+    patientView ? gumHealthSummary(readings, absentTeeth, thresholds) : null,
+  );
+  const patientFocusAreas = $derived(
+    patientView ? focusAreas(readings, absentTeeth, thresholds) : [],
+  );
+  const patientStageSummary = $derived(
+    patientView ? plainStageSummary(stage, grade) : null,
+  );
+  const patientProgress = $derived(
+    patientView && comparison !== null && compareOn !== null
+      ? patientProgressSummary(comparison, shortDate(compareOn.previous), shortDate(compareOn.shown))
+      : null,
+  );
+  const activeFocusTeeth = $derived.by(() => {
+    if (!patientView || activeRegionId === null) return new Set<number>();
+    const found = patientFocusAreas.find((area) => area.id === activeRegionId);
+    return new Set(found?.teeth ?? []);
+  });
+  const explainedDetail = $derived(
+    patientView && explainedTooth !== null
+      ? toothPatientDetail(explainedTooth, readings, absentTeeth, mobilityRows, thresholds)
+      : null,
+  );
+
+  function togglePatientView() {
+    if (!patientView) {
+      savedOverlay = overlay;
+      savedOverlaySide = overlaySide;
+      patientView = true;
+      overlay = true;
+      overlaySide = 'deepest';
+      siteHistoryOpen = false;
+      thresholdEditorOpen = false;
+      probing = false;
+      return;
+    }
+    patientView = false;
+    explainedTooth = null;
+    activeRegionId = null;
+    overlay = savedOverlay;
+    overlaySide = savedOverlaySide;
+  }
+
+  function pickFocusRegion(area: PatientFocusArea) {
+    activeRegionId = area.id;
+    explainedTooth = area.primaryTooth;
+  }
+
+  function inspectToothForPatient(tooth: number) {
+    if (!patientView || missing.has(tooth)) return;
+    explainedTooth = explainedTooth === tooth ? null : tooth;
+    const region = patientFocusAreas.find((area) => area.teeth.includes(tooth));
+    activeRegionId = explainedTooth === null ? null : (region?.id ?? null);
+  }
+
+  function archBandLabel(arch: PerioArchName, bandName: PerioBand): string {
+    const archWord = arch === 'upper' ? 'Upper' : 'Lower';
+    if (!patientView) return `${archWord} ${bandName}`;
+    return bandName === 'buccal' ? `${archWord} · Cheek side` : `${archWord} · Tongue side`;
+  }
   let draftWarnMm = $state(DEFAULT_PERIO_THRESHOLDS.warnMm);
   let draftAlertMm = $state(DEFAULT_PERIO_THRESHOLDS.alertMm);
   let padOpen = $state(
@@ -279,7 +364,11 @@
 
   $effect(() => {
     const key = examKey;
-    if (seenExamKey !== '' && key !== seenExamKey) probe = null;
+    if (seenExamKey !== '' && key !== seenExamKey) {
+      probe = null;
+      explainedTooth = null;
+      activeRegionId = null;
+    }
     seenExamKey = key;
   });
 
@@ -575,24 +664,33 @@
         data-pending={cell.pending ? 'true' : undefined}
         aria-label={labelOf(cell, carriedFrom)}
         onclick={(event) => {
+          if (patientView) {
+            inspectToothForPatient(tooth);
+            return;
+          }
           event.currentTarget.focus({ preventScroll: true });
           onselect?.(tooth, site);
         }}
         oncontextmenu={(event) => {
+          if (patientView) return;
           event.preventDefault();
           oncontext?.(tooth, site, event);
         }}
         onfocus={() => {
+          if (patientView) return;
           if (spot) chosen = spot;
           onProbeFocus(tooth, site);
         }}
         onkeydown={(event) => {
+          if (patientView) return;
           if (spot) onArrow(event, spot);
           onProbeKey(event);
         }}
         onkeyup={onProbeKeyUp}
       >
-        <span class="site">{site}</span>
+        {#if !patientView}
+          <span class="site">{site}</span>
+        {/if}
         {#if cell.mucogingivalDefect || cell.mgjMm !== null}
           <span class="mgd" data-testid={`perio-mgd-${tooth}-${site}`} aria-hidden="true">{cell.mucogingivalDefect ? 'M' : ''}{cell.mgjMm !== null ? cell.mgjMm : ''}</span>
         {/if}
@@ -615,6 +713,7 @@
       </button>
     {/each}
   </div>
+  {#if !patientView}
   {#if compareOn !== null && compared !== null}
     {#each ['prev', 'change'] as row (row)}
       <div class="secondary" data-row={row} aria-hidden="true">
@@ -666,6 +765,7 @@
         {/each}
       </div>
     {/each}
+  {/if}
   {/if}
 {/snippet}
 
@@ -746,11 +846,39 @@
       {/if}
     </div>
     <div class="number">
-      {tooth}
+      {#if patientView && !missing.has(tooth)}
+        <button
+          type="button"
+          class="tooth-inspect-btn"
+          data-testid={`perio-patient-tooth-${tooth}`}
+          aria-pressed={explainedTooth === tooth}
+          onclick={() => inspectToothForPatient(tooth)}
+        >
+          {tooth}
+        </button>
+      {:else}
+        {tooth}
+      {/if}
       {#if compareOn !== null && !missing.has(tooth)}
         {@const row = comparison?.teeth.find((item) => item.tooth === tooth) ?? null}
         {#if row !== null}
-          <span class="tooth-change" class:blank={row.compared === 0} data-testid={`perio-tooth-change-${tooth}`} aria-label={toothChangeLabel(row)}>{toothChange(row.mean_change_tenths)}</span>
+          {#if patientView}
+            {@const delta = row.mean_change_tenths}
+            {#if row.compared > 0 && delta !== null && delta !== 0}
+              <span
+                class="patient-tooth-delta"
+                class:improved={delta < 0}
+                class:worsened={delta > 0}
+                data-testid={`perio-patient-change-${tooth}`}
+                data-change-direction={delta < 0 ? 'improved' : 'worsened'}
+                aria-label={delta < 0 ? `Tooth ${tooth} improved` : `Tooth ${tooth} deepened`}
+              >
+                {delta < 0 ? '↓' : '↑'}
+              </span>
+            {/if}
+          {:else}
+            <span class="tooth-change" class:blank={row.compared === 0} data-testid={`perio-tooth-change-${tooth}`} aria-label={toothChangeLabel(row)}>{toothChange(row.mean_change_tenths)}</span>
+          {/if}
         {/if}
       {/if}
     </div>
@@ -763,9 +891,11 @@
 <div
   class="perio"
   class:readonly
+  class:patient-view={patientView}
   class:quadrant-zoom={zoom !== 'full'}
   data-testid="perio-grid"
   data-readonly={readonly ? 'true' : 'false'}
+  data-patient-view={patientView ? 'true' : 'false'}
   data-compare={compareOn !== null ? 'true' : 'false'}
   data-probe-script={probeScript.id}
   data-zoom={zoom}
@@ -793,24 +923,36 @@
       <button
         type="button"
         class="probe-bar-btn"
-        class:active-toggle={siteHistoryOpen}
-        data-testid="perio-site-history-toggle"
-        aria-expanded={siteHistoryOpen}
-        onclick={() => (siteHistoryOpen = !siteHistoryOpen)}
+        class:active-toggle={patientView}
+        data-testid="perio-patient-view-toggle"
+        aria-pressed={patientView}
+        onclick={togglePatientView}
       >
-        {siteHistoryOpen ? 'Hide site history' : 'Site history'}
+        {patientView ? 'Clinical view' : 'Patient view'}
       </button>
-      {#if canEditThresholds}
+      {#if !patientView}
         <button
           type="button"
           class="probe-bar-btn"
-          class:active-toggle={thresholdEditorOpen}
-          data-testid="perio-thresholds-toggle"
-          aria-expanded={thresholdEditorOpen}
-          onclick={openThresholdEditor}
+          class:active-toggle={siteHistoryOpen}
+          data-testid="perio-site-history-toggle"
+          aria-expanded={siteHistoryOpen}
+          onclick={() => (siteHistoryOpen = !siteHistoryOpen)}
         >
-          Thresholds ({thresholds.warnMm}/{thresholds.alertMm} mm)
+          {siteHistoryOpen ? 'Hide site history' : 'Site history'}
         </button>
+        {#if canEditThresholds}
+          <button
+            type="button"
+            class="probe-bar-btn"
+            class:active-toggle={thresholdEditorOpen}
+            data-testid="perio-thresholds-toggle"
+            aria-expanded={thresholdEditorOpen}
+            onclick={openThresholdEditor}
+          >
+            Thresholds ({thresholds.warnMm}/{thresholds.alertMm} mm)
+          </button>
+        {/if}
       {/if}
       <button
         type="button"
@@ -928,7 +1070,7 @@
       {/if}
     </section>
   {/if}
-  {#if !readonly}
+  {#if !readonly && !patientView}
     <div class="probe-bar" data-testid="perio-probe-bar">
       <label class="probe-script-control">
         <span class="probe-bar-label">Script</span>
@@ -1015,6 +1157,32 @@
   {/if}
   <div class="perio-workspace">
     <div class="perio-grid-scroll">
+      {#if patientView && patientSummary !== null}
+        <PerioPatientSummary
+          summary={patientSummary}
+          focusAreas={patientFocusAreas}
+          {thresholds}
+          stageSummary={patientStageSummary}
+          progress={patientProgress}
+          {activeRegionId}
+          onpickregion={pickFocusRegion}
+          {onprintpatient}
+        />
+        {#if explainedDetail !== null}
+          <PerioToothExplainer
+            detail={explainedDetail}
+            {thresholds}
+            onclose={() => {
+              explainedTooth = null;
+              activeRegionId = null;
+            }}
+          />
+        {/if}
+        <div class="patient-orientation" data-testid="perio-patient-orientation">
+          <span>Your Right</span>
+          <span>Your Left</span>
+        </div>
+      {:else}
       <div class="legend-row">
     <div class="legend" data-testid="perio-legend" data-half="right">{PERIO_LEGEND_RIGHT}</div>
     <div class="legend" data-testid="perio-legend" data-half="left">{PERIO_LEGEND_LEFT}</div>
@@ -1049,16 +1217,19 @@
       {/each}
     </div>
   {/if}
+      {/if}
   {#each layout as arch (arch.arch)}
     <section class="arch" data-testid={`perio-arch-${arch.arch}`}>
       <div class="row-labels">
-        <span data-testid="perio-row-label">{arch.aboveLabel}</span>
-        <span data-testid="perio-row-label">{arch.belowLabel}</span>
+        <span data-testid="perio-row-label">{archBandLabel(arch.arch, arch.above)}</span>
+        <span data-testid="perio-row-label">{archBandLabel(arch.arch, arch.below)}</span>
       </div>
       {#each arch.teeth as tooth, toothIndex (tooth)}
         <div
           class="column"
           class:missing={missing.has(tooth)}
+          class:explained={patientView && explainedTooth === tooth}
+          class:focus-region={patientView && activeFocusTeeth.has(tooth)}
           data-testid={`perio-tooth-${tooth}`}
           data-missing={missing.has(tooth) ? 'true' : 'false'}
         >
@@ -1077,7 +1248,7 @@
     </section>
   {/each}
     </div>
-    {#if !readonly && padOpen}
+    {#if !readonly && !patientView && padOpen}
       <PerioPad
         current={activeSite}
         next={upcoming}
@@ -1400,6 +1571,73 @@
     flex: 0 1 auto;
     min-height: 0;
     width: 100%;
+  }
+
+  .perio.patient-view .row-labels span:last-child {
+    margin-bottom: 0;
+  }
+
+  .patient-orientation {
+    display: flex;
+    justify-content: space-between;
+    padding: 0 var(--space-2) 0 7rem;
+    font-family: var(--font-ui);
+    font-size: var(--text-xs);
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: var(--muted);
+  }
+
+  .perio.patient-view .cell.band-neutral {
+    background: var(--ground);
+    color: var(--muted);
+    border-color: var(--hairline);
+    font-weight: 400;
+  }
+
+  .perio.patient-view .cell {
+    padding: 4px 0;
+  }
+
+  .perio.patient-view .column.focus-region {
+    background: var(--accent-soft);
+    border-radius: var(--radius-card);
+  }
+
+  .perio.patient-view .column.explained {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
+    border-radius: var(--radius-card);
+    z-index: 2;
+  }
+
+  .tooth-inspect-btn {
+    appearance: none;
+    border: 0;
+    padding: 0 var(--space-1);
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    cursor: pointer;
+    border-radius: var(--radius-card);
+  }
+
+  .tooth-inspect-btn:hover {
+    background: var(--hover);
+  }
+
+  .patient-tooth-delta {
+    margin-left: 2px;
+    font-weight: 700;
+  }
+
+  .patient-tooth-delta.improved {
+    color: var(--accent-ink);
+  }
+
+  .patient-tooth-delta.worsened {
+    color: var(--alert);
   }
 
   .silhouette {
