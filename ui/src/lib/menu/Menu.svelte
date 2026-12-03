@@ -1,8 +1,16 @@
 <script lang="ts">
   import type { MenuScreen } from './model';
+  import PatientIdentityBanner from '../PatientIdentityBanner.svelte';
+
+  type PatientContext = {
+    name: string;
+    birthDate: string | null;
+    chartNumber: string | null;
+  };
 
   type Props = {
     screen: MenuScreen;
+    patient?: PatientContext | null;
     onchoose: (id: string, alt?: boolean) => void;
     onconfirm: () => void;
     onclose: () => void;
@@ -10,7 +18,7 @@
     oninputconfirm?: () => void;
   };
 
-  let { screen, onchoose, onconfirm, onclose, ontype, oninputconfirm }: Props = $props();
+  let { screen, patient = null, onchoose, onconfirm, onclose, ontype, oninputconfirm }: Props = $props();
   let field = $state<HTMLInputElement | null>(null);
 
   $effect(() => {
@@ -89,6 +97,14 @@
         {/each}
       </nav>
       <h2 data-testid="menu-title">{screen.title}</h2>
+      {#if patient !== null}
+        <PatientIdentityBanner
+          compact
+          name={patient.name}
+          birthDate={patient.birthDate}
+          chartNumber={patient.chartNumber}
+        />
+      {/if}
       {#if screen.note}
         <p class="menu-note" data-testid="menu-note">{screen.note}</p>
       {/if}

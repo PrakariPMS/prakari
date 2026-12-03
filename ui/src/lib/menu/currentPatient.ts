@@ -14,12 +14,15 @@ const CHART_PARAM = 'chart';
 const PATIENT_PARAM = 'patient';
 
 export function patientFromVisit(
-  card: Pick<AppointmentPayload, 'patient_id' | 'chart_id' | 'patient_name' | 'chart_number'>,
+  card: Pick<AppointmentPayload, 'patient_id' | 'chart_id' | 'patient_name' | 'chart_number'> & {
+    birth_date?: string | null;
+  },
 ): CurrentPatient {
   return {
     patientId: card.patient_id,
     chartId: card.chart_id,
     name: card.patient_name,
+    birthDate: card.birth_date ?? null,
     chartNumber: card.chart_number,
     nextVisit: null,
   };
@@ -30,6 +33,7 @@ export function patientFromRead(read: PatientPayload): CurrentPatient {
     patientId: read.patient_id,
     chartId: read.chart_id,
     name: read.display_name,
+    birthDate: read.birth_date,
     chartNumber: read.chart_number,
     nextVisit: null,
   };
@@ -40,13 +44,14 @@ export function chartHeaderPatient(chartId: string, header: ChartHeaderPayload):
     patientId: header.patient_id,
     chartId,
     name: header.patient_name,
+    birthDate: header.birth_date,
     chartNumber: header.chart_number,
     nextVisit: null,
   };
 }
 
 export function unreadablePatient(patientId: string, chartId: string | null): CurrentPatient {
-  return { patientId, chartId, name: null, chartNumber: null, nextVisit: null };
+  return { patientId, chartId, name: null, birthDate: null, chartNumber: null, nextVisit: null };
 }
 
 export function adoptPatient(current: CurrentPatient | null, next: CurrentPatient): CurrentPatient {
@@ -55,6 +60,7 @@ export function adoptPatient(current: CurrentPatient | null, next: CurrentPatien
     patientId: next.patientId,
     chartId: next.chartId ?? current.chartId,
     name: next.name ?? current.name,
+    birthDate: next.birthDate ?? current.birthDate ?? null,
     chartNumber: next.chartNumber ?? current.chartNumber,
     nextVisit: next.nextVisit ?? current.nextVisit,
   };

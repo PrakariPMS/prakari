@@ -5516,6 +5516,13 @@
 {#if menuView}
   <Menu
     screen={menuView}
+    patient={current !== null && current.name !== null
+      ? {
+          name: chipLabel(current, privacy),
+          birthDate: current.birthDate ?? null,
+          chartNumber: current.chartNumber,
+        }
+      : null}
     onchoose={shell.choose}
     onconfirm={shell.confirm}
     onclose={shell.close}
@@ -5621,6 +5628,8 @@
     ledger={ledgerView.ledger}
     familyStatement={ledgerView.familyStatement}
     name={chipLabel(ledgerView.patient, privacy)}
+    birthDate={ledgerView.patient.birthDate ?? null}
+    chartNumber={ledgerView.patient.chartNumber}
     officeName={ledgerView.officeName}
     timeZone={ledgerView.timeZone}
     today={ledgerView.today}
@@ -5635,6 +5644,8 @@
   <ClaimsCard
     claims={claimsView.claims}
     name={chipLabel(claimsView.patient, privacy)}
+    birthDate={claimsView.patient.birthDate ?? null}
+    chartNumber={claimsView.patient.chartNumber}
     highlightedId={claimsView.highlightedId}
     stale={isCardStale(claimsCard)}
     onclose={closeClaims}
@@ -5691,6 +5702,7 @@
   <EstimateCard
     estimate={estimateView.estimate}
     name={chipLabel(estimateView.patient, privacy)}
+    birthDate={estimateView.patient.birthDate ?? null}
     chartNumber={estimateView.patient.chartNumber}
     timeZone={estimateView.timeZone}
     onclose={closeEstimate}
@@ -5698,7 +5710,13 @@
 {/if}
 
 {#if goodFaithView !== null}
-  <GoodFaithEstimateCard read={goodFaithView.read} name={displayName(goodFaithView.visit.patient_name, privacy)} onclose={closeGoodFaith} />
+  <GoodFaithEstimateCard
+    read={goodFaithView.read}
+    name={displayName(goodFaithView.visit.patient_name, privacy)}
+    birthDate={goodFaithView.visit.birth_date}
+    chartNumber={goodFaithView.visit.chart_number}
+    onclose={closeGoodFaith}
+  />
 {/if}
 
 {#if waitlistView !== null}

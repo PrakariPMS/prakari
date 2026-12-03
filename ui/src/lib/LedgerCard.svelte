@@ -4,11 +4,14 @@
   import { CARD_STALE_NOTICE } from './menu/claims';
   import { dayGroups, ledgerHeader, paymentPlanView, receiptLine, tenderCell, unchargedRows } from './menu/ledger';
   import Statement from './Statement.svelte';
+  import PatientIdentityBanner from './PatientIdentityBanner.svelte';
 
   type Props = {
     ledger: LedgerPayload;
     familyStatement?: FamilyStatementPayload | null;
     name: string;
+    birthDate?: string | null;
+    chartNumber?: string | null;
     officeName: string;
     timeZone: string;
     today: string;
@@ -18,7 +21,7 @@
     onclose: () => void;
   };
 
-  let { ledger, familyStatement = null, name, officeName, timeZone, today, receipt, highlightedKey, stale = false, onclose }: Props = $props();
+  let { ledger, familyStatement = null, name, birthDate = null, chartNumber = null, officeName, timeZone, today, receipt, highlightedKey, stale = false, onclose }: Props = $props();
 
   const header = $derived(ledgerHeader(ledger, timeZone));
   const collected = $derived(receipt ? receiptLine(ledger, today) : null);
@@ -35,6 +38,7 @@
       <h2 data-testid="ledger-name">{name}</h2>
       <button class="close" type="button" aria-label="Close" onclick={onclose}>×</button>
     </div>
+    <PatientIdentityBanner {name} {birthDate} {chartNumber} />
     {#if stale}
       <p class="stale-notice" data-testid="card-stale" role="alert">{CARD_STALE_NOTICE}</p>
     {/if}

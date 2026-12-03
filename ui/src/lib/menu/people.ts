@@ -53,6 +53,7 @@ export function createPeopleSearch(search: (query: string) => Promise<PeopleMatc
       patientId: person.patient_id,
       chartId: person.chart_id,
       name: person.display_name,
+      birthDate: person.birth_date,
       chartNumber: person.chart_number,
       nextVisit:
         visit === null

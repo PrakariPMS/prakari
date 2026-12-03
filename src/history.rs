@@ -633,6 +633,7 @@ pub(crate) fn current_allergy_status(db: &Db, chart_id: &str) -> rusqlite::Resul
 pub struct ChartHeader {
     pub patient_id: String,
     pub patient_name: String,
+    pub birth_date: Option<String>,
     pub chart_number: Option<String>,
     pub medical_alerts: Vec<String>,
 }
@@ -649,16 +650,16 @@ pub fn chart_header(db: &Db, reader: &Reader, chart_id: &str) -> Result<ChartHea
 }
 
 fn current_chart_header(db: &Db, chart_id: &str) -> Result<ChartHeader, ClinicalError> {
-    let (patient_id, patient_name) = db
+    let (patient_id, patient_name, birth_date) = db
         .conn()
         .query_row(
-            "SELECT patient.id, person.first_name || ' ' || person.last_name \
+            "SELECT patient.id, person.first_name || ' ' || person.last_name, person.birth_date \
              FROM chart \
          JOIN patient ON patient.id = chart.patient_id \
          JOIN person ON person.id = patient.person_id \
          WHERE chart.id = ?1",
             [chart_id],
-            |row| Ok((row.get::<_, String>(0)?, row.get(1)?)),
+            |row| Ok((row.get::<_, String>(0)?, row.get(1)?, row.get(2)?)),
         )
         .optional()?
         .ok_or(ClinicalError::UnknownChart)?;
@@ -671,6 +672,7 @@ fn current_chart_header(db: &Db, chart_id: &str) -> Result<ChartHeader, Clinical
     Ok(ChartHeader {
         patient_id,
         patient_name,
+        birth_date,
         chart_number,
         medical_alerts,
     })

@@ -11,16 +11,18 @@
     estimateTotals,
     hasUnconfirmedCoverage,
   } from './menu/estimate';
+  import PatientIdentityBanner from './PatientIdentityBanner.svelte';
 
   type Props = {
     estimate: ChartEstimatePayload;
     name: string;
+    birthDate?: string | null;
     chartNumber: string | null;
     timeZone: string;
     onclose: () => void;
   };
 
-  let { estimate, name, chartNumber, timeZone, onclose }: Props = $props();
+  let { estimate, name, birthDate = null, chartNumber, timeZone, onclose }: Props = $props();
 
   const patientHeader = $derived(chartNumber !== null && chartNumber !== '' ? `${name} · ${chartNumber}` : name);
   const coverages = $derived(estimateCoverages(estimate.coverages));
@@ -39,6 +41,7 @@
       <button class="close" type="button" aria-label="Close" onclick={onclose}>×</button>
     </div>
     <p class="patient" data-testid="estimate-patient">{patientHeader}</p>
+    <PatientIdentityBanner {name} {birthDate} {chartNumber} />
     {#if coverages.length > 0}
       <ul class="coverages" data-testid="estimate-coverages">
         {#each coverages as coverage (coverage.id)}

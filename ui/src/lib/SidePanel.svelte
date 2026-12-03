@@ -4,6 +4,7 @@
   import { formatCents } from './menu/ledger';
   import { alertPills, balanceText, identityParts, labCallText, labText, planBlock, visitProvider } from './visitDetail';
   import { footerActions, visitTrack } from './visitTrack';
+  import PatientIdentityBanner from './PatientIdentityBanner.svelte';
 
   type Props = {
     book: DayBookPayload;
@@ -43,6 +44,12 @@
         </button>
       </section>
       <p class="identity" data-testid="panel-identity">{#each detail.identity as part, index (`${part.text}:${index}`)}{#if index > 0}{' · '}{/if}{#if part.mono}<span class="mono" data-testid="panel-chart">{part.text}</span>{:else}<span>{part.text}</span>{/if}{/each}</p>
+      <PatientIdentityBanner
+        compact
+        name={displayName(card.patient_name, privacy)}
+        birthDate={card.birth_date}
+        chartNumber={card.chart_number}
+      />
       {#if card.balance_cents !== null}
         <p class="identity" data-testid="panel-balance">{balanceText(card.balance_cents)}</p>
       {/if}

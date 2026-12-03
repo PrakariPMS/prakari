@@ -58,9 +58,10 @@
   let fit = $state<AppliedFit>({ keys: [], forms: [], limits: [], rowOne: [], rowTwo: [], width: null });
   let applied: AppliedFit = { keys: [], forms: [], limits: [], rowOne: [], rowTwo: [], width: null };
 
+  const resolvedBirthDate = $derived(summary?.identity?.birth_date ?? header?.birth_date ?? birthDate);
   const identityBase = $derived(
     identityParts({
-      birthDate: summary?.identity?.birth_date ?? birthDate,
+      birthDate: resolvedBirthDate,
       today,
       preferredName: summary?.identity?.preferred_name ?? null,
       chartNumber: header?.chart_number ?? null,
@@ -252,7 +253,14 @@
     Back<kbd aria-hidden="true">Esc</kbd>
   </button>
   {#if header}
-    <div class="who" title={whoTitle}>
+    <div
+      class="who"
+      title={whoTitle}
+      data-testid="patient-identity-banner"
+      data-patient-name={header.patient_name}
+      data-patient-dob={resolvedBirthDate ?? ''}
+      data-patient-chart={header.chart_number ?? ''}
+    >
       <h1 class="name" data-testid="chart-patient">{header.patient_name}</h1>
       <p class="identity" data-testid="banner-identity" aria-label={identityLine}>
         {identityBase.join(' · ')}{#if responsibleLine}<span class="identity-responsible">{` · ${responsibleLine}`}</span>{/if}

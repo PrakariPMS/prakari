@@ -4,17 +4,20 @@
   import { shortDate } from './time';
   import { CARD_STALE_NOTICE, claimDetail, claimRows, highlightedClaim, problemRows, unclaimedGroups } from './menu/claims';
   import { formatCents } from './menu/ledger';
+  import PatientIdentityBanner from './PatientIdentityBanner.svelte';
 
   type Props = {
     claims: PatientClaimsPayload;
     name: string;
+    birthDate?: string | null;
+    chartNumber?: string | null;
     highlightedId: string | null;
     stale?: boolean;
     extras?: Snippet<[ClaimPayload]>;
     onclose: () => void;
   };
 
-  let { claims, name, highlightedId, stale = false, extras, onclose }: Props = $props();
+  let { claims, name, birthDate = null, chartNumber = null, highlightedId, stale = false, extras, onclose }: Props = $props();
 
   const groups = $derived(unclaimedGroups(claims));
   const rows = $derived(claimRows(claims.claims, highlightedId));
@@ -30,6 +33,7 @@
       <h2 data-testid="claims-name">{name}</h2>
       <button class="close" type="button" aria-label="Close" onclick={onclose}>×</button>
     </div>
+    <PatientIdentityBanner {name} {birthDate} {chartNumber} />
     {#if stale}
       <p class="stale-notice" data-testid="card-stale" role="alert">{CARD_STALE_NOTICE}</p>
     {/if}

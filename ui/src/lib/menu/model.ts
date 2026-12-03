@@ -105,6 +105,7 @@ export type CurrentPatient = {
   patientId: string;
   chartId: string | null;
   name: string | null;
+  birthDate?: string | null;
   chartNumber: string | null;
   nextVisit: FoundVisit | null;
 };

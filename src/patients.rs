@@ -412,6 +412,7 @@ pub struct PersonHit {
 pub struct PatientView {
     pub patient_id: String,
     pub display_name: String,
+    pub birth_date: Option<String>,
     pub chart_number: Option<String>,
     pub home_office_id: String,
     pub chart_id: Option<String>,
@@ -951,7 +952,7 @@ fn active_patient_view(db: &Db, patient_id: &str) -> rusqlite::Result<Option<Pat
     let named = db
         .conn()
         .query_row(
-            "SELECT person.first_name, person.last_name, patient.home_office_id, patient.record_state \
+            "SELECT person.first_name, person.last_name, person.birth_date, patient.home_office_id, patient.record_state \
              FROM patient JOIN person ON person.id = patient.person_id \
              WHERE patient.id = ?1 AND patient.record_state IN (?2, ?3) \
                AND person.record_state = ?2",
@@ -959,13 +960,14 @@ fn active_patient_view(db: &Db, patient_id: &str) -> rusqlite::Result<Option<Pat
             |row| {
                 Ok((
                     display_name(&row.get::<_, String>(0)?, &row.get::<_, String>(1)?),
-                    row.get::<_, String>(2)?,
+                    row.get::<_, Option<String>>(2)?,
                     row.get::<_, String>(3)?,
+                    row.get::<_, String>(4)?,
                 ))
             },
         )
         .optional()?;
-    let Some((display_name, home_office_id, record_state)) = named else {
+    let Some((display_name, birth_date, home_office_id, record_state)) = named else {
         return Ok(None);
     };
     let redirect = if record_state == MERGED_RECORD_STATE {
@@ -981,6 +983,7 @@ fn active_patient_view(db: &Db, patient_id: &str) -> rusqlite::Result<Option<Pat
     Ok(Some(PatientView {
         patient_id: patient_id.to_string(),
         display_name,
+        birth_date,
         chart_number: first_chart_number(db, patient_id)?,
         home_office_id,
         chart_id,

@@ -648,6 +648,7 @@ async fn chart_header_names_the_patient_and_lists_active_allergies_as_medical_al
         json!({
             "patient_id": charted.patient_id,
             "patient_name": "Ada Lovelace",
+            "birth_date": null,
             "chart_number": "AL-1",
             "medical_alerts": []
         })
@@ -692,6 +693,7 @@ async fn chart_header_names_the_patient_and_lists_active_allergies_as_medical_al
         json!({
             "patient_id": charted.patient_id,
             "patient_name": "Ada Lovelace",
+            "birth_date": null,
             "chart_number": "AL-1",
             "medical_alerts": ["Penicillin"]
         })

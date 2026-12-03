@@ -1018,6 +1018,7 @@ impl From<PeopleHit> for PeopleMatchPayload {
 pub struct PatientPayload {
     pub patient_id: String,
     pub display_name: String,
+    pub birth_date: Option<String>,
     pub chart_number: Option<String>,
     pub home_office_id: String,
     pub chart_id: Option<String>,
@@ -1030,6 +1031,7 @@ impl From<PatientView> for PatientPayload {
         PatientPayload {
             patient_id: patient.patient_id,
             display_name: patient.display_name,
+            birth_date: patient.birth_date,
             chart_number: patient.chart_number,
             home_office_id: patient.home_office_id,
             chart_id: patient.chart_id,
@@ -2520,6 +2522,7 @@ impl From<ChartState> for ChartStatePayload {
 pub struct ChartHeaderPayload {
     pub patient_id: String,
     pub patient_name: String,
+    pub birth_date: Option<String>,
     pub chart_number: Option<String>,
     pub medical_alerts: Vec<String>,
 }
@@ -2529,6 +2532,7 @@ impl From<ChartHeader> for ChartHeaderPayload {
         ChartHeaderPayload {
             patient_id: header.patient_id,
             patient_name: header.patient_name,
+            birth_date: header.birth_date,
             chart_number: header.chart_number,
             medical_alerts: header.medical_alerts,
         }

@@ -608,6 +608,7 @@ async fn patient_route_reads_a_patient_by_id_for_a_user_without_chart_view() {
         serde_json::json!({
             "patient_id": patient_id,
             "display_name": "Mara Quint",
+            "birth_date": serde_json::Value::Null,
             "chart_number": "ZX-9",
             "home_office_id": OFFICE,
             "chart_id": chart_id,

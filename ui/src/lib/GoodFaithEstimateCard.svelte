@@ -13,14 +13,17 @@
     itemRows,
     statusLine,
   } from './menu/goodFaith';
+  import PatientIdentityBanner from './PatientIdentityBanner.svelte';
 
   type Props = {
     read: GoodFaithReadPayload;
     name: string;
+    birthDate?: string | null;
+    chartNumber?: string | null;
     onclose: () => void;
   };
 
-  let { read, name, onclose }: Props = $props();
+  let { read, name, birthDate = null, chartNumber = null, onclose }: Props = $props();
 
   const status = $derived(statusLine(read));
   const changed = $derived(changedNotice(read));
@@ -39,6 +42,7 @@
       <button class="close" type="button" aria-label="Close" onclick={onclose}>×</button>
     </div>
     <p class="patient" data-testid="gfe-patient">{name}</p>
+    <PatientIdentityBanner {name} birthDate={birthDate ?? copy?.patient_birth_date ?? null} {chartNumber} />
     <p data-testid="gfe-status">{status}</p>
     {#if coverage !== null}
       <p class="notice" data-testid="gfe-coverage">{coverage}</p>

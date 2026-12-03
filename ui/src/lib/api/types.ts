@@ -110,7 +110,7 @@ export type RecallContactRecordedPayload = { contact_id: string, };
 
 export type PeopleMatchPayload = { person_id: string, patient_id: string, chart_id: string | null, display_name: string, chart_number: string | null, birth_date: string | null, next_visit: NextVisitPayload | null, next_visit_withheld: boolean, };
 
-export type PatientPayload = { patient_id: string, display_name: string, chart_number: string | null, home_office_id: string, chart_id: string | null, merged_into_patient_id: string | null, merged_into_display_name: string | null, };
+export type PatientPayload = { patient_id: string, display_name: string, birth_date: string | null, chart_number: string | null, home_office_id: string, chart_id: string | null, merged_into_patient_id: string | null, merged_into_display_name: string | null, };
 
 export type PreviewPatientMergeRequest = { source_patient_id: string, target_patient_id: string, };
 
@@ -344,7 +344,7 @@ export type HistoryDatePayload = { kind: string, service_date: string, code: str
 
 export type ChartStatePayload = { as_of: string, teeth: Array<ToothStatePayload>, upper_arch: Array<LayerPayload>, lower_arch: Array<LayerPayload>, regions: Array<RegionStatePayload>, unplaced: Array<UnplacedPayload>, show_primary_teeth: boolean, birth_date: string | null, history_dates: Array<HistoryDatePayload>, };
 
-export type ChartHeaderPayload = { patient_id: string, patient_name: string, chart_number: string | null, medical_alerts: Array<string>, };
+export type ChartHeaderPayload = { patient_id: string, patient_name: string, birth_date: string | null, chart_number: string | null, medical_alerts: Array<string>, };
 
 export type AllergyStatusPayload = "unknown_history" | "no_known_allergies" | "has_allergies";
 
