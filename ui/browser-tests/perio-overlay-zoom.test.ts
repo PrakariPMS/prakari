@@ -71,7 +71,8 @@ it('renders anatomical PD/GM/MGJ overlay, zooms quadrants with live editing, and
           recession_mm: 1,
           mgj_mm: 5,
         })),
-      { teeth: { first: 3, last: 3 }, sites: ['DB', 'DL'], depth_mm: 4, recession_mm: 1, mgj_mm: 4 },
+      { teeth: { first: 3, last: 3 }, sites: ['DB'], depth_mm: 4, recession_mm: 1, mgj_mm: 4 },
+      { teeth: { first: 3, last: 3 }, sites: ['DL'], depth_mm: 8, recession_mm: 2, mgj_mm: 4 },
       { teeth: { first: 3, last: 3 }, sites: ['B', 'L'], depth_mm: 6, recession_mm: 3, mgj_mm: 6 },
       { teeth: { first: 3, last: 3 }, sites: ['MB', 'ML'], depth_mm: 5, recession_mm: 2, mgj_mm: 5 },
     ];
@@ -89,8 +90,24 @@ it('renders anatomical PD/GM/MGJ overlay, zooms quadrants with live editing, and
     await expect(page.getByTestId('perio-overlay-3')).toBeVisible();
     await expect(page.getByTestId('perio-overlay-pd-3-B')).toHaveAttribute('data-depth', '6');
     await expect(page.getByTestId('perio-overlay-gm-3')).toBeVisible();
+    await expect(page.getByTestId('perio-overlay-gm-3')).toHaveAttribute('data-connected', 'true');
     await expect(page.getByTestId('perio-overlay-mgj-3')).toBeVisible();
     await expect(page.getByTestId('perio-overlay-1')).toHaveCount(0);
+    await expect(page.locator('[data-testid="perio-legend"][data-half="right"]')).toContainText('Your Right');
+    await expect(page.locator('[data-testid="perio-legend"][data-half="left"]')).toContainText('Your Left');
+
+    await page.getByTestId('perio-overlay-side-lingual').click();
+    await expect(page.getByTestId('perio-grid')).toHaveAttribute('data-overlay-side', 'lingual');
+    await expect(page.getByTestId('perio-overlay-pd-3-DL')).toHaveAttribute('data-depth', '8');
+    await expect(page.getByTestId('perio-overlay-legend')).toContainText('Tongue side');
+
+    await page.getByTestId('perio-overlay-side-deepest').click();
+    await expect(page.getByTestId('perio-grid')).toHaveAttribute('data-overlay-side', 'deepest');
+    await expect(page.getByTestId('perio-overlay-pd-3-DL')).toHaveAttribute('data-depth', '8');
+    await expect(page.getByTestId('perio-overlay-legend')).toContainText('Deepest side');
+
+    await page.getByTestId('perio-overlay-side-buccal').click();
+    await expect(page.getByTestId('perio-grid')).toHaveAttribute('data-overlay-side', 'buccal');
 
     await page.getByTestId('perio-zoom-ur').click();
     await expect(page.getByTestId('perio-grid')).toHaveAttribute('data-zoom', 'ur');

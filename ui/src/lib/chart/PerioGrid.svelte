@@ -23,7 +23,7 @@
     PERIO_CAL_FORMULA,
     PERIO_LEGEND_LEFT,
     PERIO_LEGEND_RIGHT,
-    PERIO_OVERLAY_LEGEND,
+    PERIO_OVERLAY_SIDES,
     PERIO_SECONDARY_LEGEND,
     PERIO_ZOOMS,
     anatomicalToothOverlay,
@@ -34,10 +34,12 @@
     firstPerioFocus,
     mobilityOf,
     movePerioFocus,
+    overlayCellsForTooth,
     perioCalFigure,
     pendingCell,
     perioCell,
     perioCellLabel,
+    perioOverlayLegend,
     perioRecessionLabel,
     perioColumnRows,
     perioFocusGridForLayout,
@@ -47,11 +49,13 @@
     signedMm,
     siteOrder,
     surfaceObservationRows,
+    toothGmY,
     type PerioArchName,
     type PendingSite,
     type PerioCell,
     type PerioBand,
     type PerioFocusPlace,
+    type PerioOverlaySide,
     type PerioSiteName,
     type PerioThresholds,
     type PerioZoom,
@@ -107,6 +111,7 @@
     probeScript?: ProbeScript;
     zoom?: PerioZoom;
     overlay?: boolean;
+    overlaySide?: PerioOverlaySide;
     thresholds?: PerioThresholds;
     canEditThresholds?: boolean;
     thresholdError?: string;
@@ -142,6 +147,7 @@
     probeScript = { id: 'standard' },
     zoom = $bindable<PerioZoom>('full'),
     overlay = $bindable(false),
+    overlaySide = $bindable<PerioOverlaySide>('buccal'),
     thresholds = DEFAULT_PERIO_THRESHOLDS,
     canEditThresholds = false,
     thresholdError = '',
@@ -522,6 +528,15 @@
       .querySelector<HTMLButtonElement>(`[data-perio-cell="${next.row}:${next.column}"]`)
       ?.focus({ preventScroll: true });
   }
+  function overlayCellsOf(tooth: number, side: PerioOverlaySide): PerioCell[] {
+    const buccal = siteOrder(tooth, 'buccal').map((site) =>
+      pendingCell(perioCell(tooth, site, missing, readings), pending.get(`${tooth}:${site}`)),
+    );
+    const lingual = siteOrder(tooth, 'lingual').map((site) =>
+      pendingCell(perioCell(tooth, site, missing, readings), pending.get(`${tooth}:${site}`)),
+    );
+    return overlayCellsForTooth(side, buccal, lingual);
+  }
 </script>
 
 {#snippet band(tooth: number, name: PerioBand)}
@@ -654,15 +669,21 @@
   {/if}
 {/snippet}
 
-{#snippet face(tooth: number, arch: PerioArchName)}
+{#snippet face(tooth: number, arch: PerioArchName, archTeeth: readonly number[], toothIndex: number)}
   {@const drawing = drawn(tooth)}
   {@const frame = arch === 'upper' ? frames.upper : frames.lower}
   {@const mobility = missing.has(tooth) ? null : mobilityOf(mobilityRows, tooth)}
-  {@const buccalCells = siteOrder(tooth, 'buccal').map((site) =>
-    pendingCell(perioCell(tooth, site, missing, readings), pending.get(`${tooth}:${site}`)),
-  )}
+  {@const overlayCells = overlay ? overlayCellsOf(tooth, overlaySide) : []}
+  {@const leftNeighbor = toothIndex > 0 ? archTeeth[toothIndex - 1] : null}
+  {@const rightNeighbor = toothIndex + 1 < archTeeth.length ? archTeeth[toothIndex + 1] : null}
+  {@const leftGmY = overlay && leftNeighbor !== null && !missing.has(leftNeighbor)
+    ? toothGmY(arch, frame, overlayCellsOf(leftNeighbor, overlaySide).at(-1))
+    : null}
+  {@const rightGmY = overlay && rightNeighbor !== null && !missing.has(rightNeighbor)
+    ? toothGmY(arch, frame, overlayCellsOf(rightNeighbor, overlaySide)[0])
+    : null}
   {@const anatomical = overlay
-    ? anatomicalToothOverlay(tooth, arch, frame, buccalCells, missing.has(tooth), thresholds)
+    ? anatomicalToothOverlay(tooth, arch, frame, overlayCells, missing.has(tooth), thresholds, { leftGmY, rightGmY })
     : null}
   <div class="face" class:lower={arch === 'lower'}>
     <div class="art" style:aspect-ratio="{frame.width} / {frame.height}">
@@ -684,7 +705,7 @@
           {/if}
           <path class="crown-line" d={drawing.art.crown}></path>
           {#if anatomical}
-            <g class="anatomical-overlay" data-testid={`perio-overlay-${tooth}`}>
+            <g class="anatomical-overlay" data-testid={`perio-overlay-${tooth}`} data-overlay-side={overlaySide}>
               <line
                 x1="2"
                 y1={anatomical.cejY}
@@ -709,6 +730,7 @@
                   points={anatomical.gmPoints}
                   class="overlay-gm"
                   data-testid={`perio-overlay-gm-${tooth}`}
+                  data-connected={anatomical.connected ? 'true' : 'false'}
                 ></polyline>
               {/if}
               {#if anatomical.mgjPoints !== ''}
@@ -748,6 +770,7 @@
   data-probe-script={probeScript.id}
   data-zoom={zoom}
   data-overlay={overlay ? 'true' : 'false'}
+  data-overlay-side={overlay ? overlaySide : undefined}
   aria-label="Perio"
   onfocusout={onGridFocusOut}
 >
@@ -799,6 +822,23 @@
       >
         {overlay ? 'Hide anatomical overlay' : 'Anatomical overlay'}
       </button>
+      {#if overlay}
+        <div class="zoom-group" role="group" aria-label="Overlay surface" data-testid="perio-overlay-side-group">
+          {#each PERIO_OVERLAY_SIDES as item (item.id)}
+            <button
+              type="button"
+              class="probe-bar-btn"
+              class:active-toggle={overlaySide === item.id}
+              data-testid={`perio-overlay-side-${item.id}`}
+              aria-pressed={overlaySide === item.id}
+              title={item.label}
+              onclick={() => (overlaySide = item.id)}
+            >
+              {item.shortLabel}
+            </button>
+          {/each}
+        </div>
+      {/if}
     </div>
   </div>
   {#if canEditThresholds && thresholdEditorOpen}
@@ -999,7 +1039,7 @@
           {perioThresholdLegend(thresholds)}
         </div>
         {#if overlay}
-          <div class="legend overlay-legend" data-testid="perio-overlay-legend">{PERIO_OVERLAY_LEGEND}</div>
+          <div class="legend overlay-legend" data-testid="perio-overlay-legend">{perioOverlayLegend(overlaySide)}</div>
         {/if}
       </div>
   {#if surfaceObservations.length > 0}
@@ -1015,7 +1055,7 @@
         <span data-testid="perio-row-label">{arch.aboveLabel}</span>
         <span data-testid="perio-row-label">{arch.belowLabel}</span>
       </div>
-      {#each arch.teeth as tooth (tooth)}
+      {#each arch.teeth as tooth, toothIndex (tooth)}
         <div
           class="column"
           class:missing={missing.has(tooth)}
@@ -1027,7 +1067,7 @@
           {/if}
           {#each perioColumnRows(arch) as part (part.kind === 'sites' ? part.band : 'face')}
             {#if part.kind === 'face'}
-              {@render face(tooth, arch.arch)}
+              {@render face(tooth, arch.arch, arch.teeth, toothIndex)}
             {:else}
               {@render band(tooth, part.band)}
             {/if}
@@ -1366,6 +1406,7 @@
     display: block;
     width: 100%;
     height: 100%;
+    overflow: visible;
   }
 
   .root {
