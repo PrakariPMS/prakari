@@ -253,6 +253,24 @@
     >
       MG defect
     </button>
+    <button
+      type="button"
+      class="cond-btn"
+      data-testid="perio-pad-plaque"
+      disabled={blocked}
+      onclick={() => oncondition('plaque')}
+    >
+      Plaque
+    </button>
+    <button
+      type="button"
+      class="cond-btn"
+      data-testid="perio-pad-calculus"
+      disabled={blocked}
+      onclick={() => oncondition('calculus')}
+    >
+      Calculus
+    </button>
   </div>
 
   <div class="pad-nav" role="group" aria-label="Probe navigation">

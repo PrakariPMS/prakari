@@ -11,6 +11,10 @@ export type PerioFigures = {
   worstCalMm: number | null;
   worstCalSite: string | null;
   bleedingSites: number;
+  plaqueSites: number;
+  plaqueTenths: number | null;
+  calculusSites: number;
+  calculusTenths: number | null;
   sitesAssessed: number;
   sitesEligible: number;
   bleedingTenths: number | null;
@@ -36,6 +40,10 @@ export function summaryFigures(exams: readonly SummaryPerioExamPayload[]): Perio
     worstCalMm: exam.worst_cal_mm,
     worstCalSite: siteName(exam.worst_cal_site),
     bleedingSites: exam.bleeding_sites,
+    plaqueSites: exam.plaque_sites,
+    plaqueTenths: exam.plaque_pct_tenths,
+    calculusSites: exam.calculus_sites,
+    calculusTenths: exam.calculus_pct_tenths,
     sitesAssessed: exam.sites_assessed,
     sitesEligible: exam.sites_eligible,
     bleedingTenths: exam.bleeding_pct_tenths,
@@ -76,10 +84,26 @@ export function perioFacts(exams: readonly PerioFigures[]): string | null {
 const TENTHS_PER_PERCENT = 10;
 const NO_SCORE = '–';
 
-export function bleedingScore(figures: PerioFigures): string {
-  const tenths = figures.bleedingTenths;
+export function percentScore(tenths: number | null): string {
   if (tenths === null) return NO_SCORE;
   return `${Math.trunc(tenths / TENTHS_PER_PERCENT)}.${tenths % TENTHS_PER_PERCENT}%`;
+}
+
+export function bleedingScore(figures: PerioFigures): string {
+  return percentScore(figures.bleedingTenths);
+}
+
+export function plaqueScore(figures: PerioFigures): string {
+  return percentScore(figures.plaqueTenths);
+}
+
+export function calculusScore(figures: PerioFigures): string {
+  return percentScore(figures.calculusTenths);
+}
+
+export function siteCountDetail(count: number, assessed: number): string {
+  const denom = Math.max(assessed, count);
+  return `${count}/${denom} sites`;
 }
 
 export function bleedingDetail(figures: PerioFigures): string {

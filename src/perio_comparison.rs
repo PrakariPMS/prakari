@@ -34,6 +34,9 @@ pub struct ComparedSite {
     pub previous_depth_mm: Option<u8>,
     pub previous_depth_state: DepthState,
     pub change_mm: Option<i16>,
+    pub cal_mm: Option<i16>,
+    pub previous_cal_mm: Option<i16>,
+    pub cal_change_mm: Option<i16>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -118,6 +121,7 @@ fn comparison_of(db: &Db, exam_id: &str) -> Result<Option<PerioComparison>, Clin
 struct SideDepth {
     depth_mm: Option<u8>,
     state: DepthState,
+    cal_mm: Option<i16>,
 }
 
 fn side_depth(displayed: Option<&DisplayedSite>) -> SideDepth {
@@ -125,25 +129,33 @@ fn side_depth(displayed: Option<&DisplayedSite>) -> SideDepth {
         return SideDepth {
             depth_mm: None,
             state: DepthState::NotRecorded,
+            cal_mm: None,
         };
     };
     let recorded = displayed.depth_mm.is_some() || displayed.under_threshold;
+    let cal = (!displayed.cal_inconsistent)
+        .then_some(displayed.cal_mm)
+        .flatten();
     match (recorded, displayed.depth_provenance) {
         (false, _) => SideDepth {
             depth_mm: None,
             state: DepthState::NotRecorded,
+            cal_mm: None,
         },
         (true, ValueOrigin::Carried) => SideDepth {
             depth_mm: displayed.depth_mm,
             state: DepthState::Carried,
+            cal_mm: None,
         },
         (true, ValueOrigin::Measured) if displayed.under_threshold => SideDepth {
             depth_mm: None,
             state: DepthState::Under,
+            cal_mm: None,
         },
         (true, ValueOrigin::Measured) => SideDepth {
             depth_mm: displayed.depth_mm,
             state: DepthState::Measured,
+            cal_mm: cal,
         },
     }
 }
@@ -165,10 +177,12 @@ fn compared_sites(
                 None => SideDepth {
                     depth_mm: None,
                     state: DepthState::ToothAbsent,
+                    cal_mm: None,
                 },
                 Some(previous_kind) if *previous_kind != kind => SideDepth {
                     depth_mm: None,
                     state: DepthState::ToothDiffers,
+                    cal_mm: None,
                 },
                 Some(_) => side_depth(previous_sites.get(&(tooth, site))),
             };
@@ -176,6 +190,10 @@ fn compared_sites(
                 (DepthState::Measured, DepthState::Measured, Some(now), Some(then)) => {
                     Some(i16::from(now) - i16::from(then))
                 }
+                _ => None,
+            };
+            let cal_change_mm = match (depth.cal_mm, before.cal_mm) {
+                (Some(now), Some(then)) => Some(now - then),
                 _ => None,
             };
             compared.push(ComparedSite {
@@ -186,6 +204,9 @@ fn compared_sites(
                 previous_depth_mm: before.depth_mm,
                 previous_depth_state: before.state,
                 change_mm,
+                cal_mm: depth.cal_mm,
+                previous_cal_mm: before.cal_mm,
+                cal_change_mm,
             });
         }
     }

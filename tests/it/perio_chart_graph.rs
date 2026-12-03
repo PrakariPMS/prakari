@@ -82,6 +82,8 @@ fn blank_entry<'a>(tooth: u8, sites: &'a [PerioSite]) -> PerioEntry<'a> {
         furcation: None,
         mgj_mm: None,
         mucogingival_defect: None,
+        plaque: None,
+        calculus: None,
     }
 }
 

@@ -535,6 +535,8 @@ fn revising_an_unknown_perio_exam_with_only_chart_correct_own_is_forbidden_and_d
         furcation: None,
         mgj_mm: None,
         mucogingival_defect: None,
+        plaque: None,
+        calculus: None,
     }];
     let outcome = perio::revise_perio_exam(
         &books.db,
@@ -599,6 +601,8 @@ fn pocket(tooth: u8, sites: &[PerioSite], depth_mm: u8) -> PerioEntry<'_> {
         furcation: None,
         mgj_mm: None,
         mucogingival_defect: None,
+        plaque: None,
+        calculus: None,
     }
 }
 

@@ -81,6 +81,18 @@
   } from './probePath';
   import PerioPad from './PerioPad.svelte';
 
+  export type SiteHistoryRow = {
+    examId: string;
+    examOn: string;
+    depthMm: number | null;
+    underThreshold: boolean;
+    recessionMm: number | null;
+    calMm: number | null;
+    bleeding: boolean;
+    plaque: boolean;
+    calculus: boolean;
+  };
+
   type Props = {
     absentTeeth: readonly number[];
     readings: PerioSiteReadingPayload[];
@@ -98,6 +110,8 @@
     thresholds?: PerioThresholds;
     canEditThresholds?: boolean;
     thresholdError?: string;
+    siteHistory?: readonly SiteHistoryRow[];
+    siteHistoryLoading?: boolean;
     reversed?: boolean;
     probeBlock?: string;
     printNotes?: readonly string[];
@@ -109,6 +123,7 @@
     onprobeleave?: () => void;
     onscriptchange?: (script: ProbeScript) => void;
     onthresholdchange?: (thresholds: PerioThresholds) => void;
+    oninspectsite?: (site: ProbeSite | null) => void;
     onselect?: (tooth: number, site: PerioSiteName) => void;
     oncontext?: (tooth: number, site: PerioSiteName, event: MouseEvent) => void;
   };
@@ -130,6 +145,8 @@
     thresholds = DEFAULT_PERIO_THRESHOLDS,
     canEditThresholds = false,
     thresholdError = '',
+    siteHistory = [],
+    siteHistoryLoading = false,
     reversed = $bindable(false),
     probeBlock = '',
     printNotes = [],
@@ -141,6 +158,7 @@
     onprobeleave,
     onscriptchange,
     onthresholdchange,
+    oninspectsite,
     onselect,
     oncontext,
   }: Props = $props();
@@ -165,6 +183,7 @@
   let keyBlocked = $state(false);
   let customEditorOpen = $state(false);
   let thresholdEditorOpen = $state(false);
+  let siteHistoryOpen = $state(false);
   let draftWarnMm = $state(DEFAULT_PERIO_THRESHOLDS.warnMm);
   let draftAlertMm = $state(DEFAULT_PERIO_THRESHOLDS.alertMm);
   let padOpen = $state(
@@ -271,6 +290,14 @@
     onprobestatus?.(statusText());
   });
 
+  $effect(() => {
+    if (siteHistoryOpen) {
+      oninspectsite?.(activeSite);
+    } else {
+      oninspectsite?.(null);
+    }
+  });
+
   function focusCell(tooth: number, site: PerioSiteName): boolean {
     const spot = focusSpot(tooth, site);
     if (!spot) return false;
@@ -373,7 +400,16 @@
     const state = ensureProbe();
     if (state === null) return;
     if (state.last !== null) {
-      const key = condition === 'bleeding' ? 'b' : condition === 'suppuration' ? 's' : 'm';
+      const key =
+        condition === 'bleeding'
+          ? 'b'
+          : condition === 'suppuration'
+            ? 's'
+            : condition === 'plaque'
+              ? 'q'
+              : condition === 'calculus'
+                ? 'c'
+                : 'm';
       handlePadKey(key);
       return;
     }
@@ -395,11 +431,19 @@
 
   function onProbeKey(event: KeyboardEvent) {
     if (probe === null || !ownsKey(event)) return;
-    if ((event.key === 'b' || event.key === 's' || event.key === 'm') && selected.length > 0) {
+    if ((event.key === 'b' || event.key === 's' || event.key === 'm' || event.key === 'q' || event.key === 'c') && selected.length > 0) {
       event.preventDefault();
       if (probeBlock === '') {
         onprobecondition?.(
-          event.key === 'b' ? 'bleeding' : event.key === 's' ? 'suppuration' : 'mucogingival_defect',
+          event.key === 'b'
+            ? 'bleeding'
+            : event.key === 's'
+              ? 'suppuration'
+              : event.key === 'q'
+                ? 'plaque'
+                : event.key === 'c'
+                  ? 'calculus'
+                  : 'mucogingival_defect',
         );
       }
       return;
@@ -510,6 +554,8 @@
         data-furcation={cell.furcation === null ? '' : String(cell.furcation)}
         data-mgj={cell.mgjMm === null ? '' : String(cell.mgjMm)}
         data-mgd={cell.mucogingivalDefect ? 'true' : 'false'}
+        data-plaque={cell.plaque ? 'true' : 'false'}
+        data-calculus={cell.calculus ? 'true' : 'false'}
         data-carried={cell.carried ? 'true' : 'false'}
         data-pending={cell.pending ? 'true' : undefined}
         aria-label={labelOf(cell, carriedFrom)}
@@ -541,6 +587,12 @@
         {/if}
         {#if cell.suppuration}
           <span class="pus" data-testid={`perio-pus-${tooth}-${site}`} aria-label="Suppuration"></span>
+        {/if}
+        {#if cell.plaque}
+          <span class="plaque-mark" data-testid={`perio-plaque-${tooth}-${site}`} aria-label="Plaque"></span>
+        {/if}
+        {#if cell.calculus}
+          <span class="calc-mark" data-testid={`perio-calculus-${tooth}-${site}`} aria-label="Calculus"></span>
         {/if}
         {#if cell.furcation !== null}
           <span class="furc" data-testid={`perio-furc-${tooth}-${site}`} aria-label={`Furcation ${cell.furcation}`}>{cell.furcation}</span>
@@ -715,6 +767,16 @@
       {/each}
     </div>
     <div class="view-actions">
+      <button
+        type="button"
+        class="probe-bar-btn"
+        class:active-toggle={siteHistoryOpen}
+        data-testid="perio-site-history-toggle"
+        aria-expanded={siteHistoryOpen}
+        onclick={() => (siteHistoryOpen = !siteHistoryOpen)}
+      >
+        {siteHistoryOpen ? 'Hide site history' : 'Site history'}
+      </button>
       {#if canEditThresholds}
         <button
           type="button"
@@ -768,6 +830,63 @@
         <span class="threshold-error" data-testid="perio-threshold-error" role="alert">{thresholdError}</span>
       {/if}
     </form>
+  {/if}
+  {#if siteHistoryOpen}
+    <section
+      class="site-history-drawer"
+      data-testid="perio-site-history"
+      aria-label="Longitudinal site history"
+    >
+      <div class="site-history-head">
+        <strong data-testid="perio-site-history-title">
+          {#if activeSite}
+            Longitudinal history · #{activeSite.tooth} {activeSite.site} (up to 6 exams)
+          {:else}
+            Select a site to inspect history
+          {/if}
+        </strong>
+        <button
+          type="button"
+          class="probe-bar-btn"
+          data-testid="perio-site-history-close"
+          onclick={() => (siteHistoryOpen = false)}
+        >
+          Close
+        </button>
+      </div>
+      {#if siteHistoryLoading}
+        <p class="site-history-empty">Loading site history…</p>
+      {:else if siteHistory.length === 0}
+        <p class="site-history-empty" data-testid="perio-site-history-empty">No dated exams recorded for this site.</p>
+      {:else}
+        <table class="site-history-table" data-testid="perio-site-history-table">
+          <thead>
+            <tr>
+              <th>Exam date</th>
+              <th>PD</th>
+              <th>Rec</th>
+              <th>CAL</th>
+              <th>BOP</th>
+              <th>Plaque</th>
+              <th>Calculus</th>
+            </tr>
+          </thead>
+          <tbody>
+            {#each siteHistory as row (row.examId)}
+              <tr data-testid={`perio-site-history-row-${row.examOn}`}>
+                <td>{row.examOn}</td>
+                <td>{row.depthMm !== null ? `${row.depthMm} mm` : row.underThreshold ? UNDER_THRESHOLD_MARK : '—'}</td>
+                <td>{row.recessionMm !== null ? `${signedMm(row.recessionMm)} mm` : '—'}</td>
+                <td>{row.calMm !== null ? `${row.calMm} mm` : '—'}</td>
+                <td>{row.bleeding ? 'Yes' : '—'}</td>
+                <td>{row.plaque ? 'Yes' : '—'}</td>
+                <td>{row.calculus ? 'Yes' : '—'}</td>
+              </tr>
+            {/each}
+          </tbody>
+        </table>
+      {/if}
+    </section>
   {/if}
   {#if !readonly}
     <div class="probe-bar" data-testid="perio-probe-bar">
@@ -1601,6 +1720,71 @@
     background: transparent;
   }
 
+  .plaque-mark {
+    position: absolute;
+    left: 2px;
+    top: 2px;
+    box-sizing: border-box;
+    width: 4px;
+    height: 4px;
+    border: 1px solid var(--ink);
+    background: transparent;
+  }
+
+  .calc-mark {
+    position: absolute;
+    left: 2px;
+    bottom: 2px;
+    width: 4px;
+    height: 4px;
+    transform: rotate(45deg);
+    background: var(--secondary);
+  }
+
+  .site-history-drawer {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-1);
+    padding: var(--space-2);
+    background: var(--surface);
+    border: 1px solid var(--hairline);
+    border-radius: var(--radius-card);
+    font-family: var(--font-ui);
+    font-size: var(--text-xs);
+    color: var(--ink);
+  }
+
+  .site-history-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-2);
+  }
+
+  .site-history-empty {
+    margin: 0;
+    color: var(--secondary);
+  }
+
+  .site-history-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+  }
+
+  .site-history-table th,
+  .site-history-table td {
+    padding: 2px var(--space-2);
+    border-bottom: 1px solid var(--hairline);
+    text-align: left;
+  }
+
+  .site-history-table th {
+    color: var(--secondary);
+    font-weight: 600;
+  }
+
   .secondary {
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -1805,8 +1989,17 @@
     .probe-bar,
     .view-bar,
     .threshold-editor,
+    .site-history-drawer,
     .custom-passes {
       display: none;
+    }
+
+    .plaque-mark {
+      border-color: currentColor;
+    }
+
+    .calc-mark {
+      background: currentColor;
     }
 
     .perio[data-overlay='true'] .art {

@@ -656,6 +656,8 @@ fn depth(first: u8, last: u8, sites: &[PerioSite], depth_mm: u8) -> PerioEntry<'
         furcation: None,
         mgj_mm: None,
         mucogingival_defect: None,
+        plaque: None,
+        calculus: None,
     }
 }
 
@@ -673,6 +675,8 @@ fn under(first: u8, last: u8, sites: &[PerioSite]) -> PerioEntry<'_> {
         furcation: None,
         mgj_mm: None,
         mucogingival_defect: None,
+        plaque: None,
+        calculus: None,
     }
 }
 
@@ -690,6 +694,8 @@ fn bleeding(first: u8, last: u8, sites: &[PerioSite]) -> PerioEntry<'_> {
         furcation: None,
         mgj_mm: None,
         mucogingival_defect: None,
+        plaque: None,
+        calculus: None,
     }
 }
 
@@ -740,6 +746,8 @@ fn recession(first: u8, last: u8, sites: &[PerioSite], recession_mm: i64) -> Per
         furcation: None,
         mgj_mm: None,
         mucogingival_defect: None,
+        plaque: None,
+        calculus: None,
     }
 }
 
@@ -1142,6 +1150,8 @@ fn mobility(first: u8, last: u8, grade: u8) -> PerioEntry<'static> {
         furcation: None,
         mgj_mm: None,
         mucogingival_defect: None,
+        plaque: None,
+        calculus: None,
     }
 }
 
@@ -1162,6 +1172,8 @@ fn furcation(tooth: u8, sites: &[PerioSite], grade: u8) -> PerioEntry<'_> {
         furcation: Some(grade),
         mgj_mm: None,
         mucogingival_defect: None,
+        plaque: None,
+        calculus: None,
     }
 }
 

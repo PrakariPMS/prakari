@@ -49,6 +49,8 @@
     if (site.furcation !== null) parts.push(`furcation ${site.furcation}`);
     if (site.mgj_mm !== null) parts.push(`MGJ ${site.mgj_mm} mm`);
     if (site.mucogingival_defect) parts.push('MG defect yes');
+    if (site.plaque) parts.push('plaque yes');
+    if (site.calculus) parts.push('calculus yes');
     return parts.join(' · ');
   }
 

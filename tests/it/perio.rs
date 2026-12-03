@@ -50,6 +50,8 @@ fn depth(first: u8, last: u8, sites: &[PerioSite], depth_mm: u8) -> PerioEntry<'
         furcation: None,
         mgj_mm: None,
         mucogingival_defect: None,
+        plaque: None,
+        calculus: None,
     }
 }
 
@@ -67,6 +69,8 @@ fn under(first: u8, last: u8, sites: &[PerioSite]) -> PerioEntry<'_> {
         furcation: None,
         mgj_mm: None,
         mucogingival_defect: None,
+        plaque: None,
+        calculus: None,
     }
 }
 
@@ -84,6 +88,8 @@ fn bleeding(first: u8, last: u8, sites: &[PerioSite], bleeding: bool) -> PerioEn
         furcation: None,
         mgj_mm: None,
         mucogingival_defect: None,
+        plaque: None,
+        calculus: None,
     }
 }
 
@@ -101,6 +107,8 @@ fn suppuration(first: u8, last: u8, sites: &[PerioSite], suppuration: bool) -> P
         furcation: None,
         mgj_mm: None,
         mucogingival_defect: None,
+        plaque: None,
+        calculus: None,
     }
 }
 
@@ -118,6 +126,8 @@ fn recession(first: u8, last: u8, sites: &[PerioSite], recession_mm: i64) -> Per
         furcation: None,
         mgj_mm: None,
         mucogingival_defect: None,
+        plaque: None,
+        calculus: None,
     }
 }
 
@@ -380,7 +390,7 @@ fn stored_exam(db: &Db, exam_id: &str) -> perio::PerioExamProjection {
         .conn()
         .prepare(
             "SELECT tooth, site, depth_mm, under_threshold, bleeding, suppuration, recession_mm, furcation, \
-                    mgj_mm, mucogingival_defect, author_event_id \
+                    mgj_mm, mucogingival_defect, plaque, calculus, author_event_id \
              FROM perio_site WHERE perio_exam_id = ?1",
         )
         .unwrap();
@@ -397,7 +407,9 @@ fn stored_exam(db: &Db, exam_id: &str) -> perio::PerioExamProjection {
                 furcation: row.get(7)?,
                 mgj_mm: row.get(8)?,
                 mucogingival_defect: row.get(9)?,
-                author_event_id: row.get(10)?,
+                plaque: row.get(10)?,
+                calculus: row.get(11)?,
+                author_event_id: row.get(12)?,
             })
         })
         .unwrap()
@@ -712,6 +724,8 @@ fn an_entry_can_set_depth_and_bleeding_together_on_every_site_of_one_tooth() {
             furcation: None,
             mgj_mm: None,
             mucogingival_defect: None,
+            plaque: None,
+            calculus: None,
         }],
     );
     let expected: BTreeSet<_> = ["DB", "B", "MB", "DL", "L", "ML"]
@@ -754,6 +768,8 @@ fn a_bleeding_false_entry_clears_the_flag_and_keeps_the_depth() {
             furcation: None,
             mgj_mm: None,
             mucogingival_defect: None,
+            plaque: None,
+            calculus: None,
         }],
     );
     add(
@@ -847,6 +863,8 @@ fn an_entry_that_sets_neither_depth_nor_bleeding_is_refused() {
         furcation: None,
         mgj_mm: None,
         mucogingival_defect: None,
+        plaque: None,
+        calculus: None,
     };
     assert!(matches!(
         refusal(try_record(&books, "exam", &[entry])),
@@ -3721,6 +3739,8 @@ fn a_listed_exam_with_a_recession_only_site_is_assessed_on_five_of_six_sites_and
         furcation: None,
         mgj_mm: None,
         mucogingival_defect: None,
+        plaque: None,
+        calculus: None,
     };
     readings_on(
         &books,
@@ -3975,6 +3995,8 @@ fn a_suppuration_false_entry_clears_the_flag_and_keeps_the_recession() {
             furcation: None,
             mgj_mm: None,
             mucogingival_defect: None,
+            plaque: None,
+            calculus: None,
         }],
     );
     add(
@@ -4486,6 +4508,8 @@ fn sites_written_by_a_command_lists_the_sites_its_events_record_per_tooth() {
                     recession_mm: None,
                     mgj_mm: None,
                     mucogingival_defect: None,
+                    plaque: None,
+                    calculus: None,
                 })
             }))
             .collect::<Vec<_>>()
@@ -4518,6 +4542,8 @@ fn a_mixed_band_reports_one_row_per_site_with_only_the_parts_written() {
             recession_mm: None,
             mgj_mm: None,
             mucogingival_defect: None,
+            plaque: None,
+            calculus: None,
         })
     );
 }
@@ -4543,6 +4569,8 @@ fn parts(
         furcation: None,
         mgj_mm: None,
         mucogingival_defect: None,
+        plaque: None,
+        calculus: None,
     }
 }
 
@@ -4777,6 +4805,8 @@ fn mobility(first: u8, last: u8, mobility: u8) -> PerioEntry<'static> {
         furcation: None,
         mgj_mm: None,
         mucogingival_defect: None,
+        plaque: None,
+        calculus: None,
     }
 }
 
@@ -4794,6 +4824,8 @@ fn furcation(first: u8, last: u8, sites: &[PerioSite], furcation: u8) -> PerioEn
         furcation: Some(furcation),
         mgj_mm: None,
         mucogingival_defect: None,
+        plaque: None,
+        calculus: None,
     }
 }
 
@@ -6017,6 +6049,8 @@ fn site_parts<'a>(
         furcation,
         mgj_mm: None,
         mucogingival_defect: None,
+        plaque: None,
+        calculus: None,
     }
 }
 
@@ -6041,6 +6075,8 @@ fn reading_entry(
         "furcation": furcation,
         "mgj_mm": null,
         "mucogingival_defect": null,
+        "plaque": null,
+        "calculus": null,
     })
 }
 
@@ -6263,6 +6299,8 @@ fn revising_tooth_3_mesio_buccal_from_4_to_5_keeps_every_other_site_value_and_th
                 "furcation": null,
                 "mgj_mm": null,
                 "mucogingival_defect": null,
+                "plaque": null,
+                "calculus": null,
             },
         ],
     });
@@ -7049,6 +7087,8 @@ fn full_entry(
         furcation: Some(1),
         mgj_mm: None,
         mucogingival_defect: None,
+        plaque: None,
+        calculus: None,
     }
 }
 
@@ -7171,6 +7211,8 @@ const SITE_COLUMNS: &[&str] = &[
     "furcation",
     "mgj_mm",
     "mucogingival_defect",
+    "plaque",
+    "calculus",
     "author_event_id",
 ];
 const TOOTH_COLUMNS: &[&str] = &[

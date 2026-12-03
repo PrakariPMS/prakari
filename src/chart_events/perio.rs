@@ -30,6 +30,8 @@ struct StoredEntry {
     furcation: Option<u8>,
     mgj_mm: Option<u8>,
     mucogingival_defect: Option<bool>,
+    plaque: Option<bool>,
+    calculus: Option<bool>,
 }
 
 impl StoredEntry {
@@ -42,6 +44,8 @@ impl StoredEntry {
             || self.furcation.is_some()
             || self.mgj_mm.is_some()
             || self.mucogingival_defect.is_some()
+            || self.plaque.is_some()
+            || self.calculus.is_some()
     }
 }
 
@@ -332,6 +336,8 @@ pub(crate) fn sites_written_by(db: &Db, command_id: &str) -> rusqlite::Result<Ve
                         recession_mm: None,
                         mgj_mm: None,
                         mucogingival_defect: None,
+                        plaque: None,
+                        calculus: None,
                     });
                     if entry.depth_mm.is_some() {
                         row.depth_mm = entry.depth_mm;
@@ -346,6 +352,8 @@ pub(crate) fn sites_written_by(db: &Db, command_id: &str) -> rusqlite::Result<Ve
                     row.recession_mm = entry.recession_mm.or(row.recession_mm);
                     row.mgj_mm = entry.mgj_mm.or(row.mgj_mm);
                     row.mucogingival_defect = entry.mucogingival_defect.or(row.mucogingival_defect);
+                    row.plaque = entry.plaque.or(row.plaque);
+                    row.calculus = entry.calculus.or(row.calculus);
                 }
             }
         }
@@ -795,6 +803,8 @@ fn with_entries(
                         furcation: None,
                         mgj_mm: None,
                         mucogingival_defect: false,
+                        plaque: false,
+                        calculus: false,
                         author_event_id: event.id.clone(),
                     });
                 if entry.depth_mm.is_some() {
@@ -824,6 +834,12 @@ fn with_entries(
                 }
                 if let Some(mucogingival_defect) = entry.mucogingival_defect {
                     reading.mucogingival_defect = mucogingival_defect;
+                }
+                if let Some(plaque) = entry.plaque {
+                    reading.plaque = plaque;
+                }
+                if let Some(calculus) = entry.calculus {
+                    reading.calculus = calculus;
                 }
             }
         }
@@ -905,7 +921,9 @@ fn stored_entries(db: &Db, payload: &str) -> rusqlite::Result<Vec<StoredEntry>> 
                 json_extract(entry.value, '$.mobility'), \
                 json_extract(entry.value, '$.furcation'), \
                 json_extract(entry.value, '$.mgj_mm'), \
-                json_extract(entry.value, '$.mucogingival_defect') \
+                json_extract(entry.value, '$.mucogingival_defect'), \
+                json_extract(entry.value, '$.plaque'), \
+                json_extract(entry.value, '$.calculus') \
          FROM json_each(?1, '$.entries') entry ORDER BY entry.key",
     )?;
     statement
@@ -928,6 +946,8 @@ fn stored_entries(db: &Db, payload: &str) -> rusqlite::Result<Vec<StoredEntry>> 
                 furcation: row.get(9)?,
                 mgj_mm: row.get(10)?,
                 mucogingival_defect: row.get(11)?,
+                plaque: row.get(12)?,
+                calculus: row.get(13)?,
             })
         })?
         .collect()
@@ -982,14 +1002,16 @@ fn write_sites(
         removed.execute(params![exam_id, reading.tooth, reading.site.as_str()])?;
     }
     let mut upserted = db.conn().prepare_cached(
-        "INSERT INTO perio_site (perio_exam_id, tooth, site, depth_mm, under_threshold, bleeding, suppuration, recession_mm, furcation, mgj_mm, mucogingival_defect, author_event_id) \
-         VALUES (:exam_id, :tooth, :site, :depth_mm, :under_threshold, :bleeding, :suppuration, :recession_mm, :furcation, :mgj_mm, :mucogingival_defect, :event_id) \
+        "INSERT INTO perio_site (perio_exam_id, tooth, site, depth_mm, under_threshold, bleeding, suppuration, recession_mm, furcation, mgj_mm, mucogingival_defect, plaque, calculus, author_event_id) \
+         VALUES (:exam_id, :tooth, :site, :depth_mm, :under_threshold, :bleeding, :suppuration, :recession_mm, :furcation, :mgj_mm, :mucogingival_defect, :plaque, :calculus, :event_id) \
          ON CONFLICT (perio_exam_id, tooth, site) DO UPDATE SET \
              depth_mm = excluded.depth_mm, under_threshold = excluded.under_threshold, \
              bleeding = excluded.bleeding, \
              suppuration = excluded.suppuration, recession_mm = excluded.recession_mm, \
              furcation = excluded.furcation, mgj_mm = excluded.mgj_mm, \
-             mucogingival_defect = excluded.mucogingival_defect, author_event_id = excluded.author_event_id",
+             mucogingival_defect = excluded.mucogingival_defect, \
+             plaque = excluded.plaque, calculus = excluded.calculus, \
+             author_event_id = excluded.author_event_id",
     )?;
     for reading in next.iter().filter(|reading| !earlier.contains(reading)) {
         upserted.execute(named_params! {
@@ -1004,6 +1026,8 @@ fn write_sites(
             ":furcation": reading.furcation,
             ":mgj_mm": reading.mgj_mm,
             ":mucogingival_defect": reading.mucogingival_defect,
+            ":plaque": reading.plaque,
+            ":calculus": reading.calculus,
             ":event_id": reading.author_event_id,
         })?;
     }

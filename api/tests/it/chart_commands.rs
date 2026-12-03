@@ -3277,7 +3277,7 @@ fn the_exported_comparison_types_carry_every_payload_field() {
         "export type PerioDepthStatePayload = \"measured\" | \"under\" | \"carried\" | \"not_recorded\" | \"tooth_absent\" | \"tooth_differs\";",
         "export type PerioComparedExamPayload = { exam_id: string, exam_on: string, };",
         "export type PerioComparisonCountsPayload = { sites_eligible: number, compared: number, deeper: number, shallower: number, unchanged: number, };",
-        "export type PerioComparedSitePayload = { tooth: number, site: PerioSitePayload, depth_mm: number | null, depth_state: PerioDepthStatePayload, previous_depth_mm: number | null, previous_depth_state: PerioDepthStatePayload, change_mm: number | null, };",
+        "export type PerioComparedSitePayload = { tooth: number, site: PerioSitePayload, depth_mm: number | null, depth_state: PerioDepthStatePayload, previous_depth_mm: number | null, previous_depth_state: PerioDepthStatePayload, change_mm: number | null, cal_mm: number | null, previous_cal_mm: number | null, cal_change_mm: number | null, };",
         "export type PerioComparedToothPayload = { tooth: number, compared: number, mean_change_tenths: number | null, };",
         "export type PerioComparisonPayload = { exam_id: string, exam_on: string, previous: PerioComparedExamPayload | null, counts: PerioComparisonCountsPayload, sites: Array<PerioComparedSitePayload>, teeth: Array<PerioComparedToothPayload>, };",
     ] {
@@ -10380,6 +10380,9 @@ async fn the_comparison_payload_names_both_depths_of_every_site_with_their_state
                 "previous_depth_mm": previous_depth,
                 "previous_depth_state": previous_state,
                 "change_mm": change,
+                "cal_mm": null,
+                "previous_cal_mm": null,
+                "cal_change_mm": null,
             }),
             "tooth {tooth} {site}"
         );

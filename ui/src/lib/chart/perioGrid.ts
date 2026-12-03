@@ -31,7 +31,8 @@ function carriedNote(from: string): string {
   return `carried from ${from} exam, not remeasured`;
 }
 
-export const PERIO_SECONDARY_LEGEND = 'under each trio: Rec mm, then CAL mm. Ring = suppuration, dot = bleeding';
+export const PERIO_SECONDARY_LEGEND =
+  'under each trio: Rec mm, then CAL mm. Ring = suppuration, dot = bleeding, square = plaque, diamond = calculus';
 
 const WARN_FROM_MM = 4;
 const ALERT_FROM_MM = 6;
@@ -113,6 +114,8 @@ export type PerioReading = {
   furcation?: number | null;
   mgj_mm?: number | null;
   mucogingival_defect?: boolean;
+  plaque?: boolean;
+  calculus?: boolean;
   depth_provenance?: ValueOrigin;
   recession_provenance?: ValueOrigin;
   bleeding_provenance?: ValueOrigin;
@@ -131,6 +134,8 @@ export type PerioCell = {
   furcation: number | null;
   mgjMm: number | null;
   mucogingivalDefect: boolean;
+  plaque: boolean;
+  calculus: boolean;
   depthCarried: boolean;
   recessionCarried: boolean;
   bleedingCarried: boolean;
@@ -352,7 +357,7 @@ export function perioCell(
   readings: readonly PerioReading[],
 ): PerioCell {
   if (missing.has(tooth)) {
-    return { tooth, site, depthMm: null, underThreshold: false, bleeding: false, suppuration: false, recessionMm: null, calMm: null, calInconsistent: false, furcation: null, mgjMm: null, mucogingivalDefect: false, depthCarried: false, recessionCarried: false, bleedingCarried: false, carried: false, missing: true, pending: false };
+    return { tooth, site, depthMm: null, underThreshold: false, bleeding: false, suppuration: false, recessionMm: null, calMm: null, calInconsistent: false, furcation: null, mgjMm: null, mucogingivalDefect: false, plaque: false, calculus: false, depthCarried: false, recessionCarried: false, bleedingCarried: false, carried: false, missing: true, pending: false };
   }
   const reading = readingFor(readings, tooth, site);
   const bleeding = reading?.bleeding ?? false;
@@ -371,6 +376,8 @@ export function perioCell(
     furcation: reading?.furcation ?? null,
     mgjMm: reading?.mgj_mm ?? null,
     mucogingivalDefect: reading?.mucogingival_defect ?? false,
+    plaque: reading?.plaque ?? false,
+    calculus: reading?.calculus ?? false,
     depthCarried,
     recessionCarried: reading?.recession_provenance === 'carried',
     bleedingCarried,

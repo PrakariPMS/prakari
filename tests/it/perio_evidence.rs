@@ -75,6 +75,8 @@ fn site_entry<'a>(
         furcation: None,
         mgj_mm: None,
         mucogingival_defect: None,
+        plaque: None,
+        calculus: None,
     }
 }
 

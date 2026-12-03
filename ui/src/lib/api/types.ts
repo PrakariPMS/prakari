@@ -396,13 +396,13 @@ export type PlanVersionPayload = { version_id: string | null, };
 
 export type PerioSitePayload = "DB" | "B" | "MB" | "DL" | "L" | "ML";
 
-export type PerioSiteReadingPayload = { tooth: number, site: PerioSitePayload, depth_mm: number | null, under_threshold: boolean, bleeding: boolean, suppuration: boolean, recession_mm: number | null, cal_mm: number | null, cal_inconsistent: boolean, furcation: number | null, mgj_mm: number | null, mucogingival_defect: boolean, depth_provenance: ValueOriginPayload, recession_provenance: ValueOriginPayload, bleeding_provenance: ValueOriginPayload, author_event_id: string | null, undoable_by_reader: boolean, undo_command_id: string | null, undo_refusal: string | null, };
+export type PerioSiteReadingPayload = { tooth: number, site: PerioSitePayload, depth_mm: number | null, under_threshold: boolean, bleeding: boolean, suppuration: boolean, recession_mm: number | null, cal_mm: number | null, cal_inconsistent: boolean, furcation: number | null, mgj_mm: number | null, mucogingival_defect: boolean, plaque: boolean, calculus: boolean, depth_provenance: ValueOriginPayload, recession_provenance: ValueOriginPayload, bleeding_provenance: ValueOriginPayload, author_event_id: string | null, undoable_by_reader: boolean, undo_command_id: string | null, undo_refusal: string | null, };
 
 export type PerioSurfaceObservationPayload = { facial_max_recession_mm: number | null, lingual_max_recession_mm: number | null, scope: string, };
 
 export type PerioToothReadingPayload = { tooth: number, mobility: number | null, surface_observations?: PerioSurfaceObservationPayload, };
 
-export type PerioExamPayload = { id: string, chart_id: string, exam_on: string, recorded_at: string, status: string, finished_at: string | null, carried_from: CarriedFromPayload | null, sites_assessed: number, sites_eligible: number, bleeding_sites: number, bleeding_pct_tenths: number | null, coverage: PerioCoveragePayload, sites_carried: number, recorded_by: Array<string>, last_event_id: string, revision: number, stage: number | null, grade: string | null, bone_loss_pct: number | null, sites: Array<PerioSiteReadingPayload>, teeth: Array<PerioToothReadingPayload>, absent_teeth: Array<number>, allowed_actions: Array<PerioExamActionPayload>, enter_in_error_refusal: string | null, finish_refusal: string | null, srp_recommendations: Array<SrpQuadrantRecommendationPayload>, };
+export type PerioExamPayload = { id: string, chart_id: string, exam_on: string, recorded_at: string, status: string, finished_at: string | null, carried_from: CarriedFromPayload | null, sites_assessed: number, sites_eligible: number, bleeding_sites: number, bleeding_pct_tenths: number | null, plaque_sites: number, plaque_pct_tenths: number | null, calculus_sites: number, calculus_pct_tenths: number | null, coverage: PerioCoveragePayload, sites_carried: number, recorded_by: Array<string>, last_event_id: string, revision: number, stage: number | null, grade: string | null, bone_loss_pct: number | null, sites: Array<PerioSiteReadingPayload>, teeth: Array<PerioToothReadingPayload>, absent_teeth: Array<number>, allowed_actions: Array<PerioExamActionPayload>, enter_in_error_refusal: string | null, finish_refusal: string | null, srp_recommendations: Array<SrpQuadrantRecommendationPayload>, };
 
 export type PerioExamActionPayload = "recorded" | "readings_added" | "revised" | "readings_undone" | "entered_in_error" | "recording_undone" | "staged" | "finished" | "carried_forward" | "bone_loss_recorded" | "surface_recession_recorded";
 
@@ -418,7 +418,7 @@ export type PerioExportRecessionStatePayload = "measured" | "unavailable" | "car
 
 export type PerioExportCalStatePayload = "measured" | "unavailable" | "inconsistent";
 
-export type PerioExportSitePayload = { tooth: number, site: PerioSitePayload, depth_mm: number | null, depth_state: PerioExportDepthStatePayload, recession_mm: number | null, recession_state: PerioExportRecessionStatePayload, cal_mm: number | null, cal_state: PerioExportCalStatePayload, bleeding: boolean, suppuration: boolean, mgj_mm: number | null, mucogingival_defect: boolean, };
+export type PerioExportSitePayload = { tooth: number, site: PerioSitePayload, depth_mm: number | null, depth_state: PerioExportDepthStatePayload, recession_mm: number | null, recession_state: PerioExportRecessionStatePayload, cal_mm: number | null, cal_state: PerioExportCalStatePayload, bleeding: boolean, suppuration: boolean, mgj_mm: number | null, mucogingival_defect: boolean, plaque: boolean, calculus: boolean, };
 
 export type PerioExportSurfaceObservationPayload = { tooth: number, facial_max_recession_mm: number | null, lingual_max_recession_mm: number | null, scope: string, };
 
@@ -444,7 +444,7 @@ export type PerioComparedExamPayload = { exam_id: string, exam_on: string, };
 
 export type PerioComparisonCountsPayload = { sites_eligible: number, compared: number, deeper: number, shallower: number, unchanged: number, };
 
-export type PerioComparedSitePayload = { tooth: number, site: PerioSitePayload, depth_mm: number | null, depth_state: PerioDepthStatePayload, previous_depth_mm: number | null, previous_depth_state: PerioDepthStatePayload, change_mm: number | null, };
+export type PerioComparedSitePayload = { tooth: number, site: PerioSitePayload, depth_mm: number | null, depth_state: PerioDepthStatePayload, previous_depth_mm: number | null, previous_depth_state: PerioDepthStatePayload, change_mm: number | null, cal_mm: number | null, previous_cal_mm: number | null, cal_change_mm: number | null, };
 
 export type PerioComparedToothPayload = { tooth: number, compared: number, mean_change_tenths: number | null, };
 
@@ -484,7 +484,7 @@ export type PlannedItemPayload = { procedure_code_id: string, phase: number, tar
 
 export type CompletedProcedurePayload = { chart_id: string, procedure_code_id: string, service_date: string, provider_id: string, office_id: string, target: AnatomicalTargetPayload, plan_item_id: string | null, material: Material | null, alloy: AlloyGrade | null, missing_tooth_override?: string, appointment_id?: string, };
 
-export type PerioEntryPayload = { teeth: ToothRange, sites: Array<PerioSite>, depth_mm: number | null, bleeding: boolean | null, suppuration?: boolean, recession_mm?: number, fill_empty_only?: boolean, under_threshold?: boolean, mobility?: number, furcation?: number, mgj_mm?: number, mucogingival_defect?: boolean, };
+export type PerioEntryPayload = { teeth: ToothRange, sites: Array<PerioSite>, depth_mm: number | null, bleeding: boolean | null, suppuration?: boolean, recession_mm?: number, fill_empty_only?: boolean, under_threshold?: boolean, mobility?: number, furcation?: number, mgj_mm?: number, mucogingival_defect?: boolean, plaque?: boolean, calculus?: boolean, };
 
 export type PerioGradePayload = "A" | "B" | "C";
 
@@ -782,7 +782,7 @@ export type SummaryWorstSitePayload = { tooth: number, site: PerioSitePayload, }
 
 export type PerioCoveragePayload = "complete" | "partial";
 
-export type SummaryPerioExamPayload = { id: string, exam_on: string, worst_depth_mm: number | null, worst_site: SummaryWorstSitePayload | null, worst_cal_mm: number | null, worst_cal_site: SummaryWorstSitePayload | null, bleeding_pct_tenths: number | null, bleeding_sites: number, sites_assessed: number, sites_eligible: number, coverage: PerioCoveragePayload, worst_mobility: number | null, mobility_teeth: Array<number>, worst_furcation: number | null, furcation_sites: Array<SummaryWorstSitePayload>, stage: number | null, grade: string | null, };
+export type SummaryPerioExamPayload = { id: string, exam_on: string, worst_depth_mm: number | null, worst_site: SummaryWorstSitePayload | null, worst_cal_mm: number | null, worst_cal_site: SummaryWorstSitePayload | null, bleeding_pct_tenths: number | null, bleeding_sites: number, plaque_pct_tenths: number | null, plaque_sites: number, calculus_pct_tenths: number | null, calculus_sites: number, sites_assessed: number, sites_eligible: number, coverage: PerioCoveragePayload, worst_mobility: number | null, mobility_teeth: Array<number>, worst_furcation: number | null, furcation_sites: Array<SummaryWorstSitePayload>, stage: number | null, grade: string | null, };
 
 export type SummaryPlanItemPayload = { plan_item_id: string, code: string, label: string, phase: number, fee_cents: number | null, status: string, decision: SummaryDecisionPayload | null, estimate: SummaryEstimatePayload | null, estimate_basis: BasisPayload | null, allowed_actions: Array<string>, completed_on: string | null, specialist_completed_on: string | null, specialist_completed_by: string | null, target: string | null, alternative_to: string | null, longevity_note: string | null, counted: boolean, };
 
@@ -1036,7 +1036,7 @@ export type PerioMaintenanceStatusPayload = { active_perio: boolean, recommended
 
 export type PerioSiteConflictPayload = { error: string, message: string, tooth: number, site: PerioSitePayload, committed_depth_mm: number | null, attempted_depth_mm: number | null, current_revision: number, };
 
-export type PerioSnapshotSitePayload = { tooth: number, site: PerioSitePayload, depth_mm: number | null, under_threshold: boolean, bleeding: boolean, suppuration: boolean, recession_mm: number | null, cal_mm: number | null, furcation: number | null, mgj_mm: number | null, mucogingival_defect: boolean, };
+export type PerioSnapshotSitePayload = { tooth: number, site: PerioSitePayload, depth_mm: number | null, under_threshold: boolean, bleeding: boolean, suppuration: boolean, recession_mm: number | null, cal_mm: number | null, furcation: number | null, mgj_mm: number | null, mucogingival_defect: boolean, plaque: boolean, calculus: boolean, };
 
 export type PerioSnapshotToothPayload = { tooth: number, mobility: number | null, facial_max_recession_mm: number | null, lingual_max_recession_mm: number | null, };
 

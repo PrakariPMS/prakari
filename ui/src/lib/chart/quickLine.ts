@@ -107,6 +107,8 @@ export interface PerioEntry {
   mobility?: number;
   mgj_mm?: number;
   mucogingival_defect?: boolean;
+  plaque?: boolean;
+  calculus?: boolean;
 }
 
 export interface WrittenSite {
@@ -813,6 +815,8 @@ const MOBILITY_WORDS = ['mob', 'mobility'];
 const FURCATION_WORDS = ['furc', 'furcation'];
 const MGJ_WORDS = ['mgj'];
 const MGD_WORDS = ['mg', 'mgd', 'mucogingival'];
+const PLAQUE_WORDS = ['plq', 'plaque'];
+const CALCULUS_WORDS = ['calc', 'calculus'];
 const MAX_MGJ_MM = 15;
 const MIN_GRADE = 0;
 const MAX_GRADE = 3;
@@ -847,6 +851,8 @@ function perioEntry(
   furcation: number | null,
   mgj: number | null = null,
   mucogingivalDefect = false,
+  plaque = false,
+  calculus = false,
 ): PerioEntry {
   const entry: PerioEntry = { teeth, sites, depth_mm: depth, bleeding };
   if (under) entry.under_threshold = true;
@@ -856,6 +862,8 @@ function perioEntry(
   if (furcation !== null) entry.furcation = furcation;
   if (mgj !== null) entry.mgj_mm = mgj;
   if (mucogingivalDefect) entry.mucogingival_defect = true;
+  if (plaque) entry.plaque = true;
+  if (calculus) entry.calculus = true;
   return entry;
 }
 
@@ -869,6 +877,8 @@ export function perioWhat(entry: PerioEntry): string {
     entry.furcation !== undefined ? `furcation ${entry.furcation}` : null,
     entry.mgj_mm !== undefined ? `MGJ ${entry.mgj_mm} mm` : null,
     entry.mucogingival_defect ? 'mucogingival defect' : null,
+    entry.plaque ? 'plaque' : null,
+    entry.calculus ? 'calculus' : null,
   ]
     .filter(Boolean)
     .join(', ');
@@ -1024,6 +1034,8 @@ function parsePerio(toks: Tok[], ctx: QuickLineContext): ParseResult {
   const mgjs: number[] = [];
   let mgjWords = 0;
   let mucogingivalDefect = false;
+  let plaque = false;
+  let calculus = false;
   let mobilityWords = 0;
   let furcationWords = 0;
   for (; i < toks.length; i++) {
@@ -1039,6 +1051,8 @@ function parsePerio(toks: Tok[], ctx: QuickLineContext): ParseResult {
     else if (SUPPURATION_WORDS.includes(t.lower)) suppuration = true;
     else if (UNDER_WORDS.includes(t.lower)) under = true;
     else if (MGD_WORDS.includes(t.lower)) mucogingivalDefect = true;
+    else if (PLAQUE_WORDS.includes(t.lower)) plaque = true;
+    else if (CALCULUS_WORDS.includes(t.lower)) calculus = true;
     else if (MGJ_WORDS.includes(t.lower)) {
       mgjWords++;
       const value = toks[i + 1];
@@ -1076,7 +1090,9 @@ function parsePerio(toks: Tok[], ctx: QuickLineContext): ParseResult {
     recessionWords === 0 &&
     furcationWords === 0 &&
     mgjWords === 0 &&
-    !mucogingivalDefect;
+    !mucogingivalDefect &&
+    !plaque &&
+    !calculus;
   if (sites.size === 0 && !mobilityOnly) errors.push(issue('no_sites', 'Name a site: b (DB, B, MB), l (DL, L, ML), db, mb, bm, dl, ml or lm.'));
   if (under && depths.length > 0) errors.push(issue('under_with_depth', 'Give a depth or under, not both.'));
   if (depths.length > 1) errors.push(issue('several_depths', 'Give one depth in mm.'));
@@ -1106,7 +1122,9 @@ function parsePerio(toks: Tok[], ctx: QuickLineContext): ParseResult {
     mobilityWords === 0 &&
     furcationWords === 0 &&
     mgjWords === 0 &&
-    !mucogingivalDefect;
+    !mucogingivalDefect &&
+    !plaque &&
+    !calculus;
   if (nothingNamed && sites.size > 0) {
     errors.push(issue('nothing_to_set', 'Give a depth in mm, under, bop, sup, rec N, furc N, mob N, mgj N or mgd.'));
   }
@@ -1125,7 +1143,7 @@ function parsePerio(toks: Tok[], ctx: QuickLineContext): ParseResult {
   const bandOnly = PERIO_ORDER.filter((s) => bandSites.has(s) && !namedSites.has(s));
   const named = PERIO_ORDER.filter((s) => namedSites.has(s));
   const bandPart = depth !== null || under || bleeding !== null || suppuration || recession !== null;
-  const mgPart = mgj !== null || mucogingivalDefect;
+  const mgPart = mgj !== null || mucogingivalDefect || plaque || calculus;
   const sitePart = bandPart || mgPart;
   const rides = furcationSite !== null && named.length === 1 && named[0] === furcationSite;
   const entries: PerioEntry[] = [];
@@ -1134,9 +1152,9 @@ function parsePerio(toks: Tok[], ctx: QuickLineContext): ParseResult {
     if (k === chosen.length || chosen[k] !== chosen[k - 1] + 1) {
       const teeth = { first: chosen[runStart], last: chosen[k - 1] };
       if (bandOnly.length > 0 && bandPart) entries.push(perioEntry(teeth, bandOnly, depth, under, bleeding, suppuration, recession, true, null));
-      if (bandOnly.length > 0 && mgPart) entries.push(perioEntry(teeth, bandOnly, null, false, null, false, null, false, null, mgj, mucogingivalDefect));
+      if (bandOnly.length > 0 && mgPart) entries.push(perioEntry(teeth, bandOnly, null, false, null, false, null, false, null, mgj, mucogingivalDefect, plaque, calculus));
       if (named.length > 0 && (sitePart || rides)) {
-        entries.push(perioEntry(teeth, named, depth, under, bleeding, suppuration, recession, false, rides ? furcation : null, mgj, mucogingivalDefect));
+        entries.push(perioEntry(teeth, named, depth, under, bleeding, suppuration, recession, false, rides ? furcation : null, mgj, mucogingivalDefect, plaque, calculus));
       }
       if (furcationSite !== null && !rides) {
         entries.push(perioEntry(teeth, [furcationSite], null, false, null, false, null, false, furcation));

@@ -31,6 +31,8 @@ fn entry<'a>(tooth: u8, sites: &'a [PerioSite], depth_mm: Option<u8>) -> PerioEn
         furcation: None,
         mgj_mm: None,
         mucogingival_defect: None,
+        plaque: None,
+        calculus: None,
     }
 }
 

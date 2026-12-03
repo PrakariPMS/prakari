@@ -1228,6 +1228,8 @@ fn seed_past_perio_exam(db: &Db, today: NaiveDate, patient_id: &str) -> Result<(
                     furcation: None,
                     mgj_mm: None,
                     mucogingival_defect: None,
+                    plaque: None,
+                    calculus: None,
                 },
                 PerioEntry {
                     teeth: ToothRange { first: 3, last: 3 },
@@ -1242,6 +1244,8 @@ fn seed_past_perio_exam(db: &Db, today: NaiveDate, patient_id: &str) -> Result<(
                     furcation: None,
                     mgj_mm: None,
                     mucogingival_defect: None,
+                    plaque: None,
+                    calculus: None,
                 },
                 PerioEntry {
                     teeth: ToothRange { first: 2, last: 2 },
@@ -1256,6 +1260,8 @@ fn seed_past_perio_exam(db: &Db, today: NaiveDate, patient_id: &str) -> Result<(
                     furcation: None,
                     mgj_mm: None,
                     mucogingival_defect: None,
+                    plaque: None,
+                    calculus: None,
                 },
                 PerioEntry {
                     teeth: ToothRange { first: 4, last: 4 },
@@ -1270,6 +1276,8 @@ fn seed_past_perio_exam(db: &Db, today: NaiveDate, patient_id: &str) -> Result<(
                     furcation: None,
                     mgj_mm: None,
                     mucogingival_defect: None,
+                    plaque: None,
+                    calculus: None,
                 },
             ],
         },
@@ -4404,6 +4412,8 @@ fn seed_full_picture_perio(db: &Db, today: NaiveDate, chart_id: &str) -> Result<
                         furcation: None,
                         mgj_mm: None,
                         mucogingival_defect: None,
+                        plaque: None,
+                        calculus: None,
                     },
                     PerioEntry {
                         teeth: ToothRange { first: 3, last: 3 },
@@ -4418,6 +4428,8 @@ fn seed_full_picture_perio(db: &Db, today: NaiveDate, chart_id: &str) -> Result<
                         furcation: None,
                         mgj_mm: None,
                         mucogingival_defect: None,
+                        plaque: None,
+                        calculus: None,
                     },
                     PerioEntry {
                         teeth: ToothRange { first: 4, last: 4 },
@@ -4432,6 +4444,8 @@ fn seed_full_picture_perio(db: &Db, today: NaiveDate, chart_id: &str) -> Result<
                         furcation: None,
                         mgj_mm: None,
                         mucogingival_defect: None,
+                        plaque: None,
+                        calculus: None,
                     },
                 ],
             },
@@ -4462,6 +4476,8 @@ fn seed_full_picture_perio(db: &Db, today: NaiveDate, chart_id: &str) -> Result<
                         furcation: Some(2),
                         mgj_mm: None,
                         mucogingival_defect: None,
+                        plaque: None,
+                        calculus: None,
                     },
                     PerioEntry {
                         teeth: ToothRange { first: 3, last: 3 },
@@ -4476,6 +4492,8 @@ fn seed_full_picture_perio(db: &Db, today: NaiveDate, chart_id: &str) -> Result<
                         furcation: None,
                         mgj_mm: None,
                         mucogingival_defect: None,
+                        plaque: None,
+                        calculus: None,
                     },
                 ],
             )?;

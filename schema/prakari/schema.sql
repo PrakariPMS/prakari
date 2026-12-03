@@ -2943,6 +2943,8 @@ CREATE TABLE perio_site (
                         OR (tooth IN (5, 12) AND site IN ('MB', 'DB'))))),
   mgj_mm              INTEGER CHECK (mgj_mm IS NULL OR (mgj_mm >= 0 AND mgj_mm <= 15)),
   mucogingival_defect INTEGER NOT NULL DEFAULT 0 CHECK (mucogingival_defect IN (0, 1)),
+  plaque              INTEGER NOT NULL DEFAULT 0 CHECK (plaque IN (0, 1)),
+  calculus            INTEGER NOT NULL DEFAULT 0 CHECK (calculus IN (0, 1)),
   author_event_id     TEXT NOT NULL REFERENCES chart_event (id),
   CHECK (under_threshold = 0 OR depth_mm IS NULL),
   UNIQUE (perio_exam_id, tooth, site)

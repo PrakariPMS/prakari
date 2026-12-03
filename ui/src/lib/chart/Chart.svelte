@@ -195,7 +195,7 @@
   import { ONE_TOOTH_FOR_CARD, toothImageRows } from './toothCard';
   import PerioExams from './PerioExams.svelte';
   import { readOnlyLine } from './historyControl';
-  import PerioGrid from './PerioGrid.svelte';
+  import PerioGrid, { type SiteHistoryRow } from './PerioGrid.svelte';
   import PerioCompareGraph from './PerioCompareGraph.svelte';
   import PerioReportHead from './PerioReportHead.svelte';
   import { comparisonReportHeader, printRefusal, reportHeader, reportLegend, type ReportContext } from './perioReport';
@@ -329,6 +329,10 @@
   let perioOverlay = $state(false);
   let perioThresholds = $state<PerioThresholds>(DEFAULT_PERIO_THRESHOLDS);
   let perioThresholdError = $state('');
+  let siteHistoryRows = $state<SiteHistoryRow[]>([]);
+  let siteHistoryLoading = $state(false);
+  let siteHistorySerial = 0;
+  const perioExamCache = new Map<string, PerioExamPayload>();
   let perioExams = $state<PerioExamSummaryPayload[]>([]);
   let comparing = $state(false);
   let compareGraphOpen = $state(false);
@@ -1575,6 +1579,57 @@
       perioThresholds = { warnMm: saved.perio_warn_mm, alertMm: saved.perio_alert_mm };
     } catch (error) {
       perioThresholdError = error instanceof Error ? error.message : 'Unable to save thresholds.';
+    }
+  }
+
+  async function onInspectPerioSite(site: ProbeSite | null) {
+    siteHistorySerial += 1;
+    const serial = siteHistorySerial;
+    if (site === null || chartId === '') {
+      siteHistoryRows = [];
+      siteHistoryLoading = false;
+      return;
+    }
+    const candidates = perioExams
+      .filter((exam) => exam.status !== 'entered_in_error')
+      .slice(0, 6);
+    if (candidates.length === 0) {
+      siteHistoryRows = [];
+      siteHistoryLoading = false;
+      return;
+    }
+    if (perioExam !== null) perioExamCache.set(perioExam.id, perioExam);
+    siteHistoryLoading = true;
+    try {
+      const loaded = await Promise.all(
+        candidates.map(async (exam) => {
+          if (perioExam !== null && perioExam.id === exam.id) return perioExam;
+          const cached = perioExamCache.get(exam.id);
+          if (cached) return cached;
+          const fetched = await readPerioExam(chartId, exam.id);
+          perioExamCache.set(exam.id, fetched);
+          return fetched;
+        }),
+      );
+      if (serial !== siteHistorySerial) return;
+      siteHistoryRows = loaded.map((exam) => {
+        const match = exam.sites.find((row) => row.tooth === site.tooth && row.site === site.site);
+        return {
+          examId: exam.id,
+          examOn: exam.exam_on,
+          depthMm: match?.depth_mm ?? null,
+          underThreshold: match?.under_threshold ?? false,
+          recessionMm: match?.recession_mm ?? null,
+          calMm: match?.cal_mm ?? null,
+          bleeding: match?.bleeding ?? false,
+          plaque: match?.plaque ?? false,
+          calculus: match?.calculus ?? false,
+        };
+      });
+    } catch {
+      if (serial === siteHistorySerial) siteHistoryRows = [];
+    } finally {
+      if (serial === siteHistorySerial) siteHistoryLoading = false;
     }
   }
 
@@ -3006,7 +3061,7 @@
               {#if printedExam}
                 <PerioReportHead lines={reportLines} />
               {/if}
-              <PerioGrid bind:this={perioGrid} printNotes={printedExam !== null && comparisonShown === null ? reportLegend(printedExam) : []} absentTeeth={perioAbsent} readings={perioExam?.sites ?? []} carriedFrom={carriedFromLabel(perioExam)} comparison={comparisonShown} mobilityRows={perioExam?.teeth ?? []} readonly={!perioTakesReadings} selected={perioSelected} implantTeeth={perioImplants} skipImplants={probePrefs.skipImplants} alternateRecession={probePrefs.alternateRecession} probeScript={scriptFromPrefs(probePrefs)} bind:zoom={perioZoom} bind:overlay={perioOverlay} thresholds={perioThresholds} canEditThresholds={heldAnywhere.includes('setup.catalog')} thresholdError={perioThresholdError} bind:reversed={probeReversed} {probeBlock} pending={pendingCells} examKey={perioExam?.id ?? ''} onprobe={onProbePost} onprobecondition={onProbeCondition} onprobestatus={onProbeStatus} onprobeleave={() => root?.focus()} onscriptchange={onProbeScriptChange} onthresholdchange={onPerioThresholdsChange} onselect={selectPerioSite} oncontext={onPerioContext} />
+              <PerioGrid bind:this={perioGrid} printNotes={printedExam !== null && comparisonShown === null ? reportLegend(printedExam) : []} absentTeeth={perioAbsent} readings={perioExam?.sites ?? []} carriedFrom={carriedFromLabel(perioExam)} comparison={comparisonShown} mobilityRows={perioExam?.teeth ?? []} readonly={!perioTakesReadings} selected={perioSelected} implantTeeth={perioImplants} skipImplants={probePrefs.skipImplants} alternateRecession={probePrefs.alternateRecession} probeScript={scriptFromPrefs(probePrefs)} bind:zoom={perioZoom} bind:overlay={perioOverlay} thresholds={perioThresholds} canEditThresholds={heldAnywhere.includes('setup.catalog')} thresholdError={perioThresholdError} siteHistory={siteHistoryRows} {siteHistoryLoading} bind:reversed={probeReversed} {probeBlock} pending={pendingCells} examKey={perioExam?.id ?? ''} onprobe={onProbePost} onprobecondition={onProbeCondition} onprobestatus={onProbeStatus} onprobeleave={() => root?.focus()} onscriptchange={onProbeScriptChange} onthresholdchange={onPerioThresholdsChange} oninspectsite={onInspectPerioSite} onselect={selectPerioSite} oncontext={onPerioContext} />
               {#if comparisonShown !== null}
                 <PerioCompareGraph comparison={comparisonShown} open={compareGraphOpen} zoom={perioZoom} onzoomchange={(nextZoom) => (perioZoom = nextZoom)} onclose={() => (compareGraphOpen = false)} />
               {/if}

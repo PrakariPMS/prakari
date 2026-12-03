@@ -200,6 +200,12 @@ pub struct PerioEntryPayload {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub mucogingival_defect: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub plaque: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub calculus: Option<bool>,
 }
 
 impl PerioEntryPayload {
@@ -217,6 +223,8 @@ impl PerioEntryPayload {
             furcation: self.furcation,
             mgj_mm: self.mgj_mm,
             mucogingival_defect: self.mucogingival_defect,
+            plaque: self.plaque,
+            calculus: self.calculus,
         }
     }
 

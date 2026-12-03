@@ -137,6 +137,8 @@ fn write_exam(db: &Db, key: &str, chart_id: &str, tooth: u8, depth_mm: u8) -> St
         furcation: None,
         mgj_mm: None,
         mucogingival_defect: None,
+        plaque: None,
+        calculus: None,
     };
     perio::record_perio_exam(
         db,

@@ -53,6 +53,8 @@ fn depth(first: u8, last: u8, sites: &[PerioSite], depth_mm: u8) -> PerioEntry<'
         furcation: None,
         mgj_mm: None,
         mucogingival_defect: None,
+        plaque: None,
+        calculus: None,
     }
 }
 
@@ -932,6 +934,8 @@ fn perio_exam_versions_tracks_surface_recession_revision_and_mgj_amendment_diffs
         furcation: None,
         mgj_mm: Some(2),
         mucogingival_defect: Some(false),
+        plaque: None,
+        calculus: None,
     }];
     let exam_id = perio::record_perio_exam(
         &books.db,
@@ -979,6 +983,8 @@ fn perio_exam_versions_tracks_surface_recession_revision_and_mgj_amendment_diffs
         furcation: None,
         mgj_mm: Some(1),
         mucogingival_defect: Some(true),
+        plaque: None,
+        calculus: None,
     }];
     perio::revise_perio_exam(
         &books.db,

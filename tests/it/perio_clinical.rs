@@ -271,6 +271,8 @@ fn cal_entry(first: u8, last: u8, depth_mm: u8, recession_mm: i64) -> PerioEntry
         furcation: None,
         mgj_mm: None,
         mucogingival_defect: None,
+        plaque: None,
+        calculus: None,
     }
 }
 

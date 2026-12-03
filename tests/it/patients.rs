@@ -3598,6 +3598,8 @@ fn merging_two_patients_preserves_clinical_financial_recall_audit_and_balances_t
                 furcation: None,
                 mgj_mm: None,
                 mucogingival_defect: None,
+                plaque: None,
+                calculus: None,
             }],
         },
     )

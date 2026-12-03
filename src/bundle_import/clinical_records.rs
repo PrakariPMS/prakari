@@ -435,7 +435,7 @@ pub fn import_bundle_perio_exams(
                     continue;
                 }
                 entry_items.push(format!(
-                    "{{\"first_tooth\":{},\"last_tooth\":{},\"sites\":[\"{}\"],\"depth_mm\":{},\"under_threshold\":false,\"bleeding\":{},\"suppuration\":{},\"recession_mm\":{},\"mobility\":{},\"furcation\":{},\"mgj_mm\":{},\"mucogingival_defect\":null}}",
+                    "{{\"first_tooth\":{},\"last_tooth\":{},\"sites\":[\"{}\"],\"depth_mm\":{},\"under_threshold\":false,\"bleeding\":{},\"suppuration\":{},\"recession_mm\":{},\"mobility\":{},\"furcation\":{},\"mgj_mm\":{},\"mucogingival_defect\":null,\"plaque\":null,\"calculus\":null}}",
                     reading.tooth,
                     reading.tooth,
                     reading.site,

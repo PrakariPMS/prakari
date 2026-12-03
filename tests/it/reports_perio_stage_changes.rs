@@ -37,6 +37,8 @@ fn depth() -> PerioEntry<'static> {
         furcation: None,
         mgj_mm: None,
         mucogingival_defect: None,
+        plaque: None,
+        calculus: None,
     }
 }
 

@@ -11,11 +11,13 @@
     onclose?: () => void;
   };
 
+  type CompareMetric = 'pd' | 'cal';
+
   type GraphPoint = {
     key: string;
     label: string;
-    previousPd: number | null;
-    currentPd: number | null;
+    previousValue: number | null;
+    currentValue: number | null;
   };
 
   const MAX_SITE_POINTS = 36;
@@ -29,39 +31,58 @@
   const PLOT_H = HEIGHT - PAD_TOP - PAD_BOTTOM;
 
   let { comparison, open, zoom = 'full', onzoomchange, onclose }: Props = $props();
+  let metric = $state<CompareMetric>('pd');
 
   const previousDate = $derived(comparison.previous ? shortDate(comparison.previous.exam_on) : '');
   const currentDate = $derived(shortDate(comparison.exam_on));
 
+  const metricName = $derived(metric === 'cal' ? 'Clinical attachment level (CAL)' : 'Probing depth (PD)');
+  const metricShort = $derived(metric === 'cal' ? 'CAL' : 'PD');
+
   const measuredSites = $derived(
-    comparison.sites.filter(
-      (site) =>
-        toothInZoom(site.tooth, zoom) &&
-        ((site.depth_state === 'measured' && site.depth_mm !== null) ||
-          (site.previous_depth_state === 'measured' && site.previous_depth_mm !== null)),
-    ),
+    comparison.sites.filter((site) => {
+      if (!toothInZoom(site.tooth, zoom)) return false;
+      if (metric === 'cal') {
+        return site.cal_mm !== null || site.previous_cal_mm !== null;
+      }
+      return (
+        (site.depth_state === 'measured' && site.depth_mm !== null) ||
+        (site.previous_depth_state === 'measured' && site.previous_depth_mm !== null)
+      );
+    }),
   );
 
   const aggregatedByTooth = $derived(zoom === 'full' && measuredSites.length > MAX_SITE_POINTS);
 
   const points = $derived.by((): GraphPoint[] => {
+    const pickPrev = (site: (typeof measuredSites)[number]) =>
+      metric === 'cal'
+        ? site.previous_cal_mm
+        : site.previous_depth_state === 'measured'
+          ? site.previous_depth_mm
+          : null;
+    const pickCurr = (site: (typeof measuredSites)[number]) =>
+      metric === 'cal'
+        ? site.cal_mm
+        : site.depth_state === 'measured'
+          ? site.depth_mm
+          : null;
+
     if (!aggregatedByTooth) {
       return measuredSites.map((site) => ({
         key: `${site.tooth}-${site.site}`,
         label: `${site.tooth}/${site.site}`,
-        previousPd: site.previous_depth_state === 'measured' ? site.previous_depth_mm : null,
-        currentPd: site.depth_state === 'measured' ? site.depth_mm : null,
+        previousValue: pickPrev(site),
+        currentValue: pickCurr(site),
       }));
     }
     const byTooth = new Map<number, { prev: number[]; curr: number[] }>();
     for (const site of measuredSites) {
       const bucket = byTooth.get(site.tooth) ?? { prev: [], curr: [] };
-      if (site.previous_depth_state === 'measured' && site.previous_depth_mm !== null) {
-        bucket.prev.push(site.previous_depth_mm);
-      }
-      if (site.depth_state === 'measured' && site.depth_mm !== null) {
-        bucket.curr.push(site.depth_mm);
-      }
+      const prev = pickPrev(site);
+      const curr = pickCurr(site);
+      if (prev !== null) bucket.prev.push(prev);
+      if (curr !== null) bucket.curr.push(curr);
       byTooth.set(site.tooth, bucket);
     }
     const avg = (values: number[]) =>
@@ -71,8 +92,8 @@
       .map(([tooth, bucket]) => ({
         key: `tooth-${tooth}`,
         label: `#${tooth}`,
-        previousPd: avg(bucket.prev),
-        currentPd: avg(bucket.curr),
+        previousValue: avg(bucket.prev),
+        currentValue: avg(bucket.curr),
       }));
   });
 
@@ -85,10 +106,10 @@
   const maxPd = $derived.by(() => {
     let highest = 8;
     for (const point of points) {
-      if (point.previousPd !== null && point.previousPd > highest) highest = Math.ceil(point.previousPd);
-      if (point.currentPd !== null && point.currentPd > highest) highest = Math.ceil(point.currentPd);
+      if (point.previousValue !== null && point.previousValue > highest) highest = Math.ceil(point.previousValue);
+      if (point.currentValue !== null && point.currentValue > highest) highest = Math.ceil(point.currentValue);
     }
-    return Math.min(16, Math.max(8, highest + 1));
+    return Math.min(20, Math.max(8, highest + 1));
   });
 
   const yTicks = $derived.by(() => {
@@ -128,18 +149,18 @@
     return `${cx.toFixed(1)},${(cy - radius).toFixed(1)} ${(cx + radius).toFixed(1)},${cy.toFixed(1)} ${cx.toFixed(1)},${(cy + radius).toFixed(1)} ${(cx - radius).toFixed(1)},${cy.toFixed(1)}`;
   }
 
-  const previousPath = $derived(pathFor((point) => point.previousPd));
-  const currentPath = $derived(pathFor((point) => point.currentPd));
+  const previousPath = $derived(pathFor((point) => point.previousValue));
+  const currentPath = $derived(pathFor((point) => point.currentValue));
   const lastPreviousY = $derived.by(() => {
     for (let index = points.length - 1; index >= 0; index -= 1) {
-      const value = points[index]?.previousPd;
+      const value = points[index]?.previousValue;
       if (value !== null && value !== undefined) return yOf(value);
     }
     return PAD_TOP + PLOT_H / 2 + 12;
   });
   const lastCurrentY = $derived.by(() => {
     for (let index = points.length - 1; index >= 0; index -= 1) {
-      const value = points[index]?.currentPd;
+      const value = points[index]?.currentValue;
       if (value !== null && value !== undefined) return yOf(value);
     }
     return PAD_TOP + PLOT_H / 2 - 12;
@@ -160,12 +181,35 @@
   class:open
   data-testid="perio-compare-graph"
   data-zoom={zoom}
+  data-metric={metric}
   data-granularity={aggregatedByTooth ? 'tooth-mean' : 'site'}
-  aria-label={`Probing depth comparison graph in millimeters: ${previousDate} versus ${currentDate}`}
+  aria-label={`${metricName} comparison graph in millimeters: ${previousDate} versus ${currentDate}`}
 >
   <div class="graph-head">
-    <h2 class="graph-title">Probing depth (PD) comparison in millimeters (mm)</h2>
+    <h2 class="graph-title" data-testid="perio-compare-graph-title">{metricName} comparison in millimeters (mm)</h2>
     <div class="graph-controls">
+      <div class="graph-zoom" role="group" aria-label="Comparison metric">
+        <button
+          type="button"
+          class="graph-zoom-btn"
+          class:active={metric === 'pd'}
+          data-testid="perio-compare-metric-pd"
+          aria-pressed={metric === 'pd'}
+          onclick={() => (metric = 'pd')}
+        >
+          PD
+        </button>
+        <button
+          type="button"
+          class="graph-zoom-btn"
+          class:active={metric === 'cal'}
+          data-testid="perio-compare-metric-cal"
+          aria-pressed={metric === 'cal'}
+          onclick={() => (metric = 'cal')}
+        >
+          CAL
+        </button>
+      </div>
       {#if onzoomchange}
         <div class="graph-zoom" role="group" aria-label="Graph quadrant zoom">
           {#each PERIO_ZOOMS as item (item.id)}
@@ -191,7 +235,7 @@
   </div>
 
   <div class="graph-legend" data-testid="perio-compare-graph-legend">
-    <span class="legend-metric">Measure: <strong>PD (millimeters, mm)</strong></span>
+    <span class="legend-metric">Measure: <strong>{metricShort} (millimeters, mm)</strong></span>
     <span class="legend-granularity" data-testid="perio-compare-granularity">{granularityLabel}</span>
     <span class="legend-item" data-testid="perio-compare-legend-previous">
       <svg class="legend-swatch" width="28" height="14" viewBox="0 0 28 14" aria-hidden="true">
@@ -213,10 +257,10 @@
     class="graph-svg"
     viewBox={`0 0 ${WIDTH} ${HEIGHT}`}
     role="img"
-    aria-label={`Line graph of PD in millimeters comparing ${previousDate} and ${currentDate}`}
+    aria-label={`Line graph of ${metricShort} in millimeters comparing ${previousDate} and ${currentDate}`}
     data-testid="perio-compare-graph-svg"
   >
-    <title>PD (millimeters) comparison: {previousDate} (dashed, hollow circle) vs {currentDate} (solid, filled diamond)</title>
+    <title>{metricShort} (millimeters) comparison: {previousDate} (dashed, hollow circle) vs {currentDate} (solid, filled diamond)</title>
 
     {#each yTicks as mm (mm)}
       {@const y = yOf(mm)}
@@ -227,7 +271,7 @@
     <line x1={PAD_LEFT} y1={PAD_TOP} x2={PAD_LEFT} y2={PAD_TOP + PLOT_H} class="axis-line"></line>
     <line x1={PAD_LEFT} y1={PAD_TOP + PLOT_H} x2={PAD_LEFT + PLOT_W} y2={PAD_TOP + PLOT_H} class="axis-line"></line>
     <text x="12" y={PAD_TOP + PLOT_H / 2} transform={`rotate(-90 12 ${PAD_TOP + PLOT_H / 2})`} text-anchor="middle" class="axis-label">
-      PD (mm)
+      {metricShort} (mm)
     </text>
 
     {#if previousPath !== ''}
@@ -251,24 +295,26 @@
 
     {#each points as point, index (point.key)}
       {@const cx = xOf(index)}
-      {#if point.previousPd !== null}
+      {#if point.previousValue !== null}
         <circle
           {cx}
-          cy={yOf(point.previousPd)}
+          cy={yOf(point.previousValue)}
           r="4"
           class="marker-previous"
           data-testid="perio-compare-marker-previous"
           data-site={point.label}
-          data-pd={String(point.previousPd)}
+          data-pd={metric === 'pd' ? String(point.previousValue) : undefined}
+          data-cal={metric === 'cal' ? String(point.previousValue) : undefined}
         ></circle>
       {/if}
-      {#if point.currentPd !== null}
+      {#if point.currentValue !== null}
         <polygon
-          points={diamondPoints(cx, yOf(point.currentPd))}
+          points={diamondPoints(cx, yOf(point.currentValue))}
           class="marker-current"
           data-testid="perio-compare-marker-current"
           data-site={point.label}
-          data-pd={String(point.currentPd)}
+          data-pd={metric === 'pd' ? String(point.currentValue) : undefined}
+          data-cal={metric === 'cal' ? String(point.currentValue) : undefined}
         ></polygon>
       {/if}
       {#if index % xLabelStride === 0 || index === points.length - 1}

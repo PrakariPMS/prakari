@@ -2888,6 +2888,8 @@ pub struct PerioSiteReadingPayload {
     pub furcation: Option<u8>,
     pub mgj_mm: Option<u8>,
     pub mucogingival_defect: bool,
+    pub plaque: bool,
+    pub calculus: bool,
     pub depth_provenance: ValueOriginPayload,
     pub recession_provenance: ValueOriginPayload,
     pub bleeding_provenance: ValueOriginPayload,
@@ -2956,6 +2958,8 @@ impl PerioSiteReadingPayload {
             furcation: reading.furcation,
             mgj_mm: reading.mgj_mm,
             mucogingival_defect: reading.mucogingival_defect,
+            plaque: reading.plaque,
+            calculus: reading.calculus,
             depth_provenance: reading.depth_provenance.into(),
             recession_provenance: reading.recession_provenance.into(),
             bleeding_provenance: reading.bleeding_provenance.into(),
@@ -2980,6 +2984,10 @@ pub struct PerioExamPayload {
     pub sites_eligible: u32,
     pub bleeding_sites: u32,
     pub bleeding_pct_tenths: Option<u32>,
+    pub plaque_sites: u32,
+    pub plaque_pct_tenths: Option<u32>,
+    pub calculus_sites: u32,
+    pub calculus_pct_tenths: Option<u32>,
     pub coverage: PerioCoveragePayload,
     pub sites_carried: u32,
     pub recorded_by: Vec<String>,
@@ -3190,6 +3198,10 @@ impl PerioExamPayload {
             sites_eligible,
             bleeding_sites: report.bleeding_sites,
             bleeding_pct_tenths: report.bleeding_pct_tenths,
+            plaque_sites: report.plaque_sites,
+            plaque_pct_tenths: report.plaque_pct_tenths,
+            calculus_sites: report.calculus_sites,
+            calculus_pct_tenths: report.calculus_pct_tenths,
             coverage: report.coverage.into(),
             sites_carried: report.sites_carried,
             recorded_by: report.recorded_by,
@@ -3314,6 +3326,8 @@ pub struct PerioExportSitePayload {
     pub suppuration: bool,
     pub mgj_mm: Option<u8>,
     pub mucogingival_defect: bool,
+    pub plaque: bool,
+    pub calculus: bool,
 }
 
 impl From<PerioExportSite> for PerioExportSitePayload {
@@ -3331,6 +3345,8 @@ impl From<PerioExportSite> for PerioExportSitePayload {
             suppuration: site.suppuration,
             mgj_mm: site.mgj_mm,
             mucogingival_defect: site.mucogingival_defect,
+            plaque: site.plaque,
+            calculus: site.calculus,
         }
     }
 }
@@ -3407,6 +3423,8 @@ pub struct PerioSnapshotSitePayload {
     pub furcation: Option<u8>,
     pub mgj_mm: Option<u8>,
     pub mucogingival_defect: bool,
+    pub plaque: bool,
+    pub calculus: bool,
 }
 
 impl From<PerioSiteReading> for PerioSnapshotSitePayload {
@@ -3424,6 +3442,8 @@ impl From<PerioSiteReading> for PerioSnapshotSitePayload {
             furcation: reading.furcation,
             mgj_mm: reading.mgj_mm,
             mucogingival_defect: reading.mucogingival_defect,
+            plaque: reading.plaque,
+            calculus: reading.calculus,
         }
     }
 }
@@ -3664,6 +3684,9 @@ pub struct PerioComparedSitePayload {
     pub previous_depth_mm: Option<u8>,
     pub previous_depth_state: PerioDepthStatePayload,
     pub change_mm: Option<i16>,
+    pub cal_mm: Option<i16>,
+    pub previous_cal_mm: Option<i16>,
+    pub cal_change_mm: Option<i16>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
@@ -3714,6 +3737,9 @@ impl From<ComparedSite> for PerioComparedSitePayload {
             previous_depth_mm: site.previous_depth_mm,
             previous_depth_state: site.previous_depth_state.into(),
             change_mm: site.change_mm,
+            cal_mm: site.cal_mm,
+            previous_cal_mm: site.previous_cal_mm,
+            cal_change_mm: site.cal_change_mm,
         }
     }
 }
@@ -5588,6 +5614,10 @@ pub struct SummaryPerioExamPayload {
     pub worst_cal_site: Option<SummaryWorstSitePayload>,
     pub bleeding_pct_tenths: Option<u32>,
     pub bleeding_sites: u32,
+    pub plaque_pct_tenths: Option<u32>,
+    pub plaque_sites: u32,
+    pub calculus_pct_tenths: Option<u32>,
+    pub calculus_sites: u32,
     pub sites_assessed: u32,
     pub sites_eligible: u32,
     pub coverage: PerioCoveragePayload,
@@ -5616,6 +5646,10 @@ impl From<SummaryPerioExam> for SummaryPerioExamPayload {
             }),
             bleeding_pct_tenths: exam.bleeding_pct_tenths,
             bleeding_sites: exam.bleeding_sites,
+            plaque_pct_tenths: exam.plaque_pct_tenths,
+            plaque_sites: exam.plaque_sites,
+            calculus_pct_tenths: exam.calculus_pct_tenths,
+            calculus_sites: exam.calculus_sites,
             sites_assessed: exam.sites_assessed,
             sites_eligible: exam.sites_eligible,
             coverage: exam.coverage.into(),

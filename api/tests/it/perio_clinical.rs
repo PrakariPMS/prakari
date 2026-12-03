@@ -761,3 +761,161 @@ async fn practice_perio_thresholds_persist_validate_and_audit() {
         .unwrap();
     assert_eq!(audited, 1);
 }
+
+#[tokio::test]
+async fn perio_plaque_calculus_indices_revisions_and_cal_comparison_work_end_to_end() {
+    let store = startup::every_day_demo_store().unwrap();
+    let app = router(AppState::new(store.clone(), Mode::Demo), None);
+    let front_desk = sign_in(&app, DEMO_STOCK_FRONT_DESK_USER_ID).await;
+    let dentist = sign_in(&app, DENTIST_USER_ID).await;
+    let (_patient_id, chart_id, _plan_id) =
+        register_covered_patient(&app, &front_desk, "2026-01-01").await;
+
+    let (prior_res, _) = send(
+        &app,
+        post(
+            &format!("/api/charts/{chart_id}/commands"),
+            Some(&dentist),
+            json!({
+                "idempotency_key": "plq-prior-1",
+                "commands": [{
+                    "command": "record_perio_readings",
+                    "input": {
+                        "chart_id": chart_id,
+                        "exam_on": "2026-06-01",
+                        "entries": [
+                            { "teeth": { "first": 3, "last": 3 }, "sites": ["DB"], "depth_mm": 3, "recession_mm": 1, "bleeding": false, "plaque": false, "calculus": false },
+                            { "teeth": { "first": 3, "last": 3 }, "sites": ["B"], "depth_mm": 4, "recession_mm": 1, "bleeding": false, "plaque": true, "calculus": false }
+                        ]
+                    }
+                }]
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(prior_res.status, StatusCode::OK, "{}", prior_res.json());
+
+    let (curr_res, _) = send(
+        &app,
+        post(
+            &format!("/api/charts/{chart_id}/commands"),
+            Some(&dentist),
+            json!({
+                "idempotency_key": "plq-curr-1",
+                "commands": [{
+                    "command": "record_perio_readings",
+                    "input": {
+                        "chart_id": chart_id,
+                        "exam_on": "2026-07-01",
+                        "entries": [
+                            { "teeth": { "first": 3, "last": 3 }, "sites": ["DB"], "depth_mm": 5, "recession_mm": 2, "bleeding": true, "plaque": true, "calculus": true },
+                            { "teeth": { "first": 3, "last": 3 }, "sites": ["B"], "depth_mm": 4, "recession_mm": 1, "bleeding": false, "plaque": false, "calculus": false }
+                        ]
+                    }
+                }]
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(curr_res.status, StatusCode::OK, "{}", curr_res.json());
+
+    let (perio_res, _) = send(
+        &app,
+        get(&format!("/api/charts/{chart_id}/perio"), Some(&dentist)),
+    )
+    .await;
+    assert_eq!(perio_res.status, StatusCode::OK);
+    let exam = perio_res.json();
+    let exam_id = exam["id"].as_str().unwrap().to_string();
+    assert_eq!(exam["plaque_sites"], json!(1));
+    assert_eq!(exam["plaque_pct_tenths"], json!(500));
+    assert_eq!(exam["calculus_sites"], json!(1));
+    assert_eq!(exam["calculus_pct_tenths"], json!(500));
+
+    let (summary_res, _) = send(
+        &app,
+        get(&format!("/api/charts/{chart_id}/summary"), Some(&dentist)),
+    )
+    .await;
+    assert_eq!(summary_res.status, StatusCode::OK);
+    let latest_summary = &summary_res.json()["perio_exams"][0];
+    assert_eq!(latest_summary["plaque_sites"], json!(1));
+    assert_eq!(latest_summary["plaque_pct_tenths"], json!(500));
+    assert_eq!(latest_summary["calculus_sites"], json!(1));
+    assert_eq!(latest_summary["calculus_pct_tenths"], json!(500));
+
+    let (cmp_res, _) = send(
+        &app,
+        get(
+            &format!("/api/charts/{chart_id}/perio/exams/{exam_id}/comparison"),
+            Some(&dentist),
+        ),
+    )
+    .await;
+    assert_eq!(cmp_res.status, StatusCode::OK);
+    let db_site = cmp_res.json()["sites"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["tooth"] == json!(3) && s["site"] == json!("DB"))
+        .cloned()
+        .unwrap();
+    assert_eq!(db_site["cal_mm"], json!(7));
+    assert_eq!(db_site["previous_cal_mm"], json!(4));
+    assert_eq!(db_site["cal_change_mm"], json!(3));
+
+    let (finish_res, _) = send(
+        &app,
+        post(
+            &format!("/api/charts/{chart_id}/commands"),
+            Some(&dentist),
+            json!({
+                "idempotency_key": "plq-finish-1",
+                "commands": [{
+                    "command": "finish_perio_exam",
+                    "exam_id": exam_id,
+                    "acknowledge_incomplete": true
+                }]
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(finish_res.status, StatusCode::OK, "{}", finish_res.json());
+
+    let (revise_res, _) = send(
+        &app,
+        post(
+            &format!("/api/charts/{chart_id}/commands"),
+            Some(&dentist),
+            json!({
+                "idempotency_key": "plq-revise-1",
+                "commands": [{
+                    "command": "revise_perio_exam",
+                    "exam_id": exam_id,
+                    "reason": "Corrected plaque and calculus on #3 B",
+                    "entries": [
+                        { "teeth": { "first": 3, "last": 3 }, "sites": ["B"], "depth_mm": null, "bleeding": null, "plaque": true, "calculus": true }
+                    ]
+                }]
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(revise_res.status, StatusCode::OK, "{}", revise_res.json());
+
+    let (versions_res, _) = send(
+        &app,
+        get(
+            &format!("/api/charts/{chart_id}/perio/exams/{exam_id}/versions"),
+            Some(&dentist),
+        ),
+    )
+    .await;
+    assert_eq!(versions_res.status, StatusCode::OK);
+    let changes = versions_res.json()["revisions"][0]["changes"]
+        .as_array()
+        .unwrap()
+        .clone();
+    assert!(changes.iter().any(|c| c["field"] == json!("plaque")));
+    assert!(changes.iter().any(|c| c["field"] == json!("calculus")));
+}

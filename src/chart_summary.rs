@@ -84,6 +84,10 @@ pub struct SummaryPerioExam {
     pub worst_cal_site: Option<WorstSite>,
     pub bleeding_pct_tenths: Option<u32>,
     pub bleeding_sites: u32,
+    pub plaque_pct_tenths: Option<u32>,
+    pub plaque_sites: u32,
+    pub calculus_pct_tenths: Option<u32>,
+    pub calculus_sites: u32,
     pub sites_assessed: u32,
     pub sites_eligible: u32,
     pub coverage: PerioCoverage,
@@ -832,6 +836,15 @@ fn perio_stats(
         .filter(|(_, grade)| Some(*grade) == worst_furcation)
         .map(|(at, _)| *at)
         .collect();
+    let (plaque_sites, calculus_sites): (u32, u32) = db.conn().query_row(
+        "SELECT COALESCE(SUM(CASE WHEN plaque = 1 THEN 1 ELSE 0 END), 0), \
+                COALESCE(SUM(CASE WHEN calculus = 1 THEN 1 ELSE 0 END), 0) \
+         FROM perio_site WHERE perio_exam_id = ?1",
+        [&id],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    let plaque_denom = sites_assessed.max(plaque_sites);
+    let calculus_denom = sites_assessed.max(calculus_sites);
     let (stage, grade) = db.conn().query_row(
         "SELECT stage, grade FROM perio_exam WHERE id = ?1",
         [&id],
@@ -846,6 +859,10 @@ fn perio_stats(
         worst_cal_site: worst_cal.map(|(at, _)| at),
         bleeding_pct_tenths: bleeding_tenths(bleeding_sites, sites_assessed),
         bleeding_sites,
+        plaque_pct_tenths: bleeding_tenths(plaque_sites, plaque_denom),
+        plaque_sites,
+        calculus_pct_tenths: bleeding_tenths(calculus_sites, calculus_denom),
+        calculus_sites,
         sites_assessed,
         sites_eligible,
         coverage: PerioCoverage::of(sites_assessed, sites_eligible),

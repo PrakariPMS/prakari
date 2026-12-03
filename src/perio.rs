@@ -259,6 +259,8 @@ pub struct PerioEntry<'a> {
     pub furcation: Option<u8>,
     pub mgj_mm: Option<u8>,
     pub mucogingival_defect: Option<bool>,
+    pub plaque: Option<bool>,
+    pub calculus: Option<bool>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -293,6 +295,8 @@ pub struct WrittenSite {
     pub recession_mm: Option<i8>,
     pub mgj_mm: Option<u8>,
     pub mucogingival_defect: Option<bool>,
+    pub plaque: Option<bool>,
+    pub calculus: Option<bool>,
 }
 
 pub fn sites_written_by(db: &Db, command_id: &str) -> rusqlite::Result<Vec<WrittenSite>> {
@@ -311,6 +315,8 @@ pub struct PerioSiteReading {
     pub furcation: Option<u8>,
     pub mgj_mm: Option<u8>,
     pub mucogingival_defect: bool,
+    pub plaque: bool,
+    pub calculus: bool,
     pub author_event_id: String,
 }
 
@@ -379,6 +385,8 @@ pub struct DisplayedSite {
     pub furcation: Option<u8>,
     pub mgj_mm: Option<u8>,
     pub mucogingival_defect: bool,
+    pub plaque: bool,
+    pub calculus: bool,
     pub depth_provenance: ValueOrigin,
     pub recession_provenance: ValueOrigin,
     pub bleeding_provenance: ValueOrigin,
@@ -434,6 +442,8 @@ impl DisplayedSite {
             furcation: measured.and_then(|reading| reading.furcation),
             mgj_mm: measured.and_then(|reading| reading.mgj_mm),
             mucogingival_defect: measured.is_some_and(|reading| reading.mucogingival_defect),
+            plaque: measured.is_some_and(|reading| reading.plaque),
+            calculus: measured.is_some_and(|reading| reading.calculus),
             depth_provenance,
             recession_provenance,
             bleeding_provenance,
@@ -1417,6 +1427,8 @@ pub struct PerioExportSite {
     pub suppuration: bool,
     pub mgj_mm: Option<u8>,
     pub mucogingival_defect: bool,
+    pub plaque: bool,
+    pub calculus: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1523,6 +1535,8 @@ fn export_site(tooth: u8, site: PerioSite, displayed: Option<&DisplayedSite>) ->
             suppuration: false,
             mgj_mm: None,
             mucogingival_defect: false,
+            plaque: false,
+            calculus: false,
         };
     };
     let has_depth = reading.depth_mm.is_some() || reading.under_threshold;
@@ -1559,6 +1573,8 @@ fn export_site(tooth: u8, site: PerioSite, displayed: Option<&DisplayedSite>) ->
         suppuration: reading.suppuration,
         mgj_mm: reading.mgj_mm,
         mucogingival_defect: reading.mucogingival_defect,
+        plaque: reading.plaque,
+        calculus: reading.calculus,
     }
 }
 
@@ -1713,6 +1729,8 @@ fn require_tooth_eligible(
         furcation: None,
         mgj_mm: None,
         mucogingival_defect: None,
+        plaque: None,
+        calculus: None,
     };
     require_teeth_present(db, chart_id, exam_on, &[entry])
 }
@@ -1775,6 +1793,10 @@ pub(crate) fn exam_corrections(
 pub struct ExamReport {
     pub bleeding_sites: u32,
     pub bleeding_pct_tenths: Option<u32>,
+    pub plaque_sites: u32,
+    pub plaque_pct_tenths: Option<u32>,
+    pub calculus_sites: u32,
+    pub calculus_pct_tenths: Option<u32>,
     pub coverage: PerioCoverage,
     pub sites_carried: u32,
     pub recorded_by: Vec<String>,
@@ -1786,14 +1808,18 @@ fn exam_report(
     sites_assessed: u32,
     sites_eligible: u32,
 ) -> rusqlite::Result<ExamReport> {
-    let bleeding_sites: u32 = db.conn().query_row(
+    let (bleeding_sites, plaque_sites, calculus_sites): (u32, u32, u32) = db.conn().query_row(
         &format!(
-            "SELECT COUNT(*) FROM perio_site \
-             WHERE perio_exam_id = ?1 AND bleeding = 1 AND {ASSESSED_SITE}"
+            "SELECT COALESCE(SUM(CASE WHEN bleeding = 1 AND {ASSESSED_SITE} THEN 1 ELSE 0 END), 0), \
+                    COALESCE(SUM(CASE WHEN plaque = 1 THEN 1 ELSE 0 END), 0), \
+                    COALESCE(SUM(CASE WHEN calculus = 1 THEN 1 ELSE 0 END), 0) \
+             FROM perio_site WHERE perio_exam_id = ?1"
         ),
         [&exam.id],
-        |row| row.get(0),
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
     )?;
+    let plaque_denom = sites_assessed.max(plaque_sites);
+    let calculus_denom = sites_assessed.max(calculus_sites);
     let sites_carried = exam
         .displayed_sites()
         .iter()
@@ -1810,6 +1836,10 @@ fn exam_report(
     Ok(ExamReport {
         bleeding_sites,
         bleeding_pct_tenths: chart_summary::bleeding_tenths(bleeding_sites, sites_assessed),
+        plaque_sites,
+        plaque_pct_tenths: chart_summary::bleeding_tenths(plaque_sites, plaque_denom),
+        calculus_sites,
+        calculus_pct_tenths: chart_summary::bleeding_tenths(calculus_sites, calculus_denom),
         coverage: PerioCoverage::of(sites_assessed, sites_eligible),
         sites_carried,
         recorded_by: chart_events::perio::recorders(db, &exam.id)?,
@@ -2014,6 +2044,40 @@ pub(crate) fn diff_revision_changes(
                 after: after_mgd,
             });
         }
+        let before_plaque = before.map(|reading| flag_label(reading.plaque));
+        let after_plaque = after.map(|reading| flag_label(reading.plaque));
+        let plaque_changed = match (before, after) {
+            (Some(b), Some(a)) => b.plaque != a.plaque,
+            (None, Some(a)) => a.plaque,
+            (Some(b), None) => b.plaque,
+            (None, None) => false,
+        };
+        if plaque_changed {
+            changes.push(PerioRevisionChange {
+                tooth,
+                site: Some(site),
+                field: "plaque".to_string(),
+                before: before_plaque,
+                after: after_plaque,
+            });
+        }
+        let before_calculus = before.map(|reading| flag_label(reading.calculus));
+        let after_calculus = after.map(|reading| flag_label(reading.calculus));
+        let calculus_changed = match (before, after) {
+            (Some(b), Some(a)) => b.calculus != a.calculus,
+            (None, Some(a)) => a.calculus,
+            (Some(b), None) => b.calculus,
+            (None, None) => false,
+        };
+        if calculus_changed {
+            changes.push(PerioRevisionChange {
+                tooth,
+                site: Some(site),
+                field: "calculus".to_string(),
+                before: before_calculus,
+                after: after_calculus,
+            });
+        }
     }
     let before_mob: BTreeMap<u8, u8> = before_teeth
         .iter()
@@ -2160,6 +2224,8 @@ struct Parts {
     mobility: Option<u8>,
     mgj_mm: Option<u8>,
     mucogingival_defect: Option<bool>,
+    plaque: Option<bool>,
+    calculus: Option<bool>,
 }
 
 impl Parts {
@@ -2174,6 +2240,8 @@ impl Parts {
             mobility: entry.mobility,
             mgj_mm: entry.mgj_mm,
             mucogingival_defect: entry.mucogingival_defect,
+            plaque: entry.plaque,
+            calculus: entry.calculus,
         })
     }
 
@@ -2197,6 +2265,8 @@ impl Parts {
             mucogingival_defect: self
                 .mucogingival_defect
                 .filter(|_| !reading.mucogingival_defect),
+            plaque: self.plaque.filter(|_| !reading.plaque),
+            calculus: self.calculus.filter(|_| !reading.calculus),
         }
     }
 
@@ -2210,6 +2280,8 @@ impl Parts {
             && self.mobility.is_none()
             && self.mgj_mm.is_none()
             && self.mucogingival_defect.is_none()
+            && self.plaque.is_none()
+            && self.calculus.is_none()
     }
 }
 
@@ -2303,6 +2375,8 @@ fn entry_of(placement: &Placement) -> PerioEntry<'_> {
         furcation: placement.parts.furcation,
         mgj_mm: placement.parts.mgj_mm,
         mucogingival_defect: placement.parts.mucogingival_defect,
+        plaque: placement.parts.plaque,
+        calculus: placement.parts.calculus,
     }
 }
 
@@ -2366,6 +2440,8 @@ fn sets_site_parts(entry: &PerioEntry) -> bool {
         || entry.furcation.is_some()
         || entry.mgj_mm.is_some()
         || entry.mucogingival_defect.is_some()
+        || entry.plaque.is_some()
+        || entry.calculus.is_some()
 }
 
 fn require_furcation_sites(entry: &PerioEntry) -> Result<(), PerioError> {
@@ -2396,7 +2472,9 @@ fn require_valid_entry(entry: &PerioEntry) -> Result<(), PerioError> {
         && (entry.mobility.is_some()
             || entry.furcation.is_some()
             || entry.mgj_mm.is_some()
-            || entry.mucogingival_defect.is_some())
+            || entry.mucogingival_defect.is_some()
+            || entry.plaque.is_some()
+            || entry.calculus.is_some())
     {
         return Err(PerioError::FillEmptyOnlyPart);
     }
@@ -2540,7 +2618,7 @@ fn entries_json(entries: &[PerioEntry]) -> Result<String, PerioError> {
                 .map(|site| format!("\"{}\"", site.as_str()))
                 .collect();
             Ok(format!(
-                "{{\"first_tooth\":{},\"last_tooth\":{},\"sites\":[{}],\"depth_mm\":{},\"under_threshold\":{},\"bleeding\":{},\"suppuration\":{},\"recession_mm\":{},\"mobility\":{},\"furcation\":{},\"mgj_mm\":{},\"mucogingival_defect\":{}}}",
+                "{{\"first_tooth\":{},\"last_tooth\":{},\"sites\":[{}],\"depth_mm\":{},\"under_threshold\":{},\"bleeding\":{},\"suppuration\":{},\"recession_mm\":{},\"mobility\":{},\"furcation\":{},\"mgj_mm\":{},\"mucogingival_defect\":{},\"plaque\":{},\"calculus\":{}}}",
                 entry.teeth.first,
                 entry.teeth.last,
                 sites.join(","),
@@ -2568,6 +2646,12 @@ fn entries_json(entries: &[PerioEntry]) -> Result<String, PerioError> {
                 entry
                     .mucogingival_defect
                     .map_or("null".to_string(), |defect| defect.to_string()),
+                entry
+                    .plaque
+                    .map_or("null".to_string(), |plaque| plaque.to_string()),
+                entry
+                    .calculus
+                    .map_or("null".to_string(), |calculus| calculus.to_string()),
             ))
         })
         .collect::<Result<_, PerioError>>()?;
@@ -2823,7 +2907,7 @@ pub(crate) fn load_exam(db: &Db, exam_id: &str) -> rusqlite::Result<Option<Perio
 
 fn stored_sites(db: &Db, exam_id: &str) -> rusqlite::Result<Vec<PerioSiteReading>> {
     let mut statement = db.conn().prepare(
-        "SELECT tooth, site, depth_mm, under_threshold, bleeding, suppuration, recession_mm, furcation, mgj_mm, mucogingival_defect, author_event_id \
+        "SELECT tooth, site, depth_mm, under_threshold, bleeding, suppuration, recession_mm, furcation, mgj_mm, mucogingival_defect, plaque, calculus, author_event_id \
          FROM perio_site WHERE perio_exam_id = ?1",
     )?;
     let mut readings = statement
@@ -2839,7 +2923,9 @@ fn stored_sites(db: &Db, exam_id: &str) -> rusqlite::Result<Vec<PerioSiteReading
                 furcation: row.get(7)?,
                 mgj_mm: row.get(8)?,
                 mucogingival_defect: row.get(9)?,
-                author_event_id: row.get(10)?,
+                plaque: row.get(10)?,
+                calculus: row.get(11)?,
+                author_event_id: row.get(12)?,
             })
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;

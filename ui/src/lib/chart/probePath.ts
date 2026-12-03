@@ -34,7 +34,11 @@ export type ProbePost =
   | { part: 'depth'; tooth: number; site: PerioSiteName; mm: number }
   | { part: 'under'; tooth: number; site: PerioSiteName }
   | { part: 'recession'; tooth: number; site: PerioSiteName; mm: number }
-  | { part: 'bleeding' | 'suppuration' | 'mucogingival_defect'; tooth: number; site: PerioSiteName };
+  | {
+      part: 'bleeding' | 'suppuration' | 'mucogingival_defect' | 'plaque' | 'calculus';
+      tooth: number;
+      site: PerioSiteName;
+    };
 
 export type ProbeOutcome = {
   state: ProbeState;
@@ -288,7 +292,7 @@ function steppedBack(state: ProbeState, context: ProbeContext): ProbeOutcome {
 function toggled(
   state: ProbeState,
   context: ProbeContext,
-  part: 'bleeding' | 'suppuration' | 'mucogingival_defect',
+  part: ProbeCondition,
 ): ProbeOutcome {
   if (state.last === null) return result(state, context);
   return result(state, context, { post: { part, tooth: state.last.tooth, site: state.last.site } });
@@ -336,6 +340,8 @@ export function probeKey(state: ProbeState, pressed: string, context: ProbeConte
   if (pressed === 'b') return toggled(state, context, 'bleeding');
   if (pressed === 's') return toggled(state, context, 'suppuration');
   if (pressed === 'm') return toggled(state, context, 'mucogingival_defect');
+  if (pressed === 'q') return toggled(state, context, 'plaque');
+  if (pressed === 'c') return toggled(state, context, 'calculus');
   const entry = DIGIT.test(pressed) || pressed === ' ' || pressed === 'u';
   if (state.step === 'recession' && pressed === '-') return atRecession(state, context, pressed);
   if (!entry) return unclaimed;
@@ -345,10 +351,10 @@ export function probeKey(state: ProbeState, pressed: string, context: ProbeConte
 
 export type ProbeReading = Pick<
   PerioSiteReadingPayload,
-  'tooth' | 'site' | 'bleeding' | 'suppuration' | 'mucogingival_defect' | 'bleeding_provenance'
+  'tooth' | 'site' | 'bleeding' | 'suppuration' | 'mucogingival_defect' | 'plaque' | 'calculus' | 'bleeding_provenance'
 >;
 
-export type ProbeCondition = 'bleeding' | 'suppuration' | 'mucogingival_defect';
+export type ProbeCondition = 'bleeding' | 'suppuration' | 'mucogingival_defect' | 'plaque' | 'calculus';
 
 export type ProbePending = ReadonlyMap<string, boolean>;
 
@@ -367,6 +373,8 @@ function conditionStored(readings: readonly ProbeReading[], post: ProbeSite, con
   if (reading === undefined) return false;
   if (condition === 'suppuration') return reading.suppuration;
   if (condition === 'mucogingival_defect') return reading.mucogingival_defect;
+  if (condition === 'plaque') return reading.plaque;
+  if (condition === 'calculus') return reading.calculus;
   return reading.bleeding && reading.bleeding_provenance !== 'carried';
 }
 
@@ -392,6 +400,8 @@ export function confirmedPending(pending: ProbePending, readings: readonly Probe
 function conditionEntry(post: ProbeSite, condition: ProbeCondition, value: boolean): PerioEntry {
   if (condition === 'bleeding') return entryAt(post.tooth, post.site, { bleeding: value });
   if (condition === 'suppuration') return entryAt(post.tooth, post.site, { suppuration: value });
+  if (condition === 'plaque') return entryAt(post.tooth, post.site, { plaque: value });
+  if (condition === 'calculus') return entryAt(post.tooth, post.site, { calculus: value });
   return entryAt(post.tooth, post.site, { mucogingival_defect: value });
 }
 

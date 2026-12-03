@@ -1,7 +1,18 @@
 <script lang="ts">
   import type { PerioMaintenanceStatusPayload } from '../api/types';
   import { shortDate } from '../time';
-  import { NO_PERIO_EXAM, PERIO_NOT_AVAILABLE, bleedingDetail, bleedingScore, perioFacts, sparkPoints, type PerioFigures } from './perioSummary';
+  import {
+    NO_PERIO_EXAM,
+    PERIO_NOT_AVAILABLE,
+    bleedingDetail,
+    bleedingScore,
+    calculusScore,
+    perioFacts,
+    plaqueScore,
+    siteCountDetail,
+    sparkPoints,
+    type PerioFigures,
+  } from './perioSummary';
 
   type Props = {
     exams: PerioFigures[] | null;
@@ -84,6 +95,16 @@
         <span class="label">Sites</span>
         <span class="value"><span data-testid="perio-sites-value">{latest.sitesAssessed}</span><span class="unit">/{latest.sitesEligible}</span></span>
         <span class="detail">probed</span>
+      </div>
+      <div class="figure" data-testid="perio-plaque">
+        <span class="label">Plaque</span>
+        <span class="value"><span data-testid="perio-plaque-value">{plaqueScore(latest)}</span></span>
+        <span class="detail" data-testid="perio-plaque-sites">{siteCountDetail(latest.plaqueSites, latest.sitesAssessed)}</span>
+      </div>
+      <div class="figure" data-testid="perio-calculus">
+        <span class="label">Calculus</span>
+        <span class="value"><span data-testid="perio-calculus-value">{calculusScore(latest)}</span></span>
+        <span class="detail" data-testid="perio-calculus-sites">{siteCountDetail(latest.calculusSites, latest.sitesAssessed)}</span>
       </div>
     </div>
     {#if facts !== null}
