@@ -14,10 +14,20 @@ export type ProbeState = {
   ended: boolean;
 };
 
+export type ProbePass = { band: PerioBand; first: number; last: number };
+
+export type ProbeScriptId = 'standard' | 'arch_bl' | 'quadrant' | 'custom';
+
+export type ProbeScript = {
+  id: ProbeScriptId;
+  customPasses?: readonly ProbePass[];
+};
+
 export type ProbeContext = {
   skipped: ReadonlySet<number>;
   alternate: boolean;
   reversed: boolean;
+  script?: ProbeScript | ProbeScriptId;
 };
 
 export type ProbePost =
@@ -34,13 +44,36 @@ export type ProbeOutcome = {
   handled: boolean;
 };
 
-type Pass = { band: PerioBand; first: number; last: number };
-
-const PASSES: readonly Pass[] = [
+export const STANDARD_PASSES: readonly ProbePass[] = [
   { band: 'buccal', first: 1, last: 16 },
   { band: 'lingual', first: 16, last: 1 },
   { band: 'lingual', first: 17, last: 32 },
   { band: 'buccal', first: 32, last: 17 },
+];
+
+export const ARCH_BL_PASSES: readonly ProbePass[] = [
+  { band: 'buccal', first: 1, last: 16 },
+  { band: 'lingual', first: 1, last: 16 },
+  { band: 'buccal', first: 32, last: 17 },
+  { band: 'lingual', first: 32, last: 17 },
+];
+
+export const QUADRANT_PASSES: readonly ProbePass[] = [
+  { band: 'buccal', first: 1, last: 8 },
+  { band: 'lingual', first: 8, last: 1 },
+  { band: 'buccal', first: 9, last: 16 },
+  { band: 'lingual', first: 16, last: 9 },
+  { band: 'buccal', first: 17, last: 24 },
+  { band: 'lingual', first: 24, last: 17 },
+  { band: 'buccal', first: 25, last: 32 },
+  { band: 'lingual', first: 32, last: 25 },
+];
+
+export const PROBE_SCRIPTS: readonly { id: ProbeScriptId; label: string }[] = [
+  { id: 'standard', label: 'Standard full-mouth' },
+  { id: 'arch_bl', label: 'Arch buccal then lingual' },
+  { id: 'quadrant', label: 'Quadrant by quadrant' },
+  { id: 'custom', label: 'Custom sequence' },
 ];
 
 const UPPER_RIGHT_LAST = 8;
@@ -58,30 +91,72 @@ function towardMidline(tooth: number, ascending: boolean): boolean {
   return !ascending;
 }
 
-function buildPath(): readonly ProbeSite[] {
+export function isValidProbePass(pass: ProbePass): boolean {
+  if (pass.band !== 'buccal' && pass.band !== 'lingual') return false;
+  if (!Number.isInteger(pass.first) || !Number.isInteger(pass.last)) return false;
+  if (pass.first < 1 || pass.first > 32 || pass.last < 1 || pass.last > 32) return false;
+  const sameArch = (pass.first <= 16 && pass.last <= 16) || (pass.first >= 17 && pass.last >= 17);
+  return sameArch;
+}
+
+export function passesForScript(script: ProbeScript | ProbeScriptId = 'standard'): readonly ProbePass[] {
+  const id: ProbeScriptId = typeof script === 'string' ? script : script.id;
+  if (id === 'arch_bl') return ARCH_BL_PASSES;
+  if (id === 'quadrant') return QUADRANT_PASSES;
+  if (id === 'custom' && typeof script !== 'string' && script.customPasses && script.customPasses.length > 0) {
+    const valid = script.customPasses.filter(isValidProbePass);
+    if (valid.length > 0) return valid;
+  }
+  return STANDARD_PASSES;
+}
+
+export function formatPassLabel(pass: ProbePass): string {
+  const arch = pass.first <= 16 ? 'Upper' : 'Lower';
+  return `${arch} ${pass.band} ${pass.first}→${pass.last}`;
+}
+
+function buildPath(passes: readonly ProbePass[]): readonly ProbeSite[] {
   const path: ProbeSite[] = [];
-  for (const pass of PASSES) {
-    const ascending = pass.first < pass.last;
+  const seen = new Set<string>();
+  for (const pass of passes) {
+    const ascending = pass.first <= pass.last;
     const step = ascending ? 1 : -1;
     for (let tooth = pass.first; tooth !== pass.last + step; tooth += step) {
       const sites = sitesFor(pass.band);
       const ordered = towardMidline(tooth, ascending) ? sites : [...sites].reverse();
-      for (const site of ordered) path.push({ tooth, site });
+      for (const site of ordered) {
+        const k = `${tooth}:${site}`;
+        if (!seen.has(k)) {
+          seen.add(k);
+          path.push({ tooth, site });
+        }
+      }
     }
   }
   return path;
 }
 
-const FULL_PATH = buildPath();
+const STANDARD_FULL_PATH = buildPath(STANDARD_PASSES);
+const ARCH_BL_FULL_PATH = buildPath(ARCH_BL_PASSES);
+const QUADRANT_FULL_PATH = buildPath(QUADRANT_PASSES);
+
+function fullPathFor(script: ProbeScript | ProbeScriptId = 'standard'): readonly ProbeSite[] {
+  const id: ProbeScriptId = typeof script === 'string' ? script : script.id;
+  if (id === 'standard') return STANDARD_FULL_PATH;
+  if (id === 'arch_bl') return ARCH_BL_FULL_PATH;
+  if (id === 'quadrant') return QUADRANT_FULL_PATH;
+  return buildPath(passesForScript(script));
+}
 
 function key(site: ProbeSite): string {
   return `${site.tooth}:${site.site}`;
 }
 
-const PATH_INDEX = new Map(FULL_PATH.map((site, index) => [key(site), index]));
-
-export function probePath(skipped: ReadonlySet<number>): ProbeSite[] {
-  return FULL_PATH.filter((site) => !skipped.has(site.tooth));
+export function probePath(
+  skipped: ReadonlySet<number>,
+  script: ProbeScript | ProbeScriptId = 'standard',
+): ProbeSite[] {
+  return fullPathFor(script).filter((site) => !skipped.has(site.tooth));
 }
 
 export function skippedTeeth(
@@ -92,19 +167,74 @@ export function skippedTeeth(
   return new Set(skipImplants ? [...absent, ...implants] : absent);
 }
 
-export function nextSite(from: ProbeSite, skipped: ReadonlySet<number>, reversed: boolean): ProbeSite | null {
-  const start = PATH_INDEX.get(key(from));
-  if (start === undefined) return null;
+export function nextSite(
+  from: ProbeSite,
+  skipped: ReadonlySet<number>,
+  reversed: boolean,
+  script: ProbeScript | ProbeScriptId = 'standard',
+): ProbeSite | null {
+  const path = fullPathFor(script);
+  const start = path.findIndex((site) => site.tooth === from.tooth && site.site === from.site);
+  if (start === -1) return null;
   const step = reversed ? -1 : 1;
-  for (let index = start + step; index >= 0 && index < FULL_PATH.length; index += step) {
-    const site = FULL_PATH[index];
+  for (let index = start + step; index >= 0 && index < path.length; index += step) {
+    const site = path[index];
     if (!skipped.has(site.tooth)) return site;
   }
   return null;
 }
 
-export function previousSite(from: ProbeSite, skipped: ReadonlySet<number>, reversed: boolean): ProbeSite | null {
-  return nextSite(from, skipped, !reversed);
+export function previousSite(
+  from: ProbeSite,
+  skipped: ReadonlySet<number>,
+  reversed: boolean,
+  script: ProbeScript | ProbeScriptId = 'standard',
+): ProbeSite | null {
+  return nextSite(from, skipped, !reversed, script);
+}
+
+export function upcomingSite(
+  state: ProbeState,
+  skipped: ReadonlySet<number>,
+  reversed: boolean,
+  script: ProbeScript | ProbeScriptId = 'standard',
+): ProbeSite | null {
+  if (state.ended) return null;
+  return nextSite(state.target, skipped, reversed, script);
+}
+
+export function resumeSite(
+  state: ProbeState | null,
+  readings: readonly Pick<PerioSiteReadingPayload, 'tooth' | 'site' | 'depth_mm' | 'under_threshold' | 'depth_provenance'>[],
+  skipped: ReadonlySet<number>,
+  script: ProbeScript | ProbeScriptId = 'standard',
+): ProbeSite | null {
+  if (state?.last && !skipped.has(state.last.tooth)) return state.last;
+  const measured = new Set<string>();
+  for (const reading of readings) {
+    if ((reading.depth_mm !== null || reading.under_threshold) && reading.depth_provenance !== 'carried') {
+      measured.add(`${reading.tooth}:${reading.site}`);
+    }
+  }
+  const activePath = probePath(skipped, script);
+  let lastMeasured: ProbeSite | null = null;
+  for (const site of activePath) {
+    if (measured.has(key(site))) lastMeasured = site;
+  }
+  return lastMeasured ?? activePath[0] ?? null;
+}
+
+export function probeCueText(
+  current: ProbeSite | null,
+  next: ProbeSite | null,
+  reversed: boolean,
+  ended = false,
+): string {
+  if (current === null) return '';
+  const arrow = reversed ? DIRECTION_ARROWS.reversed : DIRECTION_ARROWS.forward;
+  const currentLabel = `Current #${current.tooth} ${current.site}`;
+  if (ended || next === null) return `${currentLabel} ${arrow} End of path`;
+  return `${currentLabel} ${arrow} Next #${next.tooth} ${next.site}`;
 }
 
 export function focusProbe(state: ProbeState | null, site: ProbeSite): ProbeState {
@@ -126,7 +256,7 @@ export function probeStatus(state: ProbeState, reversed: boolean, block: string)
 }
 
 function advanced(state: ProbeState, context: ProbeContext): ProbeState {
-  const next = nextSite(state.target, context.skipped, context.reversed);
+  const next = nextSite(state.target, context.skipped, context.reversed, context.script);
   if (next === null) return { ...state, step: 'depth', negative: false, ended: true };
   return { ...state, target: next, step: 'depth', negative: false, ended: false };
 }
@@ -144,14 +274,14 @@ function result(state: ProbeState, context: ProbeContext, extra: Partial<ProbeOu
 function flipped(state: ProbeState, context: ProbeContext): ProbeOutcome {
   const reversed = !context.reversed;
   if (!state.ended) return result(state, context, { reversed });
-  const back = nextSite(state.target, context.skipped, reversed) ?? state.target;
+  const back = nextSite(state.target, context.skipped, reversed, context.script) ?? state.target;
   return result({ ...state, target: back, ended: false }, context, { reversed });
 }
 
 function steppedBack(state: ProbeState, context: ProbeContext): ProbeOutcome {
   const base = { ...state, step: 'depth' as const, negative: false, ended: false };
   if (state.ended) return result(base, context);
-  const previous = previousSite(state.target, context.skipped, context.reversed);
+  const previous = previousSite(state.target, context.skipped, context.reversed, context.script);
   return result(previous === null ? base : { ...base, target: previous }, context);
 }
 

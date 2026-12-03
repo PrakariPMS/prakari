@@ -163,7 +163,13 @@
     compareBlock,
   } from './perioCompare';
   import { implantTeeth, missingPermanentTeeth, noReadingsReasons, perioAbsentFor, type PendingSite, type PerioSiteName } from './perioGrid';
-  import { DEFAULT_PROBE_PREFS, loadProbePrefs, saveProbePrefs, type PerioProbePrefs } from './perioPrefs';
+  import {
+    DEFAULT_PROBE_PREFS,
+    loadProbePrefs,
+    saveProbePrefs,
+    scriptFromPrefs,
+    type PerioProbePrefs,
+  } from './perioPrefs';
   import {
     FINISHED_EXAM_REFUSAL,
     PAST_EXAM_REFUSAL,
@@ -173,6 +179,7 @@
     type ProbeCondition,
     type ProbePending,
     type ProbePost,
+    type ProbeScript,
     type ProbeSite,
   } from './probePath';
   import { allowedActions, discardConfirmSentence, heldGuardSentence, idleProbeQueue, pendingSites, readingsInFlight, transition, type ProbeAction, type ProbeQueue } from './probeQueue';
@@ -1532,6 +1539,17 @@
   function setProbePrefs(prefs: PerioProbePrefs) {
     probePrefs = prefs;
     if (probeUserId !== '') saveProbePrefs(probeUserId, prefs);
+  }
+
+  function onProbeScriptChange(script: ProbeScript) {
+    setProbePrefs({
+      ...probePrefs,
+      scriptId: script.id,
+      customPasses:
+        script.id === 'custom' && script.customPasses && script.customPasses.length > 0
+          ? script.customPasses.map((pass) => ({ ...pass }))
+          : probePrefs.customPasses,
+    });
   }
 
   function chartMenuContext(): MenuContext {
@@ -2962,7 +2980,7 @@
               {#if printedExam}
                 <PerioReportHead lines={reportLines} />
               {/if}
-              <PerioGrid bind:this={perioGrid} printNotes={printedExam !== null && comparisonShown === null ? reportLegend(printedExam) : []} absentTeeth={perioAbsent} readings={perioExam?.sites ?? []} carriedFrom={carriedFromLabel(perioExam)} comparison={comparisonShown} mobilityRows={perioExam?.teeth ?? []} readonly={!perioTakesReadings} selected={perioSelected} implantTeeth={perioImplants} skipImplants={probePrefs.skipImplants} alternateRecession={probePrefs.alternateRecession} bind:reversed={probeReversed} {probeBlock} pending={pendingCells} examKey={perioExam?.id ?? ''} onprobe={onProbePost} onprobecondition={onProbeCondition} onprobestatus={onProbeStatus} onprobeleave={() => root?.focus()} onselect={selectPerioSite} oncontext={onPerioContext} />
+              <PerioGrid bind:this={perioGrid} printNotes={printedExam !== null && comparisonShown === null ? reportLegend(printedExam) : []} absentTeeth={perioAbsent} readings={perioExam?.sites ?? []} carriedFrom={carriedFromLabel(perioExam)} comparison={comparisonShown} mobilityRows={perioExam?.teeth ?? []} readonly={!perioTakesReadings} selected={perioSelected} implantTeeth={perioImplants} skipImplants={probePrefs.skipImplants} alternateRecession={probePrefs.alternateRecession} probeScript={scriptFromPrefs(probePrefs)} bind:reversed={probeReversed} {probeBlock} pending={pendingCells} examKey={perioExam?.id ?? ''} onprobe={onProbePost} onprobecondition={onProbeCondition} onprobestatus={onProbeStatus} onprobeleave={() => root?.focus()} onscriptchange={onProbeScriptChange} onselect={selectPerioSite} oncontext={onPerioContext} />
               {#if comparisonShown !== null}
                 <PerioCompareGraph comparison={comparisonShown} open={compareGraphOpen} onclose={() => (compareGraphOpen = false)} />
               {/if}

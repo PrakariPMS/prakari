@@ -50,13 +50,24 @@
     type PerioSiteName,
   } from './perioGrid';
   import {
+    PROBE_SCRIPTS,
+    STANDARD_PASSES,
     focusProbe,
+    formatPassLabel,
     jumpTarget,
+    nextSite,
+    probeCueText,
     probeKey,
     probeStatus,
+    resumeSite,
     skippedTeeth,
+    upcomingSite,
     type ProbeCondition,
+    type ProbePass,
     type ProbePost,
+    type ProbeScript,
+    type ProbeScriptId,
+    type ProbeSite,
     type ProbeState,
   } from './probePath';
 
@@ -71,6 +82,7 @@
     implantTeeth?: readonly number[];
     skipImplants?: boolean;
     alternateRecession?: boolean;
+    probeScript?: ProbeScript;
     reversed?: boolean;
     probeBlock?: string;
     printNotes?: readonly string[];
@@ -80,6 +92,7 @@
     onprobecondition?: (condition: ProbeCondition) => void;
     onprobestatus?: (text: string) => void;
     onprobeleave?: () => void;
+    onscriptchange?: (script: ProbeScript) => void;
     onselect?: (tooth: number, site: PerioSiteName) => void;
     oncontext?: (tooth: number, site: PerioSiteName, event: MouseEvent) => void;
   };
@@ -95,6 +108,7 @@
     implantTeeth = [],
     skipImplants = false,
     alternateRecession = false,
+    probeScript = { id: 'standard' },
     reversed = $bindable(false),
     probeBlock = '',
     printNotes = [],
@@ -104,6 +118,7 @@
     onprobecondition,
     onprobestatus,
     onprobeleave,
+    onscriptchange,
     onselect,
     oncontext,
   }: Props = $props();
@@ -126,7 +141,73 @@
   let probe = $state<ProbeState | null>(null);
   let probing = $state(false);
   let keyBlocked = $state(false);
+  let customEditorOpen = $state(false);
   const skipped = $derived(skippedTeeth(absentTeeth, implantTeeth, skipImplants));
+
+  const activeSite = $derived.by((): ProbeSite | null => {
+    if (probe !== null) return probe.target;
+    if (active === null) return null;
+    const cell = focusGrid[active.row]?.[active.column];
+    return cell ? { tooth: cell.tooth, site: cell.site } : null;
+  });
+
+  const upcoming = $derived.by((): ProbeSite | null => {
+    if (readonly || probeBlock !== '') return null;
+    if (probe !== null) return upcomingSite(probe, skipped, reversed, probeScript);
+    if (activeSite === null) return null;
+    return nextSite(activeSite, skipped, reversed, probeScript);
+  });
+
+  const probeCue = $derived(
+    probeCueText(activeSite, upcoming, reversed, probe?.ended === true),
+  );
+
+  const resumeTarget = $derived.by((): ProbeSite | null => {
+    if (readonly) return null;
+    return resumeSite(probe, readings, skipped, probeScript);
+  });
+
+  const customPasses = $derived<readonly ProbePass[]>(
+    probeScript.customPasses && probeScript.customPasses.length > 0
+      ? probeScript.customPasses
+      : STANDARD_PASSES,
+  );
+
+  function selectScript(id: ProbeScriptId) {
+    if (id === 'custom') {
+      customEditorOpen = true;
+      onscriptchange?.({ id: 'custom', customPasses: customPasses.map((pass) => ({ ...pass })) });
+      return;
+    }
+    customEditorOpen = false;
+    onscriptchange?.({ id });
+  }
+
+  function updateCustomPasses(nextPasses: ProbePass[]) {
+    onscriptchange?.({ id: 'custom', customPasses: nextPasses });
+  }
+
+  function flipCustomPass(index: number) {
+    const next = customPasses.map((pass, i) =>
+      i === index ? { ...pass, first: pass.last, last: pass.first } : { ...pass },
+    );
+    updateCustomPasses(next);
+  }
+
+  function moveCustomPass(index: number, delta: -1 | 1) {
+    const target = index + delta;
+    if (target < 0 || target >= customPasses.length) return;
+    const next = customPasses.map((pass) => ({ ...pass }));
+    const [item] = next.splice(index, 1);
+    next.splice(target, 0, item);
+    updateCustomPasses(next);
+  }
+
+  export function resumeProbe(): boolean {
+    const target = resumeTarget;
+    if (target === null) return false;
+    return focusCell(target.tooth, target.site);
+  }
 
   let seenExamKey = '';
 
@@ -193,7 +274,12 @@
       }
       return;
     }
-    const outcome = probeKey(probe, event.key, { skipped, alternate: alternateRecession, reversed });
+    const outcome = probeKey(probe, event.key, {
+      skipped,
+      alternate: alternateRecession,
+      reversed,
+      script: probeScript,
+    });
     if (!outcome.handled) return;
     event.preventDefault();
     if (probeBlock !== '' && !outcome.leave) {
@@ -269,16 +355,22 @@
     {#each siteOrder(tooth, name) as site (site)}
       {@const cell = pendingCell(perioCell(tooth, site, missing, readings), pending.get(`${tooth}:${site}`))}
       {@const spot = focusSpot(tooth, site)}
+      {@const isCurrent = probing && probe !== null && probe.target.tooth === tooth && probe.target.site === site}
+      {@const isNext = upcoming !== null && upcoming.tooth === tooth && upcoming.site === site}
       <button
         type="button"
         class="cell band-{depthBand(cell.depthMm)}"
         class:missing={cell.missing}
         class:picked={selected.includes(`${tooth}:${site}`)}
+        class:probe-current={isCurrent}
+        class:probe-next={isNext}
         aria-pressed={selected.includes(`${tooth}:${site}`)}
         disabled={cell.missing}
         tabindex={tabIndexOf(spot, cell.missing)}
         data-perio-cell={spot ? `${spot.row}:${spot.column}` : undefined}
         data-testid={`perio-site-${tooth}-${site}`}
+        data-probe-current={isCurrent ? 'true' : undefined}
+        data-probe-next={isNext ? 'true' : undefined}
         data-depth={cell.depthMm === null ? '' : String(cell.depthMm)}
         data-under={cell.underThreshold ? 'true' : 'false'}
         data-bleeding={cell.bleeding ? 'true' : 'false'}
@@ -290,7 +382,10 @@
         data-carried={cell.carried ? 'true' : 'false'}
         data-pending={cell.pending ? 'true' : undefined}
         aria-label={labelOf(cell, carriedFrom)}
-        onclick={() => onselect?.(tooth, site)}
+        onclick={(event) => {
+          event.currentTarget.focus({ preventScroll: true });
+          onselect?.(tooth, site);
+        }}
         oncontextmenu={(event) => {
           event.preventDefault();
           oncontext?.(tooth, site, event);
@@ -419,9 +514,86 @@
   data-testid="perio-grid"
   data-readonly={readonly ? 'true' : 'false'}
   data-compare={compareOn !== null ? 'true' : 'false'}
+  data-probe-script={probeScript.id}
   aria-label="Perio"
   onfocusout={onGridFocusOut}
 >
+  {#if !readonly}
+    <div class="probe-bar" data-testid="perio-probe-bar">
+      <label class="probe-script-control">
+        <span class="probe-bar-label">Script</span>
+        <select
+          class="probe-script-select"
+          data-testid="perio-script-select"
+          aria-label="Probing script"
+          value={probeScript.id}
+          onchange={(event) => selectScript(event.currentTarget.value as ProbeScriptId)}
+        >
+          {#each PROBE_SCRIPTS as item (item.id)}
+            <option value={item.id}>{item.label}</option>
+          {/each}
+        </select>
+      </label>
+      {#if probeScript.id === 'custom'}
+        <button
+          type="button"
+          class="probe-bar-btn"
+          data-testid="perio-custom-toggle"
+          aria-expanded={customEditorOpen}
+          onclick={() => (customEditorOpen = !customEditorOpen)}
+        >
+          {customEditorOpen ? 'Hide passes' : 'Edit passes'}
+        </button>
+      {/if}
+      {#if probeCue !== ''}
+        <span class="probe-cue" data-testid="perio-probe-cue" role="status" aria-live="polite">{probeCue}</span>
+      {/if}
+      <button
+        type="button"
+        class="probe-bar-btn probe-resume-btn"
+        data-testid="perio-probe-resume"
+        disabled={resumeTarget === null}
+        onclick={() => resumeProbe()}
+      >
+        Resume{#if resumeTarget} #{resumeTarget.tooth} {resumeTarget.site}{/if}
+      </button>
+    </div>
+    {#if probeScript.id === 'custom' && customEditorOpen}
+      <div class="custom-passes" data-testid="perio-custom-passes" role="region" aria-label="Custom probing passes">
+        {#each customPasses as pass, index (`${pass.band}-${pass.first}-${pass.last}-${index}`)}
+          <div class="custom-pass-row" data-testid={`perio-custom-pass-${index}`}>
+            <span class="custom-pass-label">{index + 1}. {formatPassLabel(pass)}</span>
+            <button
+              type="button"
+              class="probe-bar-btn"
+              data-testid={`perio-custom-pass-flip-${index}`}
+              onclick={() => flipCustomPass(index)}
+            >
+              Flip
+            </button>
+            <button
+              type="button"
+              class="probe-bar-btn"
+              data-testid={`perio-custom-pass-up-${index}`}
+              disabled={index === 0}
+              onclick={() => moveCustomPass(index, -1)}
+            >
+              Up
+            </button>
+            <button
+              type="button"
+              class="probe-bar-btn"
+              data-testid={`perio-custom-pass-down-${index}`}
+              disabled={index === customPasses.length - 1}
+              onclick={() => moveCustomPass(index, 1)}
+            >
+              Down
+            </button>
+          </div>
+        {/each}
+      </div>
+    {/if}
+  {/if}
   <div class="legend-row">
     <div class="legend" data-testid="perio-legend" data-half="right">{PERIO_LEGEND_RIGHT}</div>
     <div class="legend" data-testid="perio-legend" data-half="left">{PERIO_LEGEND_LEFT}</div>
@@ -716,6 +888,100 @@
     outline: 2px solid var(--perio-focus);
     outline-offset: 1px;
     z-index: 2;
+  }
+
+  .cell.probe-next {
+    outline: 2px dashed var(--perio-focus);
+    outline-offset: -2px;
+  }
+
+  .cell.probe-next::before {
+    content: '▸';
+    position: absolute;
+    left: 1px;
+    top: 0;
+    font-size: var(--text-xs);
+    line-height: 1;
+    color: var(--perio-focus);
+    pointer-events: none;
+  }
+
+  .probe-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-2);
+    padding: var(--space-1) var(--space-2);
+    background: var(--surface);
+    border: 1px solid var(--hairline);
+    border-radius: var(--radius-card);
+    font-family: var(--font-ui);
+    font-size: var(--text-xs);
+    color: var(--ink);
+  }
+
+  .probe-script-control {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-1);
+  }
+
+  .probe-bar-label {
+    color: var(--secondary);
+    font-weight: 600;
+  }
+
+  .probe-script-select,
+  .probe-bar-btn {
+    padding: 2px var(--space-2);
+    border: 1px solid var(--hairline);
+    border-radius: var(--radius-control);
+    background: var(--surface);
+    color: var(--ink);
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    cursor: pointer;
+  }
+
+  .probe-bar-btn:disabled {
+    opacity: 0.5;
+    cursor: default;
+  }
+
+  .probe-cue {
+    font-family: var(--font-mono);
+    font-weight: 600;
+    color: var(--accent-ink);
+    background: var(--accent-soft);
+    padding: 2px var(--space-2);
+    border-radius: var(--radius-control);
+  }
+
+  .probe-resume-btn {
+    margin-left: auto;
+  }
+
+  .custom-passes {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-2);
+    padding: var(--space-1) var(--space-2);
+    background: var(--surface);
+    border: 1px dashed var(--hairline);
+    border-radius: var(--radius-card);
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    color: var(--ink);
+  }
+
+  .custom-pass-row {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-1);
+  }
+
+  .custom-pass-label {
+    font-weight: 600;
   }
 
   .cell.picked {
@@ -1068,8 +1334,15 @@
     }
 
     .cell:focus,
-    .cell.picked {
+    .cell.picked,
+    .cell.probe-next {
       outline: none;
+    }
+
+    .cell.probe-next::before,
+    .probe-bar,
+    .custom-passes {
+      display: none;
     }
 
     .cell.band-warn,
