@@ -1257,3 +1257,23 @@ export type PreviewWorklistBatchRequest = { target: WorklistBatchTargetPayload, 
 export type ExecuteWorklistBatchRequest = { idempotency_key: string, target: WorklistBatchTargetPayload, action: BatchActionSpecPayload, preview_hash: string, };
 
 export type SetWorklistBatchPolicyRequest = { idempotency_key: string, max_batch_size: number, };
+
+export type GlobalAutomationStatusPayload = { global_paused: boolean, paused_reason: string | null, paused_by: string | null, paused_at: string | null, };
+
+export type WorkflowRuleVersionPayload = { id: string, rule_id: string, version_number: number, trigger_kind: string, trigger_json: string, criteria_json: string, actions_json: string, authored_by: string, approved_by: string | null, created_at: string, };
+
+export type WorkflowRulePayload = { id: string, office_id: string | null, slug: string, name: string, description: string | null, status: string, current_version_number: number, active_version_number: number | null, debounce_seconds: number, max_recursion_depth: number, created_by: string, created_at: string, updated_at: string, allowed_actions: Array<string>, current_version: WorkflowRuleVersionPayload | null, };
+
+export type WorkflowRulesOverviewPayload = { global_status: GlobalAutomationStatusPayload, rules: Array<WorkflowRulePayload>, };
+
+export type WorkflowStepPayload = { id: string, step_index: number, action_kind: string, status: string, attempts: number, max_attempts: number, delay_until: string | null, input_json: string, output_json: string, error_message: string | null, executed_command_id: string | null, updated_at: string, };
+
+export type WorkflowRunPayload = { id: string, rule_id: string, rule_name: string, rule_version_id: string, office_id: string | null, patient_id: string | null, trigger_event_id: string | null, trigger_cursor: number | null, dedupe_key: string, recursion_depth: number, status: string, trace_json: string, error_message: string | null, next_resume_at: string | null, started_at: string, finished_at: string | null, allowed_actions: Array<string>, steps: Array<WorkflowStepPayload>, };
+
+export type WorkflowApprovalPayload = { id: string, run_id: string, step_id: string, rule_id: string, rule_name: string, office_id: string | null, patient_id: string | null, proposed_action: string, proposed_payload_json: string, summary: string, status: string, requested_at: string, decided_by: string | null, decided_at: string | null, decision_note: string | null, allowed_actions: Array<string>, };
+
+export type WorkflowAlertPayload = { id: string, rule_id: string, run_id: string, office_id: string | null, patient_id: string | null, appointment_id: string | null, severity: string, title: string, body: string, status: string, created_at: string, acknowledged_by: string | null, acknowledged_at: string | null, acknowledgment_note: string | null, allowed_actions: Array<string>, };
+
+export type RulePackImportPreviewPayload = { schema_valid: boolean, valid_rule_count: number, warnings: Array<string>, conflicts: Array<string>, missing_dependencies: Array<string>, };
+
+export type RulePackImportResultPayload = { imported_rule_ids: Array<string>, warnings: Array<string>, conflicts: Array<string>, missing_dependencies: Array<string>, };

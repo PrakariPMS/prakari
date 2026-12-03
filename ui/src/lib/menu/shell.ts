@@ -150,6 +150,7 @@ export type ShellDeps = {
   setOnlineBookingRule(): void;
   showApiClients(): void;
   showIntegrations(): void;
+  showWorkflows?: () => void;
   showQuickButtons?: () => void;
   showLearn?: () => void;
   showWaitlist(): void;
@@ -281,6 +282,7 @@ export type ShellActions = {
   setOnlineBookingRule(): void;
   showApiClients(): void;
   showIntegrations(): void;
+  showWorkflows?: () => void;
   showQuickButtons?: () => void;
   showLearn?: () => void;
   showWaitlist(): void;
@@ -387,6 +389,7 @@ export function shellRun(actions: ShellActions): Record<string, RunHandler> {
     set_online_booking_rule: { fn: actions.setOnlineBookingRule },
     show_api_clients: { fn: actions.showApiClients },
     show_integrations: { fn: actions.showIntegrations },
+    show_workflows: { fn: () => actions.showWorkflows?.() },
     show_quick_buttons: { fn: () => actions.showQuickButtons?.() },
     show_learn: { fn: () => actions.showLearn?.() },
     show_waitlist: { fn: actions.showWaitlist },
@@ -540,6 +543,7 @@ export function createMenuShell(deps: ShellDeps): MenuShell {
     setOnlineBookingRule: deps.setOnlineBookingRule,
     showApiClients: deps.showApiClients,
     showIntegrations: deps.showIntegrations,
+    showWorkflows: deps.showWorkflows,
     showQuickButtons: deps.showQuickButtons,
     showLearn: deps.showLearn,
     showWaitlist: deps.showWaitlist,

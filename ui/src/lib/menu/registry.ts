@@ -662,6 +662,14 @@ export const scheduleRegistry: Registry = {
     run: 'show_integrations',
     permission: 'setup.office',
   },
+  'setup.workflows': {
+    key: 'w',
+    glyph: 'rows',
+    label: 'Workflows',
+    aliases: ['automation', 'workflow rules', 'rule packs'],
+    run: 'show_workflows',
+    permission: 'setup.office',
+  },
   'setup.exception_thresholds': {
     key: 'y',
     glyph: 'rows',

@@ -1,5 +1,10 @@
 <script lang="ts">
-  import type { PatientFormsPayload, RegistrationPayload, StaffTaskPayload } from './api/types';
+  import type {
+    PatientFormsPayload,
+    RegistrationPayload,
+    StaffTaskPayload,
+    WorkflowAlertPayload,
+  } from './api/types';
   import {
     NOT_SET,
     contactLabel,
@@ -17,11 +22,13 @@
     card: RegistrationPayload;
     forms: PatientFormsPayload;
     tasks?: readonly StaffTaskPayload[];
+    workflowAlerts?: readonly WorkflowAlertPayload[];
     canWriteTasks?: boolean;
     privacy: boolean;
     timeZone: string;
     onmerge: () => void;
     onopenmerged: (targetPatientId: string) => void;
+    onacknowledgealert?: (alert: WorkflowAlertPayload) => void;
     onnewtask?: () => void;
     oncompletetask?: (task: StaffTaskPayload) => void;
     onreassigntask?: (task: StaffTaskPayload) => void;
@@ -34,11 +41,13 @@
     card,
     forms,
     tasks = [],
+    workflowAlerts = [],
     canWriteTasks = false,
     privacy,
     timeZone,
     onmerge,
     onopenmerged,
+    onacknowledgealert,
     onnewtask,
     oncompletetask,
     onreassigntask,
@@ -85,6 +94,28 @@
         <button class="close" type="button" aria-label="Close" onclick={onclose}>×</button>
       </div>
     </div>
+    {#if workflowAlerts.length > 0}
+      <div class="wf-alert-stack" role="alert" data-testid="patient-workflow-alerts">
+        {#each workflowAlerts as alert (alert.id)}
+          <div class="wf-alert-banner" data-testid="workflow-alert-banner" data-severity={alert.severity}>
+            <div>
+              <strong>{alert.title}</strong>
+              <span> — {alert.body}</span>
+            </div>
+            {#if onacknowledgealert && alert.allowed_actions.includes('acknowledge')}
+              <button
+                type="button"
+                class="wf-ack-btn"
+                data-testid="workflow-alert-ack-btn"
+                onclick={() => onacknowledgealert(alert)}
+              >
+                Acknowledge
+              </button>
+            {/if}
+          </div>
+        {/each}
+      </div>
+    {/if}
     {#if mergedInto !== null}
       <div class="merged-banner" role="alert" data-testid="patient-merged-banner">
         <div class="merged-banner-copy">

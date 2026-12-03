@@ -142,8 +142,12 @@ use crate::payload::{
     BatchActionSpecPayload, BatchContactOutcomePayload, BatchContactPurposePayload,
     BatchMessageChannelPayload, BatchMessagePurposePayload, BatchPreviewRowPayload,
     BatchSkipReasonPayload, BatchSkippedRowPayload, ExecuteWorklistBatchRequest,
-    PreviewWorklistBatchRequest, SetWorklistBatchPolicyRequest, WorklistBatchPolicyPayload,
-    WorklistBatchPreviewPayload, WorklistBatchResultPayload, WorklistBatchTargetPayload,
+    GlobalAutomationStatusPayload, PreviewWorklistBatchRequest, RulePackImportPreviewPayload,
+    RulePackImportResultPayload, SetWorklistBatchPolicyRequest, WorkflowAlertPayload,
+    WorkflowApprovalPayload, WorkflowRulePayload, WorkflowRuleVersionPayload,
+    WorkflowRulesOverviewPayload, WorkflowRunPayload, WorkflowStepPayload,
+    WorklistBatchPolicyPayload, WorklistBatchPreviewPayload, WorklistBatchResultPayload,
+    WorklistBatchTargetPayload,
 };
 use crate::payload::{
     BundleAuditEntryPayload, BundleChartStatePayload, BundleClaimLinePayload, BundleClaimPayload,
@@ -892,6 +896,16 @@ pub fn render() -> String {
         PreviewWorklistBatchRequest::decl(&config),
         ExecuteWorklistBatchRequest::decl(&config),
         SetWorklistBatchPolicyRequest::decl(&config),
+        GlobalAutomationStatusPayload::decl(&config),
+        WorkflowRuleVersionPayload::decl(&config),
+        WorkflowRulePayload::decl(&config),
+        WorkflowRulesOverviewPayload::decl(&config),
+        WorkflowStepPayload::decl(&config),
+        WorkflowRunPayload::decl(&config),
+        WorkflowApprovalPayload::decl(&config),
+        WorkflowAlertPayload::decl(&config),
+        RulePackImportPreviewPayload::decl(&config),
+        RulePackImportResultPayload::decl(&config),
     ];
     declarations
         .iter()

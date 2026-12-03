@@ -39,6 +39,23 @@
     rerunIntegration,
     resumeIntegration,
     revokeApiClient,
+    acknowledgeWorkflowAlert,
+    activateWorkflowRule,
+    createWorkflowRuleDraft,
+    exportRulePack,
+    importRulePack,
+    listWorkflowAlerts,
+    listWorkflowApprovals,
+    listWorkflowRuleVersions,
+    listWorkflowRules,
+    listWorkflowRuns,
+    pauseWorkflowRule,
+    previewRulePackImport,
+    previewWorkflowRule,
+    resolveWorkflowApproval,
+    resumeWorkflowRule,
+    rollbackWorkflowRule,
+    setGlobalAutomationPause,
     addWaitlistEntry,
     declineWaitlistOffer,
     readMenuOverlay,
@@ -321,6 +338,8 @@
   import IntakeRequestsCard from './lib/IntakeRequestsCard.svelte';
   import ApiClientsCard from './lib/ApiClientsCard.svelte';
   import IntegrationsCard from './lib/IntegrationsCard.svelte';
+  import WorkflowsCard from './lib/WorkflowsCard.svelte';
+  import type { RulePackJson, WorkflowPreviewPayload, WorkflowRuleSpec } from './lib/menu/workflows';
   import LearnCard from './lib/LearnCard.svelte';
   import QuickButtonsSettingsCard from './lib/QuickButtonsSettingsCard.svelte';
   import QuickButtonsBar from './lib/chart/QuickButtonsBar.svelte';
@@ -353,7 +372,7 @@
   } from './lib/tasksCardState';
   import { TaskFlowStopped } from './lib/menu/tasks';
   import { failureText } from './lib/failureText';
-  import type { ApiClientPayload, AppointmentPayload, BatchActionSpecPayload, BreakglassReviewPayload, CreatedApiClientPayload, DaySheetPayload, FamilyStatementPayload, IntegrationPayload, LedgerPayload, ModeKind, OfficePayload, PatientClaimsPayload, PatientFormsPayload, PerioExamVersionsPayload, PracticeExportPayload, RecordBundlePayload, ReportIndexEntryPayload, RegistrationPayload, SavedWorklistPayload, SessionPayload, StaffTaskPayload, TakePaymentRequest, WaitlistBoardPayload, WaitlistEntryPayload, WaitlistOfferPayload, WebIntakeRequestPayload, WorklistBatchTargetPayload } from './lib/api/types';
+  import type { ApiClientPayload, AppointmentPayload, BatchActionSpecPayload, BreakglassReviewPayload, CreatedApiClientPayload, DaySheetPayload, FamilyStatementPayload, GlobalAutomationStatusPayload, IntegrationPayload, LedgerPayload, ModeKind, OfficePayload, PatientClaimsPayload, PatientFormsPayload, PerioExamVersionsPayload, PracticeExportPayload, RecordBundlePayload, ReportIndexEntryPayload, RegistrationPayload, RulePackImportPreviewPayload, RulePackImportResultPayload, SavedWorklistPayload, SessionPayload, StaffTaskPayload, TakePaymentRequest, WaitlistBoardPayload, WaitlistEntryPayload, WaitlistOfferPayload, WebIntakeRequestPayload, WorkflowAlertPayload, WorkflowApprovalPayload, WorkflowRulePayload, WorkflowRuleVersionPayload, WorkflowRunPayload, WorklistBatchTargetPayload } from './lib/api/types';
   import { watchIdle, type IdleWatcher } from './lib/idle';
   import LockScreen from './lib/LockScreen.svelte';
   import { clockSkewNotice, displayName, onServerNoted, serverNow, shiftDate, todayIn } from './lib/time';
@@ -735,6 +754,7 @@
     setOnlineBookingRule: () => void startSetOnlineBookingRule(),
     showApiClients: () => void openApiClients(),
     showIntegrations: () => void openIntegrations(),
+    showWorkflows: () => void openWorkflows(),
     showQuickButtons: () => openQuickButtonsSettings(),
     showLearn: () => {
       learnOpen = true;
@@ -941,15 +961,16 @@
     stepPatientCard({ type: 'open' });
     const token = patientCard.token;
     try {
-      const [registration, forms, tasks] = await Promise.all([
+      const [registration, forms, tasks, workflowAlerts] = await Promise.all([
         readRegistration(patientId),
         readPatientForms(patientId),
         canReadPatientTasks ? listPatientTasks(patientId) : Promise.resolve<StaffTaskPayload[]>([]),
+        listWorkflowAlerts({ patient_id: patientId, active_only: true }).catch(() => [] as WorkflowAlertPayload[]),
       ]);
       if (!isLive(patientCard, token)) return;
       stepPatientCard(
         current?.patientId === patientId
-          ? { type: 'loaded', token, view: { registration, forms, tasks } }
+          ? { type: 'loaded', token, view: { registration, forms, tasks, workflowAlerts } }
           : { type: 'failed', token },
       );
     } catch {
@@ -1501,6 +1522,7 @@
     registration: RegistrationPayload;
     forms: PatientFormsPayload;
     tasks: StaffTaskPayload[];
+    workflowAlerts: WorkflowAlertPayload[];
   };
 
   let patientCard = $state.raw<Card<PatientCardView>>(closedCard());
@@ -1584,6 +1606,23 @@
   let integrationsCard = $state.raw<Card<IntegrationsView>>(closedCard());
   const integrationsView = $derived(integrationsCard.view);
 
+  type WorkflowsView = {
+    globalStatus: GlobalAutomationStatusPayload;
+    rules: WorkflowRulePayload[];
+    runs: WorkflowRunPayload[];
+    approvals: WorkflowApprovalPayload[];
+    preview: WorkflowPreviewPayload | null;
+    previewError: string | null;
+    versionsByRule: Record<string, WorkflowRuleVersionPayload[]>;
+    exportedPack: RulePackJson | null;
+    importPreview: RulePackImportPreviewPayload | null;
+    importResult: RulePackImportResultPayload | null;
+  };
+
+  let workflowsCard = $state.raw<Card<WorkflowsView>>(closedCard());
+  const workflowsView = $derived(workflowsCard.view);
+  let officeWorkflowAlerts = $state<WorkflowAlertPayload[]>([]);
+
   type PerioHistoryView = {
     patientName: string;
     timeZone: string;
@@ -1616,6 +1655,7 @@
       patientMerge: patientMergeView !== null,
       tasks: tasksState.phase !== 'closed',
       dailyExceptions: exceptionsState.phase !== 'closed',
+      workflows: workflowsView !== null,
     }),
   );
 
@@ -1649,6 +1689,14 @@
 
   function stepIntegrations(event: CardEvent<IntegrationsView>): void {
     integrationsCard = advance(integrationsCard, event);
+  }
+
+  function closeWorkflows(): void {
+    workflowsCard = advance(workflowsCard, { type: 'close' });
+  }
+
+  function stepWorkflows(event: CardEvent<WorkflowsView>): void {
+    workflowsCard = advance(workflowsCard, event);
   }
 
   function closePerioHistory(): void {
@@ -1728,6 +1776,7 @@
         patientMerge: closePatientMerge,
         tasks: closeTasks,
         dailyExceptions: closeExceptions,
+        workflows: closeWorkflows,
       },
       keep,
     );
@@ -1824,7 +1873,42 @@
     if (lastBadgeOffice === officeId) return;
     lastBadgeOffice = officeId;
     void refreshDailyExceptionsBadge();
+    void refreshOfficeWorkflowAlerts();
   });
+
+  async function refreshOfficeWorkflowAlerts(): Promise<void> {
+    if (officeId === null || !canViewDailyExceptions) {
+      officeWorkflowAlerts = [];
+      return;
+    }
+    try {
+      officeWorkflowAlerts = await listWorkflowAlerts({ office_id: officeId, active_only: true });
+    } catch {
+      officeWorkflowAlerts = [];
+    }
+  }
+
+  async function acknowledgeActiveWorkflowAlert(alert: WorkflowAlertPayload): Promise<void> {
+    try {
+      await acknowledgeWorkflowAlert(alert.id, {
+        idempotency_key: newIdempotencyKey(),
+        note: 'Acknowledged in app',
+      });
+      officeWorkflowAlerts = officeWorkflowAlerts.filter((item) => item.id !== alert.id);
+      if (patientView !== null) {
+        patientCard = {
+          ...patientCard,
+          view: {
+            ...patientView,
+            workflowAlerts: patientView.workflowAlerts.filter((item) => item.id !== alert.id),
+          },
+        };
+      }
+      showRegistrationToast(`Acknowledged alert: ${alert.title}`);
+    } catch (error) {
+      reportFailure(error);
+    }
+  }
 
   async function openPatientCard(): Promise<void> {
     registrationToast = null;
@@ -1834,15 +1918,16 @@
     stepPatientCard({ type: 'open' });
     const token = patientCard.token;
     try {
-      const [registration, forms, tasks] = await Promise.all([
+      const [registration, forms, tasks, workflowAlerts] = await Promise.all([
         readRegistration(patient.patientId),
         readPatientForms(patient.patientId),
         canReadPatientTasks ? listPatientTasks(patient.patientId) : Promise.resolve<StaffTaskPayload[]>([]),
+        listWorkflowAlerts({ patient_id: patient.patientId, active_only: true }).catch(() => [] as WorkflowAlertPayload[]),
       ]);
       const stillCurrent = current?.patientId === patient.patientId;
       stepPatientCard(
         stillCurrent
-          ? { type: 'loaded', token, view: { registration, forms, tasks } }
+          ? { type: 'loaded', token, view: { registration, forms, tasks, workflowAlerts } }
           : { type: 'failed', token },
       );
     } catch (error) {
@@ -3985,6 +4070,146 @@
     }
   }
 
+  async function loadWorkflowsSnapshot(
+    existing?: WorkflowsView | null,
+  ): Promise<WorkflowsView> {
+    const [overview, runs, approvals] = await Promise.all([
+      listWorkflowRules(),
+      listWorkflowRuns({ limit: 50 }),
+      listWorkflowApprovals(false),
+    ]);
+    return {
+      globalStatus: overview.global_status,
+      rules: overview.rules,
+      runs,
+      approvals,
+      preview: existing?.preview ?? null,
+      previewError: existing?.previewError ?? null,
+      versionsByRule: existing?.versionsByRule ?? {},
+      exportedPack: existing?.exportedPack ?? null,
+      importPreview: existing?.importPreview ?? null,
+      importResult: existing?.importResult ?? null,
+    };
+  }
+
+  async function openWorkflows(): Promise<void> {
+    registrationToast = null;
+    closeOtherCards('workflows');
+    stepWorkflows({ type: 'open' });
+    const token = workflowsCard.token;
+    try {
+      const view = await loadWorkflowsSnapshot(null);
+      if (!isLive(workflowsCard, token)) return;
+      stepWorkflows({ type: 'loaded', token, view });
+    } catch (error) {
+      const live = isLive(workflowsCard, token);
+      stepWorkflows({ type: 'failed', token });
+      if (live) reportFailure(error);
+    }
+  }
+
+  async function refreshWorkflowsView(): Promise<void> {
+    const shown = workflowsView;
+    if (shown === null) return;
+    const posting = beginPost(workflowsCard);
+    if (posting === null) return;
+    workflowsCard = posting;
+    const token = posting.token;
+    try {
+      const view = await loadWorkflowsSnapshot(shown);
+      if (!isLive(workflowsCard, token)) return;
+      stepWorkflows({ type: 'settled', token, view });
+    } catch (error) {
+      if (isLive(workflowsCard, token)) reportFailure(error);
+    } finally {
+      workflowsCard = release(workflowsCard, token);
+    }
+  }
+
+  async function runWorkflowMutation(
+    work: (shown: WorkflowsView) => Promise<Partial<WorkflowsView> | void>,
+    toast?: string,
+  ): Promise<void> {
+    const shown = workflowsView;
+    if (shown === null) return;
+    const posting = beginPost(workflowsCard);
+    if (posting === null) return;
+    workflowsCard = posting;
+    const token = posting.token;
+    registrationToast = null;
+    try {
+      const patch = await work(shown);
+      if (!isLive(workflowsCard, token)) return;
+      const base = await loadWorkflowsSnapshot(shown);
+      if (!isLive(workflowsCard, token)) return;
+      stepWorkflows({ type: 'settled', token, view: { ...base, ...(patch ?? {}) } });
+      if (toast) showRegistrationToast(toast);
+    } catch (error) {
+      if (isLive(workflowsCard, token)) reportFailure(error);
+    } finally {
+      workflowsCard = release(workflowsCard, token);
+    }
+  }
+
+  async function runPreviewWorkflowRule(spec: WorkflowRuleSpec): Promise<void> {
+    const shown = workflowsView;
+    if (shown === null) return;
+    const posting = beginPost(workflowsCard);
+    if (posting === null) return;
+    workflowsCard = posting;
+    const token = posting.token;
+    try {
+      const result = await previewWorkflowRule({ spec, office_id: officeId, sample_limit: 10 });
+      if (!isLive(workflowsCard, token)) return;
+      stepWorkflows({
+        type: 'settled',
+        token,
+        view: { ...shown, preview: result, previewError: null },
+      });
+    } catch (error) {
+      if (isLive(workflowsCard, token)) {
+        stepWorkflows({
+          type: 'settled',
+          token,
+          view: { ...shown, preview: null, previewError: failureText(error) },
+        });
+      }
+    } finally {
+      workflowsCard = release(workflowsCard, token);
+    }
+  }
+
+  async function loadVersionsForRule(ruleId: string): Promise<void> {
+    const shown = workflowsView;
+    if (shown === null) return;
+    try {
+      const versions = await listWorkflowRuleVersions(ruleId);
+      if (workflowsView === null) return;
+      workflowsCard = {
+        ...workflowsCard,
+        view: {
+          ...workflowsView,
+          versionsByRule: { ...workflowsView.versionsByRule, [ruleId]: versions },
+        },
+      };
+    } catch (error) {
+      reportFailure(error);
+    }
+  }
+
+  function holdKeysForWorkflows(event: KeyboardEvent): void {
+    const target = event.target as HTMLElement | null;
+    const inField =
+      target !== null &&
+      (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT');
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      if (!isPosting(workflowsCard)) closeWorkflows();
+      return;
+    }
+    if (inField) return;
+  }
+
   async function depositFunds(): Promise<void> {
     if (dayEndBusy) return;
     dayEndBusy = true;
@@ -4949,6 +5174,9 @@
       case 'integrations':
         holdKeysForIntegrations(event);
         return;
+      case 'workflows':
+        holdKeysForWorkflows(event);
+        return;
       case 'perioHistory':
         holdKeysForPerioHistory(event);
         return;
@@ -5242,7 +5470,26 @@
 {:else if screen === 'chart' && chartId}
   <Chart bind:this={chartScreen} oncommandcontent={setCommandContent} onmenu={setMenu} {chartId} onback={() => leaveChart(false, true)} onrecall={() => leaveChart(true)} onopenchart={enterChart} onwithheld={bounceChart} onintent={requestIntent} onsignedout={handleScreenSignedOut} onopenperiohistory={(targetChartId, examId, patientName, timeZone) => void openPerioHistory(targetChartId, examId, patientName, timeZone)} {summaryStamp} />
 {:else if screen === 'day-book'}
-  <DayBook {placedVisit} {recallStamp} {formsStamp} onmenu={setMenu} menuOpen={overlay.type === 'menu'} {recallFirst} {intent} onintentdone={() => (intent = null)} onsignedout={handleScreenSignedOut} onopenchart={enterChart} onshowledger={(patient) => void openLedger(patient)} ongoodfaith={(visit) => void openGoodFaith(visit)} onscancard={(visit) => void startScanInsuranceCard(visit)} {reviewCounts} onshowreviews={() => void openReviews()} {exceptionBadge} onshowexceptions={() => void openDailyExceptions()} onresubmitpredetermination={resubmitPredetermination} initialPlace={schedulePlace} onplace={(place) => (schedulePlace = place)} />
+  {#if officeWorkflowAlerts.length > 0}
+    <div class="daybook-wf-alerts" role="alert" data-testid="daybook-workflow-alerts">
+      {#each officeWorkflowAlerts as alert (alert.id)}
+        <div class="daybook-wf-alert-item" data-testid="workflow-alert-banner" data-severity={alert.severity}>
+          <span><strong>{alert.title}</strong> — {alert.body}</span>
+          {#if alert.allowed_actions.includes('acknowledge')}
+            <button
+              type="button"
+              class="wf-ack-btn"
+              data-testid="workflow-alert-ack-btn"
+              onclick={() => void acknowledgeActiveWorkflowAlert(alert)}
+            >
+              Acknowledge
+            </button>
+          {/if}
+        </div>
+      {/each}
+    </div>
+  {/if}
+  <DayBook {placedVisit} {recallStamp} {formsStamp} onmenu={setMenu} menuOpen={overlay.type === 'menu'} {recallFirst} {intent} onintentdone={() => { intent = null; void refreshOfficeWorkflowAlerts(); }} onsignedout={handleScreenSignedOut} onopenchart={enterChart} onshowledger={(patient) => void openLedger(patient)} ongoodfaith={(visit) => void openGoodFaith(visit)} onscancard={(visit) => void startScanInsuranceCard(visit)} {reviewCounts} onshowreviews={() => void openReviews()} {exceptionBadge} onshowexceptions={() => void openDailyExceptions()} onresubmitpredetermination={resubmitPredetermination} initialPlace={schedulePlace} onplace={(place) => (schedulePlace = place)} />
 {/if}
 
 {#if menuView}
@@ -5284,11 +5531,13 @@
     card={patientView.registration}
     forms={patientView.forms}
     tasks={patientView.tasks}
+    workflowAlerts={patientView.workflowAlerts}
     canWriteTasks={canWriteTasks}
     privacy={privacy}
     timeZone={sessionTimeZone(knownOffices, patientView.registration.home_office_id)}
     onmerge={() => void startPatientMerge()}
     onopenmerged={(targetId) => void openMergedTargetPatient(targetId)}
+    onacknowledgealert={(alert) => void acknowledgeActiveWorkflowAlert(alert)}
     onnewtask={() => void startNewTask()}
     oncompletetask={(task) => void startCompleteTask(task)}
     onreassigntask={(task) => void startReassignTask(task)}
@@ -5505,6 +5754,108 @@
     onhighlight={highlightIntegration}
     onrerun={(item) => void rerunSelectedIntegration(item)}
     ontogglepause={(item) => void togglePauseSelectedIntegration(item)}
+  />
+{/if}
+
+{#if workflowsView !== null}
+  <WorkflowsCard
+    officeId={officeId}
+    globalStatus={workflowsView.globalStatus}
+    rules={workflowsView.rules}
+    runs={workflowsView.runs}
+    approvals={workflowsView.approvals}
+    busy={isPosting(workflowsCard)}
+    preview={workflowsView.preview}
+    previewError={workflowsView.previewError}
+    versionsByRule={workflowsView.versionsByRule}
+    exportedPack={workflowsView.exportedPack}
+    importPreview={workflowsView.importPreview}
+    importResult={workflowsView.importResult}
+    onclose={() => {
+      if (!isPosting(workflowsCard)) closeWorkflows();
+    }}
+    ontoggleglobalpause={(paused) =>
+      void runWorkflowMutation(
+        async () => {
+          await setGlobalAutomationPause({
+            idempotency_key: newIdempotencyKey(),
+            paused,
+            reason: paused ? 'Paused from Workflows panel' : null,
+          });
+        },
+        paused ? 'Paused all workflow automations' : 'Resumed workflow automations',
+      )}
+    onpreview={(spec) => void runPreviewWorkflowRule(spec)}
+    oncreatedraft={(draft) =>
+      void runWorkflowMutation(
+        async () => {
+          await createWorkflowRuleDraft({ idempotency_key: newIdempotencyKey(), ...draft });
+          return { preview: null, previewError: null };
+        },
+        `Saved draft rule ${draft.name}`,
+      )}
+    onactivate={(rule) =>
+      void runWorkflowMutation(
+        async () => {
+          await activateWorkflowRule(rule.id, { idempotency_key: newIdempotencyKey() });
+        },
+        `Activated rule ${rule.name}`,
+      )}
+    onpause={(rule) =>
+      void runWorkflowMutation(
+        async () => {
+          await pauseWorkflowRule(rule.id, { idempotency_key: newIdempotencyKey() });
+        },
+        `Paused rule ${rule.name}`,
+      )}
+    onresume={(rule) =>
+      void runWorkflowMutation(
+        async () => {
+          await resumeWorkflowRule(rule.id, { idempotency_key: newIdempotencyKey() });
+        },
+        `Resumed rule ${rule.name}`,
+      )}
+    onloadversions={(ruleId) => void loadVersionsForRule(ruleId)}
+    onrollback={(ruleId, versionNumber) =>
+      void runWorkflowMutation(
+        async () => {
+          await rollbackWorkflowRule(ruleId, {
+            idempotency_key: newIdempotencyKey(),
+            target_version_number: versionNumber,
+          });
+        },
+        `Rolled back rule to v${versionNumber}`,
+      )}
+    onresolveapproval={(approval, approve) =>
+      void runWorkflowMutation(
+        async () => {
+          await resolveWorkflowApproval(approval.id, {
+            idempotency_key: newIdempotencyKey(),
+            approve,
+            note: approve ? 'Approved in Workflows panel' : 'Rejected in Workflows panel',
+          });
+        },
+        approve ? 'Approved workflow proposal' : 'Rejected workflow proposal',
+      )}
+    onexportpack={(packName) =>
+      void runWorkflowMutation(async () => {
+        const pack = await exportRulePack({ pack_name: packName });
+        return { exportedPack: pack };
+      }, `Exported rule pack ${packName}`)}
+    onpreviewpack={(pack) =>
+      void runWorkflowMutation(async () => {
+        const result = await previewRulePackImport({ pack });
+        return { importPreview: result, importResult: null };
+      })}
+    onimportpack={(pack) =>
+      void runWorkflowMutation(
+        async () => {
+          const result = await importRulePack({ idempotency_key: newIdempotencyKey(), pack });
+          return { importResult: result };
+        },
+        `Imported rule pack ${pack.pack_name} as drafts`,
+      )}
+    onrefresh={() => void refreshWorkflowsView()}
   />
 {/if}
 

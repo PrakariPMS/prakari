@@ -1,4 +1,9 @@
 import type {
+  RulePackJson,
+  WorkflowPreviewPayload,
+  WorkflowRuleSpec,
+} from '../menu/workflows';
+import type {
   AccumulatorCorrectionPayload,
   ActiveSessionPayload,
   AddCoverageRequest,
@@ -21,6 +26,15 @@ import type {
   WorklistBatchPolicyPayload,
   WorklistBatchPreviewPayload,
   WorklistBatchResultPayload,
+  GlobalAutomationStatusPayload,
+  RulePackImportPreviewPayload,
+  RulePackImportResultPayload,
+  WorkflowAlertPayload,
+  WorkflowApprovalPayload,
+  WorkflowRulePayload,
+  WorkflowRuleVersionPayload,
+  WorkflowRulesOverviewPayload,
+  WorkflowRunPayload,
   ReopenStaffTaskRequest,
   SnoozeStaffTaskRequest,
   StaffTaskDetailPayload,
@@ -2340,6 +2354,192 @@ export function saveWorklistBatchPolicy(
 ): Promise<WorklistBatchPolicyPayload> {
   return request<WorklistBatchPolicyPayload>('/api/practice/worklist-batch-policy', {
     method: 'PUT',
+    body: JSON.stringify(body),
+  });
+}
+
+export function listWorkflowRules(): Promise<WorkflowRulesOverviewPayload> {
+  return request<WorkflowRulesOverviewPayload>('/api/workflows/rules');
+}
+
+export function createWorkflowRuleDraft(body: {
+  idempotency_key: string;
+  slug: string;
+  name: string;
+  description?: string | null;
+  office_id?: string | null;
+  debounce_seconds?: number;
+  max_recursion_depth?: number;
+  spec: WorkflowRuleSpec;
+}): Promise<WorkflowRulePayload> {
+  return request<WorkflowRulePayload>('/api/workflows/rules', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  });
+}
+
+export function listWorkflowRuleVersions(ruleId: string): Promise<WorkflowRuleVersionPayload[]> {
+  return request<WorkflowRuleVersionPayload[]>(
+    `/api/workflows/rules/${encodeURIComponent(ruleId)}/versions`,
+  );
+}
+
+export function saveWorkflowRuleVersion(
+  ruleId: string,
+  body: { idempotency_key: string; spec: WorkflowRuleSpec },
+): Promise<WorkflowRulePayload> {
+  return request<WorkflowRulePayload>(
+    `/api/workflows/rules/${encodeURIComponent(ruleId)}/versions`,
+    { method: 'POST', body: JSON.stringify(body) },
+  );
+}
+
+export function submitWorkflowRule(
+  ruleId: string,
+  body: { idempotency_key: string },
+): Promise<WorkflowRulePayload> {
+  return request<WorkflowRulePayload>(
+    `/api/workflows/rules/${encodeURIComponent(ruleId)}/submit`,
+    { method: 'POST', body: JSON.stringify(body) },
+  );
+}
+
+export function activateWorkflowRule(
+  ruleId: string,
+  body: { idempotency_key: string; version_number?: number | null },
+): Promise<WorkflowRulePayload> {
+  return request<WorkflowRulePayload>(
+    `/api/workflows/rules/${encodeURIComponent(ruleId)}/activate`,
+    { method: 'POST', body: JSON.stringify(body) },
+  );
+}
+
+export function pauseWorkflowRule(
+  ruleId: string,
+  body: { idempotency_key: string },
+): Promise<WorkflowRulePayload> {
+  return request<WorkflowRulePayload>(
+    `/api/workflows/rules/${encodeURIComponent(ruleId)}/pause`,
+    { method: 'POST', body: JSON.stringify(body) },
+  );
+}
+
+export function resumeWorkflowRule(
+  ruleId: string,
+  body: { idempotency_key: string },
+): Promise<WorkflowRulePayload> {
+  return request<WorkflowRulePayload>(
+    `/api/workflows/rules/${encodeURIComponent(ruleId)}/resume`,
+    { method: 'POST', body: JSON.stringify(body) },
+  );
+}
+
+export function rollbackWorkflowRule(
+  ruleId: string,
+  body: { idempotency_key: string; target_version_number: number },
+): Promise<WorkflowRulePayload> {
+  return request<WorkflowRulePayload>(
+    `/api/workflows/rules/${encodeURIComponent(ruleId)}/rollback`,
+    { method: 'POST', body: JSON.stringify(body) },
+  );
+}
+
+export function previewWorkflowRule(body: {
+  spec: WorkflowRuleSpec;
+  office_id?: string | null;
+  sample_limit?: number;
+}): Promise<WorkflowPreviewPayload> {
+  return request<WorkflowPreviewPayload>('/api/workflows/preview', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  });
+}
+
+export function setGlobalAutomationPause(body: {
+  idempotency_key: string;
+  paused: boolean;
+  reason?: string | null;
+}): Promise<GlobalAutomationStatusPayload> {
+  return request<GlobalAutomationStatusPayload>('/api/workflows/global-pause', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  });
+}
+
+export function listWorkflowRuns(params?: {
+  rule_id?: string;
+  limit?: number;
+}): Promise<WorkflowRunPayload[]> {
+  const query = new URLSearchParams();
+  if (params?.rule_id) query.set('rule_id', params.rule_id);
+  if (params?.limit !== undefined) query.set('limit', String(params.limit));
+  const suffix = query.toString() ? `?${query.toString()}` : '';
+  return request<WorkflowRunPayload[]>(`/api/workflows/runs${suffix}`);
+}
+
+export function listWorkflowApprovals(pendingOnly = false): Promise<WorkflowApprovalPayload[]> {
+  const query = new URLSearchParams({ pending_only: String(pendingOnly) });
+  return request<WorkflowApprovalPayload[]>(`/api/workflows/approvals?${query.toString()}`);
+}
+
+export function resolveWorkflowApproval(
+  approvalId: string,
+  body: { idempotency_key: string; approve: boolean; note?: string | null },
+): Promise<WorkflowApprovalPayload> {
+  return request<WorkflowApprovalPayload>(
+    `/api/workflows/approvals/${encodeURIComponent(approvalId)}/resolve`,
+    { method: 'POST', body: JSON.stringify(body) },
+  );
+}
+
+export function listWorkflowAlerts(params?: {
+  patient_id?: string;
+  office_id?: string;
+  active_only?: boolean;
+}): Promise<WorkflowAlertPayload[]> {
+  const query = new URLSearchParams();
+  if (params?.patient_id) query.set('patient_id', params.patient_id);
+  if (params?.office_id) query.set('office_id', params.office_id);
+  if (params?.active_only !== undefined) query.set('active_only', String(params.active_only));
+  const suffix = query.toString() ? `?${query.toString()}` : '';
+  return request<WorkflowAlertPayload[]>(`/api/workflows/alerts${suffix}`);
+}
+
+export function acknowledgeWorkflowAlert(
+  alertId: string,
+  body: { idempotency_key: string; note?: string | null },
+): Promise<WorkflowAlertPayload> {
+  return request<WorkflowAlertPayload>(
+    `/api/workflows/alerts/${encodeURIComponent(alertId)}/acknowledge`,
+    { method: 'POST', body: JSON.stringify(body) },
+  );
+}
+
+export function exportRulePack(body: {
+  pack_name: string;
+  rule_ids?: string[];
+}): Promise<RulePackJson> {
+  return request<RulePackJson>('/api/workflows/packs/export', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  });
+}
+
+export function previewRulePackImport(body: {
+  pack: RulePackJson;
+}): Promise<RulePackImportPreviewPayload> {
+  return request<RulePackImportPreviewPayload>('/api/workflows/packs/preview-import', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  });
+}
+
+export function importRulePack(body: {
+  idempotency_key: string;
+  pack: RulePackJson;
+}): Promise<RulePackImportResultPayload> {
+  return request<RulePackImportResultPayload>('/api/workflows/packs/import', {
+    method: 'POST',
     body: JSON.stringify(body),
   });
 }

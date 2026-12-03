@@ -93,3 +93,4 @@ status-reader	ui/src/lib/menu/labCase.ts	display pick-list filter narrower than 
 status-reader	ui/src/lib/menu/predeterminationRequest.ts	display pick-list filter narrower than the server
 status-reader	ui/src/lib/menu/ledger.ts	display a reversed row is drawn struck through; reverse, refund and unapply are read from the row's allowed_actions
 status-reader	ui/src/lib/menu/patientCard.ts	display formats the Patient card Forms block from PatientFormStatusPayload
+status-reader	ui/src/lib/menu/workflows.ts	display label maps for workflow rule and run statuses; actions read allowed_actions

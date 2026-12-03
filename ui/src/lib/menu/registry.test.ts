@@ -267,6 +267,7 @@ describe('every registry row that reads or posts declares a permission', () => {
     'setup.online_booking': 'set_online_booking_rule',
     'setup.api_clients': 'list_api_clients',
     'setup.integrations': 'list_integrations',
+    'setup.workflows': 'list_workflow_rules',
     'setup.exception_thresholds': 'set_exception_thresholds',
     'view.staging_evidence': 'staging_evidence',
     'view.srp_recommendations': 'current_perio_exam',
