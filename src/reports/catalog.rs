@@ -29,6 +29,7 @@ use super::perio_stage_changes;
 use super::predeterminations;
 use super::prescriptions;
 use super::production;
+use super::provider_collections;
 use super::reactivation;
 use super::recall_outreach;
 use super::referrals;
@@ -71,6 +72,7 @@ pub const REPORTS: &[&ReportDef] = &[
     &prescriptions::DEF,
     &referrals::DEF,
     &overdue_tasks::DEF,
+    &provider_collections::DEF,
 ];
 
 pub const DAY_END_REPORTS: &[&ReportDef] = &[&close_history::DEF, &month_close::DEF];

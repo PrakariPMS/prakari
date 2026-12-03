@@ -22,7 +22,7 @@ pub use crate::patient_merge::{
     PatientMergePreview, PatientMergeRedirect, PatientMergeResult, PatientMergeSide,
     merge_patients, preview_patient_merge,
 };
-use crate::permissions::{Access, Permission};
+use crate::permissions::{self, Access, Permission};
 
 pub const PEOPLE_SEARCH_DEFAULT_LIMIT: u32 = 20;
 pub const PEOPLE_SEARCH_MAX_LIMIT: u32 = 50;
@@ -876,8 +876,15 @@ pub fn search_people(
 ) -> Result<Vec<PersonMatch>, CommandError> {
     commands::authorize_read(db, reader, SEARCH_PEOPLE, VIEW, ReadTarget::Query)?;
     Ok(db.in_transaction(|db| {
-        let matches = find_people(db, query)?;
-        for found in &matches {
+        let office_scope = patient_view_office_scope(db, reader.user_id)?;
+        let mut matches = Vec::new();
+        for found in find_people(db, query)? {
+            if let Some(ref held) = office_scope
+                && let Some(ref patient_id) = found.patient_id
+                && !permissions::patient_visible_in_offices(db, patient_id, held)?
+            {
+                continue;
+            }
             if let Some(patient_id) = &found.patient_id {
                 commands::audit_read_once(
                     db,
@@ -888,9 +895,24 @@ pub fn search_people(
                     patient_id,
                 )?;
             }
+            matches.push(found);
         }
         Ok::<_, rusqlite::Error>(matches)
     })?)
+}
+
+fn patient_view_office_scope(
+    db: &Db,
+    user_id: &str,
+) -> rusqlite::Result<Option<std::collections::BTreeSet<String>>> {
+    if permissions::permits_practice_wide(db, user_id, Permission::PatientView)? {
+        return Ok(None);
+    }
+    Ok(Some(permissions::offices_permitting(
+        db,
+        user_id,
+        Permission::PatientView,
+    )?))
 }
 
 pub fn patient_by_id(
@@ -998,10 +1020,19 @@ fn matching_people(
     needle: &str,
     limit: usize,
 ) -> rusqlite::Result<Vec<PeopleHit>> {
-    let mut matches = listed_patients(db)?
-        .into_iter()
-        .filter(|candidate| candidate_matches(candidate, needle))
-        .collect::<Vec<_>>();
+    let office_scope = patient_view_office_scope(db, reader.user_id)?;
+    let mut matches = Vec::new();
+    for candidate in listed_patients(db)? {
+        if !candidate_matches(&candidate, needle) {
+            continue;
+        }
+        if let Some(ref held) = office_scope
+            && !permissions::patient_visible_in_offices(db, &candidate.patient_id, held)?
+        {
+            continue;
+        }
+        matches.push(candidate);
+    }
     matches.sort_by(|left, right| candidate_order(left).cmp(&candidate_order(right)));
     matches.truncate(limit);
     let sight = ScheduleSight::of(db, reader.user_id)?;
@@ -1045,10 +1076,20 @@ pub fn search_persons(
     }
     let limit = query.limit.clamp(1, PEOPLE_SEARCH_MAX_LIMIT) as usize;
     Ok(db.in_transaction(|db| {
-        let mut hits = listed_persons(db)?
-            .into_iter()
-            .filter(|hit| contains_text(&hit.display_name, &needle))
-            .collect::<Vec<_>>();
+        let office_scope = patient_view_office_scope(db, reader.user_id)?;
+        let mut hits = Vec::new();
+        for hit in listed_persons(db)? {
+            if !contains_text(&hit.display_name, &needle) {
+                continue;
+            }
+            if let Some(ref held) = office_scope
+                && let Some(ref patient_id) = hit.patient_id
+                && !permissions::patient_visible_in_offices(db, patient_id, held)?
+            {
+                continue;
+            }
+            hits.push(hit);
+        }
         hits.truncate(limit);
         for hit in &hits {
             if let Some(patient_id) = &hit.patient_id {

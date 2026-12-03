@@ -920,7 +920,13 @@ fn every_declared_group_by_value_is_accepted_and_an_undeclared_one_is_refused() 
     };
     assert_eq!(
         options("production"),
-        vec![("provider", "By provider"), ("month", "By month")]
+        vec![
+            ("provider", "By provider"),
+            ("month", "By month"),
+            ("office", "By location"),
+            ("office_provider", "By provider within location"),
+            ("consolidated", "Consolidated"),
+        ]
     );
     assert_eq!(options("payer_variance"), Vec::<(&str, &str)>::new());
     assert_eq!(options("denials"), vec![("reason", "By reason")]);
@@ -991,6 +997,7 @@ fn the_catalog_is_exactly_these_reports_with_their_keys_groups_and_permissions()
         ("prescriptions", '1', "clinical", Permission::ReportProduction),
         ("referrals", '2', "worklist", Permission::ScheduleView),
         ("overdue_tasks", '3', "worklist", Permission::ScheduleView),
+        ("provider_collections", '4', "money", Permission::ReportFinancial),
     ];
     assert_eq!(catalog, expected);
 }

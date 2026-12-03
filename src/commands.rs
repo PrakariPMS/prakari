@@ -817,8 +817,26 @@ pub(crate) fn read_permitted(
     target: ReadTarget,
 ) -> Result<bool, CommandError> {
     sign_in(db, reader.user_id)?;
-    Ok(permissions::permits(db, reader.user_id, &access)?
-        || opened_by_breakglass(db, reader, access, target)?)
+    let permitted = if access.office_id.is_none()
+        && access.permission == Permission::PatientView
+        && !permissions::permits_practice_wide(db, reader.user_id, access.permission)?
+    {
+        match target.patient_id(db)? {
+            Some(patient_id) => {
+                let held = permissions::offices_permitting(db, reader.user_id, access.permission)?;
+                !held.is_empty() && permissions::patient_visible_in_offices(db, &patient_id, &held)?
+            }
+            None => match target {
+                ReadTarget::Scope {
+                    table: "patient", ..
+                } => false,
+                _ => permissions::permits(db, reader.user_id, &access)?,
+            },
+        }
+    } else {
+        permissions::permits(db, reader.user_id, &access)?
+    };
+    Ok(permitted || opened_by_breakglass(db, reader, access, target)?)
 }
 
 fn opened_by_breakglass(

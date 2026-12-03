@@ -1,15 +1,17 @@
 use crate::common::*;
+use prakari::adjustments::{self, NewPatientAdjustment};
 use prakari::charges;
 use prakari::claims::{self, NewClaim};
 use prakari::clinical::{self, AnatomicalTargetInput, CompletedProcedure};
 use prakari::commands::{CommandError, Reader};
-use prakari::day_book;
+use prakari::day_book::{self, DayBookError};
 use prakari::fee_catalog::{self, NewFee};
 use prakari::local_time::LocalRange;
 use prakari::organization::{self, NewBuilding, NewOffice, OfficeBillingConfig, SetupError};
-use prakari::receipts;
+use prakari::patients::{self, PeopleTextQuery, PersonQuery};
+use prakari::receipts::{self, NewAllocation, NewReceipt, Tender};
 use prakari::reports::catalog;
-use prakari::reports::model::ReportRequest;
+use prakari::reports::model::{Cell, ReportRequest};
 use prakari::schedule::{self, BookingError, NewAppointment, ResourceSegment, TypedBooking};
 use rusqlite::params;
 
@@ -765,4 +767,417 @@ fn cross_office_provider_conflict_enforces_travel_time_policy_and_isolates_offic
     let north_monday = day_book::day_book(db, &reader, &north_office, date("2026-06-29")).unwrap();
     assert!(main_monday.open_hours.is_some());
     assert!(north_monday.open_hours.is_none());
+}
+
+#[test]
+fn office_scoped_coordinator_search_excludes_other_office_and_logs_denied_direct_access() {
+    let (books, north_office) = setup_two_locations();
+    let db = &books.db;
+
+    let north_person = "01JA000000000000000000M090";
+    let north_patient = "01JA000000000000000000M091";
+    let north_chart = "01JA000000000000000000M092";
+    execute(
+        db,
+        "INSERT INTO person (id, first_name, last_name, birth_date) \
+         VALUES (?1, 'Clara', 'Vance', '1990-07-04')",
+        [north_person],
+    );
+    execute(
+        db,
+        "INSERT INTO patient (id, practice_id, person_id, home_office_id, record_state) \
+         VALUES (?1, ?2, ?3, ?4, 'active')",
+        [
+            north_patient,
+            PRAKARI_PRACTICE,
+            north_person,
+            north_office.as_str(),
+        ],
+    );
+    execute(
+        db,
+        "INSERT INTO chart (id, patient_id, role, document_folder) VALUES (?1, ?2, 'office', ?1)",
+        [north_chart, north_patient],
+    );
+
+    let north_coord = "01JA000000000000000000M093";
+    let role_id = "role-north-coord";
+    execute(
+        db,
+        "INSERT INTO user (id, name) VALUES (?1, 'North Coordinator')",
+        [north_coord],
+    );
+    execute(
+        db,
+        "INSERT INTO role (id, name, assignable_by_manager) VALUES (?1, 'North Desk', 1)",
+        [role_id],
+    );
+    for perm in ["patient.view", "schedule.view"] {
+        execute(
+            db,
+            "INSERT INTO role_permission (role_id, permission) VALUES (?1, ?2)",
+            [role_id, perm],
+        );
+    }
+    execute(
+        db,
+        "INSERT INTO user_role (id, user_id, role_id, office_id, effective_from) \
+         VALUES ('01JA000000000000000000M094', ?1, ?2, ?3, '2020-01-01')",
+        [north_coord, role_id, north_office.as_str()],
+    );
+    let north_reader = Reader {
+        user_id: north_coord,
+    };
+
+    let main_last_name: String = db
+        .conn()
+        .query_row(
+            "SELECT last_name FROM person WHERE id = ?1",
+            [&books.person_id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let hits_main = patients::search_matching_people(
+        db,
+        &north_reader,
+        &PeopleTextQuery {
+            text: &main_last_name,
+            limit: 20,
+        },
+    )
+    .unwrap();
+    assert!(
+        hits_main.iter().all(|h| h.patient_id != books.patient_id),
+        "North coordinator must not see Main-only patient in search"
+    );
+
+    let hits_north = patients::search_matching_people(
+        db,
+        &north_reader,
+        &PeopleTextQuery {
+            text: "Vance",
+            limit: 20,
+        },
+    )
+    .unwrap();
+    assert_eq!(hits_north.len(), 1);
+    assert_eq!(hits_north[0].patient_id, north_patient);
+
+    let person_query_hits = patients::search_people(
+        db,
+        &north_reader,
+        &PersonQuery {
+            last_name: &main_last_name,
+            first_name: "",
+            birth_date: None,
+        },
+    )
+    .unwrap();
+    assert!(
+        person_query_hits
+            .iter()
+            .all(|h| h.patient_id.as_deref() != Some(books.patient_id.as_str()))
+    );
+
+    let north_ok = patients::patient_by_id(db, &north_reader, north_patient).unwrap();
+    assert!(north_ok.is_some());
+
+    let main_denied = patients::patient_by_id(db, &north_reader, &books.patient_id);
+    assert!(matches!(main_denied, Err(CommandError::Forbidden { .. })));
+
+    let sched_denied = day_book::day_book(db, &north_reader, PRAKARI_OFFICE, date("2026-06-29"));
+    assert!(matches!(
+        sched_denied,
+        Err(DayBookError::Command(CommandError::Forbidden { .. }))
+    ));
+
+    let denied_audits: i64 = db
+        .conn()
+        .query_row(
+            "SELECT COUNT(*) FROM audit_event \
+             WHERE user_id = ?1 AND action = 'patient_by_id' AND outcome = 'denied'",
+            [north_coord],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(denied_audits, 1);
+}
+
+#[test]
+fn production_report_groups_by_location_provider_and_consolidated_without_double_counting() {
+    let (books, north_office) = setup_two_locations();
+    let db = &books.db;
+    let reader = Reader {
+        user_id: PRAKARI_ACTOR,
+    };
+
+    let main_proc = clinical::complete_procedure(
+        db,
+        &request("ml-w1704-main", "ml-w1704-main"),
+        &CompletedProcedure {
+            chart_id: &books.chart_id,
+            procedure_code_id: CROWN_CODE,
+            service_date: date("2026-06-10"),
+            office_id: PRAKARI_OFFICE,
+            provider_id: PRAKARI_PROVIDER,
+            appointment_id: None,
+            target: tooth_target("14"),
+            plan_item_id: None,
+            material: None,
+            alloy: None,
+            missing_tooth_override: None,
+        },
+    )
+    .unwrap()
+    .procedure_id;
+    charges::post_charge(
+        db,
+        &request("ml-w1704-chg-main", "ml-w1704-chg-main"),
+        &main_proc,
+    )
+    .unwrap();
+
+    let north_proc = clinical::complete_procedure(
+        db,
+        &request("ml-w1704-north", "ml-w1704-north"),
+        &CompletedProcedure {
+            chart_id: &books.chart_id,
+            procedure_code_id: CROWN_CODE,
+            service_date: date("2026-06-11"),
+            office_id: &north_office,
+            provider_id: PRAKARI_PROVIDER,
+            appointment_id: None,
+            target: tooth_target("19"),
+            plan_item_id: None,
+            material: None,
+            alloy: None,
+            missing_tooth_override: None,
+        },
+    )
+    .unwrap()
+    .procedure_id;
+    charges::post_charge(
+        db,
+        &request("ml-w1704-chg-north", "ml-w1704-chg-north"),
+        &north_proc,
+    )
+    .unwrap();
+
+    let req_with = |group_by: &str| ReportRequest {
+        from: Some(date("2026-01-01")),
+        to: Some(date("2026-12-31")),
+        group_by: Some(group_by.to_string()),
+        ..ReportRequest::default()
+    };
+
+    let by_office = catalog::run_report(db, &reader, "production", &req_with("office")).unwrap();
+    assert_eq!(by_office.rows.len(), 2);
+    let mut sum_office_net = 0i64;
+    let mut saw_north_transfer = false;
+    for row in &by_office.rows {
+        let Cell::Number(net) = row.cells[3] else {
+            panic!("expected money net cell");
+        };
+        sum_office_net += net;
+        if row.key == north_office {
+            assert_eq!(row.cells[4], Cell::Number(1));
+            assert_eq!(row.cells[5], Cell::Number(150_000));
+            saw_north_transfer = true;
+        }
+    }
+    assert!(saw_north_transfer);
+    assert_eq!(sum_office_net, 300_000);
+
+    let consolidated =
+        catalog::run_report(db, &reader, "production", &req_with("consolidated")).unwrap();
+    assert_eq!(consolidated.rows.len(), 1);
+    assert_eq!(consolidated.rows[0].cells[1], Cell::Number(300_000));
+    assert_eq!(consolidated.rows[0].cells[3], Cell::Number(sum_office_net));
+    assert_eq!(consolidated.rows[0].cells[4], Cell::Number(1));
+    assert_eq!(consolidated.rows[0].cells[5], Cell::Number(150_000));
+
+    let by_office_provider =
+        catalog::run_report(db, &reader, "production", &req_with("office_provider")).unwrap();
+    assert_eq!(by_office_provider.rows.len(), 2);
+}
+
+#[test]
+fn provider_collections_payroll_report_attributes_collections_adjustments_and_refunds_per_location()
+{
+    let (books, north_office) = setup_two_locations();
+    let db = &books.db;
+    let reader = Reader {
+        user_id: PRAKARI_ACTOR,
+    };
+
+    let main_proc = clinical::complete_procedure(
+        db,
+        &request("ml-w1706-main", "ml-w1706-main"),
+        &CompletedProcedure {
+            chart_id: &books.chart_id,
+            procedure_code_id: CROWN_CODE,
+            service_date: date("2026-06-10"),
+            office_id: PRAKARI_OFFICE,
+            provider_id: PRAKARI_PROVIDER,
+            appointment_id: None,
+            target: tooth_target("14"),
+            plan_item_id: None,
+            material: None,
+            alloy: None,
+            missing_tooth_override: None,
+        },
+    )
+    .unwrap()
+    .procedure_id;
+    charges::post_charge(
+        db,
+        &request("ml-w1706-chg-main", "ml-w1706-chg-main"),
+        &main_proc,
+    )
+    .unwrap();
+
+    let north_proc = clinical::complete_procedure(
+        db,
+        &request("ml-w1706-north", "ml-w1706-north"),
+        &CompletedProcedure {
+            chart_id: &books.chart_id,
+            procedure_code_id: CROWN_CODE,
+            service_date: date("2026-06-11"),
+            office_id: &north_office,
+            provider_id: PRAKARI_PROVIDER,
+            appointment_id: None,
+            target: tooth_target("19"),
+            plan_item_id: None,
+            material: None,
+            alloy: None,
+            missing_tooth_override: None,
+        },
+    )
+    .unwrap()
+    .procedure_id;
+    charges::post_charge(
+        db,
+        &request("ml-w1706-chg-north", "ml-w1706-chg-north"),
+        &north_proc,
+    )
+    .unwrap();
+
+    receipts::post_receipt(
+        db,
+        &request("ml-w1706-rcpt-main", "ml-w1706-rcpt-main"),
+        &NewReceipt {
+            office_id: PRAKARI_OFFICE,
+            payer_person_id: &books.person_id,
+            amount_cents: 150_000,
+            method: "card",
+            source: None,
+            allocations: &[NewAllocation {
+                procedure_id: &main_proc,
+                amount_cents: 150_000,
+            }],
+        },
+    )
+    .unwrap();
+
+    let north_receipt_id = receipts::post_receipt(
+        db,
+        &request("ml-w1706-rcpt-north", "ml-w1706-rcpt-north"),
+        &NewReceipt {
+            office_id: &north_office,
+            payer_person_id: &books.person_id,
+            amount_cents: 170_000,
+            method: "card",
+            source: None,
+            allocations: &[NewAllocation {
+                procedure_id: &north_proc,
+                amount_cents: 150_000,
+            }],
+        },
+    )
+    .unwrap();
+
+    execute(
+        db,
+        "INSERT INTO role (id, name, assignable_by_manager) VALUES ('role-ml-billing', 'Billing Mgr', 1)",
+        [],
+    );
+    for perm in ["money.adjust", "money.refund"] {
+        execute(
+            db,
+            "INSERT INTO role_permission (role_id, permission) VALUES ('role-ml-billing', ?1)",
+            [perm],
+        );
+    }
+    execute(
+        db,
+        "INSERT INTO user_role (id, user_id, role_id, office_id, effective_from) \
+         VALUES ('01JA000000000000000000M099', ?1, 'role-ml-billing', NULL, '2020-01-01')",
+        [PRAKARI_ACTOR],
+    );
+
+    adjustments::post_patient_adjustment(
+        db,
+        &request("ml-w1706-adj-north", "ml-w1706-adj-north"),
+        &NewPatientAdjustment {
+            patient_id: &books.patient_id,
+            office_id: &north_office,
+            amount_cents: 10_000,
+            reason: "North courtesy discount",
+        },
+    )
+    .unwrap();
+
+    execute(
+        db,
+        "INSERT OR IGNORE INTO account (id, practice_id, role, name) \
+         VALUES ('01JA000000000000000000M0B1', ?1, 'bank', 'Operating Bank')",
+        [PRAKARI_PRACTICE],
+    );
+
+    receipts::refund_receipt(
+        db,
+        &request("ml-w1706-refund-north", "ml-w1706-refund-north"),
+        &north_receipt_id,
+        20_000,
+        Tender::Check,
+        "Overpayment refund",
+    )
+    .unwrap();
+
+    let req = ReportRequest {
+        from: Some(date("2026-01-01")),
+        to: Some(date("2026-12-31")),
+        group_by: Some("office_provider".to_string()),
+        ..ReportRequest::default()
+    };
+    let report = catalog::run_report(db, &reader, "provider_collections", &req).unwrap();
+    assert_eq!(report.rows.len(), 2);
+
+    let main_row = report
+        .rows
+        .iter()
+        .find(|r| r.key.starts_with(PRAKARI_OFFICE))
+        .expect("main row");
+    assert_eq!(main_row.cells[2], Cell::Number(150_000));
+    assert_eq!(main_row.cells[3], Cell::Number(0));
+    assert_eq!(main_row.cells[4], Cell::Number(0));
+    assert_eq!(main_row.cells[5], Cell::Number(150_000));
+
+    let north_row = report
+        .rows
+        .iter()
+        .find(|r| r.key.starts_with(&north_office))
+        .expect("north row");
+    assert_eq!(north_row.cells[2], Cell::Number(150_000));
+    assert_eq!(north_row.cells[3], Cell::Number(10_000));
+    assert_eq!(north_row.cells[4], Cell::Number(20_000));
+    assert_eq!(north_row.cells[5], Cell::Number(120_000));
+
+    let csv = catalog::export_report(db, &reader, "provider_collections", &req).unwrap();
+    assert_eq!(csv.row_count, 2);
+    assert!(
+        csv.csv
+            .contains("Location,Provider,Collections,Adjustments,Refunds,Net collections")
+    );
+    assert!(csv.csv.contains("Cedar Ridge North"));
 }

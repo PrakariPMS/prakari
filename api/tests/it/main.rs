@@ -32,6 +32,7 @@ mod mcp_tools;
 mod mcp_workflow_authoring;
 mod migrations;
 mod money;
+mod multi_location;
 mod network_fees;
 mod offline_clock;
 mod online_intake;

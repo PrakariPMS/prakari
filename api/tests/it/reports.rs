@@ -204,6 +204,9 @@ async fn the_index_lists_production_with_its_key_group_default_period_and_filter
             "group_by": [
                 {"value": "provider", "label": "By provider"},
                 {"value": "month", "label": "By month"},
+                {"value": "office", "label": "By location"},
+                {"value": "office_provider", "label": "By provider within location"},
+                {"value": "consolidated", "label": "Consolidated"},
             ],
         })
     );

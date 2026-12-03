@@ -278,6 +278,7 @@ test('W18-03: security officer opens Control+Space t x Exports report and sees l
       'prescriptions',
       'referrals',
       'overdue_tasks',
+      'provider_collections',
     ],
   );
 

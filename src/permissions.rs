@@ -1540,6 +1540,53 @@ pub(crate) fn offices_permitting(
     Ok(held)
 }
 
+pub(crate) fn patient_visible_in_offices(
+    db: &Db,
+    patient_id: &str,
+    held_offices: &BTreeSet<String>,
+) -> rusqlite::Result<bool> {
+    if held_offices.is_empty() {
+        return Ok(false);
+    }
+    let home: Option<String> = db
+        .conn()
+        .query_row(
+            "SELECT home_office_id FROM patient WHERE id = ?1",
+            [patient_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let Some(home_office_id) = home else {
+        return Ok(false);
+    };
+    if held_offices.contains(&home_office_id) {
+        return Ok(true);
+    }
+    let mut appt_stmt = db.conn().prepare(
+        "SELECT DISTINCT a.office_id \
+         FROM appointment a \
+         JOIN chart c ON c.id = a.chart_id \
+         WHERE c.patient_id = ?1",
+    )?;
+    for office in appt_stmt.query_map([patient_id], |row| row.get::<_, String>(0))? {
+        if held_offices.contains(&office?) {
+            return Ok(true);
+        }
+    }
+    let mut proc_stmt = db.conn().prepare(
+        "SELECT DISTINCT p.office_id \
+         FROM procedure p \
+         JOIN chart c ON c.id = p.chart_id \
+         WHERE c.patient_id = ?1",
+    )?;
+    for office in proc_stmt.query_map([patient_id], |row| row.get::<_, String>(0))? {
+        if held_offices.contains(&office?) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 fn assignment_covers(
     permission: Permission,
     assigned_office: Option<&str>,
