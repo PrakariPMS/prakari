@@ -5,6 +5,7 @@ import type { PerioExamSummaryPayload } from '../src/lib/api/types.ts';
 import { Browser, expectLocator as expect } from './browser.ts';
 import { chartIdNamed, officeLocal, openChartAsClinician, pageJson, signInClinician } from './chart.ts';
 import { pressSequence, untilRequestsSettle } from './keyboard.ts';
+import { COUNT_PRINTS, underPrintRules } from './print.ts';
 
 const page = new Browser('prakari-perio-patient-view', process.env.PRAKARI_DEMO_URL ?? '');
 beforeEach(async () => {
@@ -168,7 +169,7 @@ it('shows healthy-zone shading, plain-English progress headline with bleeding de
     await expect(page.getByTestId('perio-grid')).toBeVisible();
     await untilRequestsSettle(page);
 
-    await pressSequence(page, ['Control+Space', 'v', 'c']);
+    await pressSequence(page, ['Control+Space', 'v', 'm']);
     await untilRequestsSettle(page);
     await pressSequence(page, ['Control+Space', 'v', 'l']);
     await expect(page.getByTestId('perio-compare-graph')).toBeVisible();
@@ -189,6 +190,121 @@ it('shows healthy-zone shading, plain-English progress headline with bleeding de
     await expect(page.getByTestId('perio-patient-compare-key')).toContainText('↓ Improved');
     await expect(page.getByTestId('perio-patient-change-3')).toHaveAttribute('data-change-direction', 'improved');
     await expect(page.getByTestId('perio-patient-change-14')).toHaveAttribute('data-change-direction', 'worsened');
+  } finally {
+    await cleanupExams();
+  }
+});
+
+it('prints a dedicated 1-page Patient Take-Home Summary in Patient View without altering the Clinical Report print layout', async () => {
+  try {
+    await signInClinician(page);
+    chartId = await chartIdNamed(page, PATIENT);
+    await cleanupExams();
+
+    const priorDate = await daysBefore(60);
+    const currentDate = await today();
+    await postCommand({
+      command: 'record_perio_readings',
+      input: {
+        chart_id: chartId,
+        exam_on: priorDate,
+        entries: [
+          { teeth: { first: 3, last: 3 }, sites: ['DB', 'B', 'MB', 'DL', 'L', 'ML'], depth_mm: 6, bleeding: true },
+        ],
+      },
+    });
+    await postCommand({
+      command: 'record_perio_readings',
+      input: {
+        chart_id: chartId,
+        exam_on: currentDate,
+        entries: [
+          { teeth: { first: 3, last: 3 }, sites: ['DB', 'B', 'MB'], depth_mm: 4, bleeding: true, plaque: true },
+          { teeth: { first: 3, last: 3 }, sites: ['DL', 'L', 'ML'], depth_mm: 3, bleeding: false },
+          { teeth: { first: 8, last: 9 }, sites: ['DB', 'B', 'MB', 'DL', 'L', 'ML'], depth_mm: 2, bleeding: false },
+        ],
+      },
+    });
+
+    await openChartAsClinician(page, PATIENT);
+    await page.press('p');
+    await expect(page.getByTestId('perio-grid')).toBeVisible();
+    await untilRequestsSettle(page);
+    await page.evalScript(COUNT_PRINTS);
+
+    await expect(page.getByTestId('perio-patient-report')).toHaveCount(0);
+    const clinicalPrint = (
+      await page.evalScript(
+        underPrintRules(`(() => {
+          const vis = (sel) => {
+            const el = document.querySelector(sel);
+            return el !== null && getComputedStyle(el).display !== 'none';
+          };
+          return {
+            clinicalHead: vis('[data-testid="perio-report"]'),
+            grid: vis('[data-testid="perio-grid"]'),
+            patientReport: vis('[data-testid="perio-patient-report"]'),
+          };
+        })()`),
+      )
+    ).result as { clinicalHead: boolean; grid: boolean; patientReport: boolean };
+    assert.deepEqual(clinicalPrint, { clinicalHead: true, grid: true, patientReport: false });
+
+    await pressSequence(page, ['Control+Space', 'v', 'm']);
+    await untilRequestsSettle(page);
+
+    await page.getByTestId('perio-patient-view-toggle').click();
+    await expect(page.getByTestId('perio-patient-report')).toHaveCount(1);
+
+    await page.getByTestId('perio-print-patient-btn').click();
+    await untilRequestsSettle(page);
+    const printed = (await page.evalScript('globalThis.__printed')).result as number;
+    assert.equal(printed, 1);
+
+    const patientPrint = (
+      await page.evalScript(
+        underPrintRules(`(() => {
+          const vis = (sel) => {
+            const el = document.querySelector(sel);
+            return el !== null && getComputedStyle(el).display !== 'none';
+          };
+          const text = (sel) => document.querySelector(sel)?.textContent?.trim() ?? '';
+          return {
+            clinicalHead: vis('[data-testid="perio-report"]'),
+            grid: vis('[data-testid="perio-grid"]'),
+            patientReport: vis('[data-testid="perio-patient-report"]'),
+            head: text('[data-testid="perio-patient-report-head"]'),
+            progress: text('[data-testid="perio-patient-report-progress"]'),
+            overview: text('[data-testid="perio-patient-report-overview"]'),
+            arches: text('[data-testid="perio-patient-report-arches"]'),
+            focus: text('[data-testid="perio-patient-report-focus"]'),
+            tips: text('[data-testid="perio-patient-report-tips"]'),
+          };
+        })()`),
+      )
+    ).result as {
+      clinicalHead: boolean;
+      grid: boolean;
+      patientReport: boolean;
+      head: string;
+      progress: string;
+      overview: string;
+      arches: string;
+      focus: string;
+      tips: string;
+    };
+    assert.equal(patientPrint.clinicalHead, false);
+    assert.equal(patientPrint.grid, false);
+    assert.equal(patientPrint.patientReport, true);
+    assert.ok(patientPrint.head.includes('Your Gum Health Summary'));
+    assert.ok(patientPrint.head.includes(PATIENT));
+    assert.ok(patientPrint.progress.includes('6 pockets shrank'));
+    assert.ok(patientPrint.overview.includes('15 healthy'));
+    assert.ok(patientPrint.overview.includes('3 watch'));
+    assert.ok(patientPrint.arches.includes('Your Right'));
+    assert.ok(patientPrint.arches.includes('Your Left'));
+    assert.ok(patientPrint.focus.includes('Upper back right'));
+    assert.ok(patientPrint.tips.includes('Home Care'));
   } finally {
     await cleanupExams();
   }

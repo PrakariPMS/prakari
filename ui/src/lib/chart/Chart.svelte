@@ -197,6 +197,7 @@
   import { readOnlyLine } from './historyControl';
   import PerioGrid, { type SiteHistoryRow } from './PerioGrid.svelte';
   import PerioCompareGraph from './PerioCompareGraph.svelte';
+  import PerioPatientPrint from './PerioPatientPrint.svelte';
   import PerioReportHead from './PerioReportHead.svelte';
   import { comparisonReportHeader, printRefusal, reportHeader, reportLegend, type ReportContext } from './perioReport';
   import ChartHistory from './ChartHistory.svelte';
@@ -2960,6 +2961,7 @@
   bind:this={root}
   tabindex="0"
   class:printing={printedExam !== null}
+  class:patient-printing={printedExam !== null && perioPatientView}
   data-testid="chart"
   data-surface={surface}
   data-selection={selection.selected.join(' ')}
@@ -3074,8 +3076,20 @@
               />
               {#if printedExam}
                 <PerioReportHead lines={reportLines} />
+                {#if perioPatientView}
+                  <PerioPatientPrint
+                    patientName={header?.patient_name ?? ''}
+                    exam={printedExam}
+                    absentTeeth={perioAbsent}
+                    thresholds={perioThresholds}
+                    today={today ?? payload.as_of}
+                    comparison={comparisonShown}
+                    {compareBleeding}
+                    maintenance={summary?.perio_maintenance_status ?? null}
+                  />
+                {/if}
               {/if}
-              <PerioGrid bind:this={perioGrid} printNotes={printedExam !== null && comparisonShown === null ? reportLegend(printedExam) : []} absentTeeth={perioAbsent} readings={perioExam?.sites ?? []} carriedFrom={carriedFromLabel(perioExam)} comparison={comparisonShown} {compareBleeding} mobilityRows={perioExam?.teeth ?? []} readonly={!perioTakesReadings} selected={perioSelected} implantTeeth={perioImplants} skipImplants={probePrefs.skipImplants} alternateRecession={probePrefs.alternateRecession} probeScript={scriptFromPrefs(probePrefs)} bind:zoom={perioZoom} bind:overlay={perioOverlay} bind:overlaySide={perioOverlaySide} bind:patientView={perioPatientView} stage={perioExam?.stage ?? null} grade={perioExam?.grade ?? null} thresholds={perioThresholds} canEditThresholds={heldAnywhere.includes('setup.catalog')} thresholdError={perioThresholdError} siteHistory={siteHistoryRows} {siteHistoryLoading} bind:reversed={probeReversed} {probeBlock} pending={pendingCells} examKey={perioExam?.id ?? ''} onprobe={onProbePost} onprobecondition={onProbeCondition} onprobestatus={onProbeStatus} onprobeleave={() => root?.focus()} onscriptchange={onProbeScriptChange} onthresholdchange={onPerioThresholdsChange} oninspectsite={onInspectPerioSite} onselect={selectPerioSite} oncontext={onPerioContext} />
+              <PerioGrid bind:this={perioGrid} printNotes={printedExam !== null && comparisonShown === null ? reportLegend(printedExam) : []} absentTeeth={perioAbsent} readings={perioExam?.sites ?? []} carriedFrom={carriedFromLabel(perioExam)} comparison={comparisonShown} {compareBleeding} mobilityRows={perioExam?.teeth ?? []} readonly={!perioTakesReadings} selected={perioSelected} implantTeeth={perioImplants} skipImplants={probePrefs.skipImplants} alternateRecession={probePrefs.alternateRecession} probeScript={scriptFromPrefs(probePrefs)} bind:zoom={perioZoom} bind:overlay={perioOverlay} bind:overlaySide={perioOverlaySide} bind:patientView={perioPatientView} stage={perioExam?.stage ?? null} grade={perioExam?.grade ?? null} thresholds={perioThresholds} canEditThresholds={heldAnywhere.includes('setup.catalog')} thresholdError={perioThresholdError} siteHistory={siteHistoryRows} {siteHistoryLoading} bind:reversed={probeReversed} {probeBlock} pending={pendingCells} examKey={perioExam?.id ?? ''} onprobe={onProbePost} onprobecondition={onProbeCondition} onprobestatus={onProbeStatus} onprobeleave={() => root?.focus()} onscriptchange={onProbeScriptChange} onthresholdchange={onPerioThresholdsChange} oninspectsite={onInspectPerioSite} onselect={selectPerioSite} oncontext={onPerioContext} onprintpatient={() => void printExam()} />
               {#if comparisonShown !== null}
                 <PerioCompareGraph comparison={comparisonShown} open={compareGraphOpen} zoom={perioZoom} thresholds={perioThresholds} bleeding={compareBleeding} onzoomchange={(nextZoom) => (perioZoom = nextZoom)} onclose={() => (compareGraphOpen = false)} />
               {/if}
@@ -3757,6 +3771,12 @@
     }
 
     .screen.printing .board > :global([data-testid='perio-exams']) {
+      display: none;
+    }
+
+    .screen.patient-printing .board > :global([data-testid='perio-report']),
+    .screen.patient-printing .board > :global([data-testid='perio-grid']),
+    .screen.patient-printing .board > :global([data-testid='perio-compare-graph']) {
       display: none;
     }
   }
