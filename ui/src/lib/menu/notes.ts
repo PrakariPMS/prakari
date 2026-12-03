@@ -25,6 +25,8 @@ export type NoteFlow = {
   today: string;
   timeZone: string;
   canSign: boolean;
+  initialSections?: Readonly<Record<string, string>>;
+  onDraftChange?: (sections: Readonly<Record<string, string>>, body: string) => void;
 };
 
 type Section = { letter: string; prompt: string };
@@ -114,9 +116,10 @@ export async function confirm(flow: { menu: Pick<NoteFlow['menu'], 'select' | 'i
 }
 
 async function askSections(flow: NoteFlow, initial: Readonly<Record<string, string>>): Promise<string> {
-  const values: Record<string, string> = {};
+  const values: Record<string, string> = { ...initial };
   for (const { letter, prompt } of SECTIONS) {
-    values[letter] = await flow.menu.input(prompt, { initial: initial[letter] ?? '' });
+    values[letter] = await flow.menu.input(prompt, { initial: values[letter] ?? '' });
+    flow.onDraftChange?.({ ...values }, joinSections(values));
   }
   const body = joinSections(values);
   if (body === '') throw new NoteRefused(NEEDS_A_SECTION);
@@ -133,7 +136,7 @@ function signSentence(note: ChartNotePayload): string {
 }
 
 export async function runWrite(flow: NoteFlow): Promise<void> {
-  const body = await askSections(flow, {});
+  const body = await askSections(flow, flow.initialSections ?? {});
   await confirm(flow, PROMPT_SAVE, saveSentence(flow, 'note', flow.providerName));
   const command: CoreCommandPayload = { command: 'add_note_revision', body, teeth: [...flow.teeth] };
   if (flow.appointmentId !== null) command.appointment_id = flow.appointmentId;

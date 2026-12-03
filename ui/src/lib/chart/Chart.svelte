@@ -102,6 +102,7 @@
     type HistoryFlow,
   } from '../menu/history';
   import { NoteRefused, confirm, runCorrect, runSign, runWrite, type NoteFlow } from '../menu/notes';
+  import { clearNoteDraft, loadNoteDraft, saveNoteDraft, type NoteDraftRecord } from '../draftRecovery';
   import {
     runAtLabCase,
     runLabInvoice,
@@ -228,6 +229,7 @@
     onsignedout: () => void;
     onopenperiohistory: (chartId: string, examId: string, patientName: string, timeZone: string) => void;
     summaryStamp: number;
+    userId?: string;
   };
 
   type CompareRead = { comparison: PerioComparisonPayload | null; refusal: string };
@@ -241,7 +243,7 @@
 
   const TOAST_MS = 6000;
 
-  let { chartId, onback, onrecall, onopenchart, onwithheld, onintent, onsignedout, onopenperiohistory, oncommandcontent, onmenu, summaryStamp }: Props = $props();
+  let { chartId, onback, onrecall, onopenchart, onwithheld, onintent, onsignedout, onopenperiohistory, oncommandcontent, onmenu, summaryStamp, userId = '' }: Props = $props();
 
   let seenStamp = untrack(() => summaryStamp);
 
@@ -344,6 +346,14 @@
   let perioConflict = $state<PerioConflictDetail | null>(null);
   let noteDrafting = $state(false);
   let noteDraftEntered = $state(false);
+  let preservedNoteDraft = $state<NoteDraftRecord | null>(null);
+  let retryingNoteDraft = $state(false);
+
+  $effect(() => {
+    const id = chartId;
+    const uid = userId;
+    preservedNoteDraft = uid !== '' && id !== '' ? loadNoteDraft(uid, id) : null;
+  });
 
   export function unsavedWork(hasOpenInput: boolean): string[] {
     const items: string[] = [];
@@ -353,7 +363,7 @@
       const who = name === '' ? '' : ` for ${name}`;
       items.push(`${count === 1 ? '1 unsaved reading' : `${count} unsaved readings`}${who}`);
     }
-    if (noteDrafting && (noteDraftEntered || hasOpenInput)) {
+    if ((noteDrafting && (noteDraftEntered || hasOpenInput)) || preservedNoteDraft !== null) {
       items.push('a note draft');
     }
     return items;
@@ -1560,6 +1570,13 @@
 
   function noteFlow(serial: number): NoteFlow {
     const id = chartId;
+    const uid = userId;
+    const existing = uid !== '' ? loadNoteDraft(uid, id) : null;
+    const draftKey = existing?.idempotencyKey ?? newIdempotencyKey();
+    let latestSections: Record<string, string> = existing ? { ...existing.sections } : {};
+    let latestBody = existing?.body ?? '';
+    const teethSnapshot = selectedTeeth.map(String);
+    const apptSnapshot = visitAppointmentId;
     async function refreshNotes() {
       const rows = await readNotes(id);
       if (serial !== requestSerial) throw new MenuCancel();
@@ -1576,28 +1593,125 @@
         wait: (read) => commandMenu.wait(read),
       },
       readNotes: () => chartNotes(id),
+      initialSections: existing?.sections,
+      onDraftChange: (sections, body) => {
+        latestSections = { ...sections };
+        latestBody = body;
+        if (uid !== '' && body.trim() !== '') {
+          const record: NoteDraftRecord = {
+            userId: uid,
+            chartId: id,
+            kind: 'note',
+            sections: latestSections,
+            body: latestBody,
+            teeth: teethSnapshot,
+            appointmentId: apptSnapshot,
+            idempotencyKey: draftKey,
+            failedError: null,
+            updatedAt: Date.now(),
+          };
+          saveNoteDraft(record);
+          preservedNoteDraft = record;
+        }
+      },
       post: async (command) => {
         if (serial !== requestSerial) throw new MenuCancel();
+        const keyToUse = command.command === 'add_note_revision' && !('note_id' in command) ? draftKey : newIdempotencyKey();
         try {
-          await runChartCommand(id, newIdempotencyKey(), command);
+          await runChartCommand(id, keyToUse, command);
         } catch (error) {
           if (serial !== requestSerial) throw new MenuCancel();
           if (command.command === 'sign_note' && error instanceof ApiError && error.status === 409) {
             await refreshNotes();
           }
+          if (
+            command.command === 'add_note_revision' &&
+            !('note_id' in command) &&
+            !(error instanceof ApiError && error.status === 401)
+          ) {
+            const record: NoteDraftRecord = {
+              userId: uid,
+              chartId: id,
+              kind: 'note',
+              sections: latestSections,
+              body: command.body,
+              teeth: command.teeth ?? teethSnapshot,
+              appointmentId: command.appointment_id ?? apptSnapshot,
+              idempotencyKey: keyToUse,
+              failedError: failureText(error),
+              updatedAt: Date.now(),
+            };
+            saveNoteDraft(record);
+            preservedNoteDraft = record;
+          }
           throw error;
+        }
+        if (command.command === 'add_note_revision' && !('note_id' in command)) {
+          clearNoteDraft(uid, id);
+          preservedNoteDraft = null;
         }
         await refreshNotes();
         onQuickNotice({ preview: noteNotice(command) });
       },
-      appointmentId: visitAppointmentId,
-      teeth: selectedTeeth.map(String),
+      appointmentId: apptSnapshot,
+      teeth: teethSnapshot,
       patientName: header?.patient_name ?? '',
       providerName,
       today: today ?? '',
       timeZone: officeZone,
       canSign: heldAnywhere.includes('note.sign'),
     };
+  }
+
+  async function retryPreservedNoteDraft(): Promise<void> {
+    const draft = preservedNoteDraft;
+    if (draft === null || retryingNoteDraft) return;
+    if (draft.body.trim() === '') {
+      void runNote(runWrite);
+      return;
+    }
+    retryingNoteDraft = true;
+    statusLine = '';
+    const serial = requestSerial;
+    const command: CoreCommandPayload = {
+      command: 'add_note_revision',
+      body: draft.body,
+      teeth: [...draft.teeth],
+      ...(draft.appointmentId !== null ? { appointment_id: draft.appointmentId } : {}),
+    };
+    try {
+      await runChartCommand(draft.chartId, draft.idempotencyKey, command);
+      if (serial !== requestSerial) return;
+      clearNoteDraft(draft.userId, draft.chartId);
+      preservedNoteDraft = null;
+      const rows = await readNotes(draft.chartId);
+      if (serial === requestSerial) notes = rows;
+      onQuickNotice({ preview: noteNotice(command) });
+    } catch (error) {
+      if (serial !== requestSerial) return;
+      if (error instanceof ApiError && error.status === 401) {
+        onsignedout();
+        return;
+      }
+      const next: NoteDraftRecord = {
+        ...draft,
+        failedError: failureText(error),
+        updatedAt: Date.now(),
+      };
+      saveNoteDraft(next);
+      preservedNoteDraft = next;
+      statusLine = next.failedError ?? failureText(error);
+    } finally {
+      retryingNoteDraft = false;
+    }
+  }
+
+  function discardPreservedNoteDraft(): void {
+    const draft = preservedNoteDraft;
+    if (draft === null) return;
+    clearNoteDraft(draft.userId, draft.chartId);
+    preservedNoteDraft = null;
+    statusLine = '';
   }
 
   function historyNotice(command: CoreCommandPayload): string {
@@ -2766,6 +2880,50 @@
     {#if viewingPast}
       <p class="readonly" data-testid="chart-readonly" role="status">{readOnlyLine(payload.as_of)}</p>
     {/if}
+    {#if preservedNoteDraft !== null && !noteDrafting}
+      <div class="draft-recovery-banner" data-testid="draft-recovery-banner" role="alert">
+        <div class="draft-recovery-text">
+          <strong>Unsaved note draft preserved</strong>
+          <span data-testid="draft-recovery-preview">{preservedNoteDraft.body}</span>
+          {#if preservedNoteDraft.failedError}
+            <span class="draft-recovery-error" data-testid="draft-recovery-error">
+              Pending save: {preservedNoteDraft.failedError}
+            </span>
+          {/if}
+        </div>
+        <div class="draft-recovery-actions">
+          {#if preservedNoteDraft.body.trim() !== ''}
+            <button
+              type="button"
+              class="draft-btn primary"
+              data-testid="draft-retry-btn"
+              disabled={retryingNoteDraft}
+              onclick={() => void retryPreservedNoteDraft()}
+            >
+              {retryingNoteDraft ? 'Retrying…' : 'Retry save'}
+            </button>
+          {/if}
+          <button
+            type="button"
+            class="draft-btn"
+            data-testid="draft-resume-btn"
+            disabled={retryingNoteDraft}
+            onclick={() => void runNote(runWrite)}
+          >
+            Resume editing
+          </button>
+          <button
+            type="button"
+            class="draft-btn"
+            data-testid="draft-discard-btn"
+            disabled={retryingNoteDraft}
+            onclick={discardPreservedNoteDraft}
+          >
+            Discard
+          </button>
+        </div>
+      </div>
+    {/if}
     {#if perioConflict !== null}
       {@const item = perioConflict.conflict}
       <div class="conflict-banner" data-testid="perio-conflict-prompt" role="alert">
@@ -3537,5 +3695,52 @@
   .strip-mode-toggle {
     align-self: flex-start;
     flex: none;
+  }
+
+  .draft-recovery-banner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-3);
+    padding: var(--space-2) var(--space-3);
+    border-bottom: 1px solid var(--warn-ink);
+    background: var(--warn-fill);
+    color: var(--ink);
+    font-size: var(--text-sm);
+  }
+
+  .draft-recovery-text {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+  }
+
+  .draft-recovery-error {
+    color: var(--warn-ink);
+    font-size: var(--text-xs);
+  }
+
+  .draft-recovery-actions {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: var(--space-2);
+  }
+
+  .draft-btn {
+    border: 1px solid var(--hairline);
+    border-radius: 6px;
+    background: var(--surface);
+    color: var(--ink);
+    padding: var(--space-1) var(--space-2);
+    font-size: var(--text-sm);
+    cursor: pointer;
+  }
+
+  .draft-btn.primary {
+    border-color: var(--accent);
+    background: var(--accent);
+    color: var(--on-accent);
   }
 </style>

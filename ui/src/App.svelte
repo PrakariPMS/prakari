@@ -312,7 +312,8 @@
     stepHighlight,
   } from './lib/menu/claims';
   import LedgerCard from './lib/LedgerCard.svelte';
-  import { startLeaving } from './lib/leaving';
+  import { isLeaving, startLeaving } from './lib/leaving';
+  import { clearAllDrafts, clearDraftsExceptUser } from './lib/draftRecovery';
   import { closedCard, type Card, type CardEvent } from './lib/cardRequest';
   import { advance, beginPost, canPost, isLive, isPosting, openCardOf, release } from './lib/cardUse';
   import { closeOtherCardsFrom, type CardName } from './lib/cards';
@@ -472,6 +473,7 @@
   }
 
   function signedOut(): void {
+    clearAllDrafts();
     if (!window.location.hash.startsWith(MENU_HASH_PREFIX)) {
       history.replaceState(null, '', `${window.location.pathname}${window.location.search}`);
     }
@@ -564,6 +566,7 @@
   }
 
   async function unlockWith(session: SessionPayload): Promise<void> {
+    clearDraftsExceptUser(session.user_id);
     sessionUserId = session.user_id;
     sessionUserName = session.user_name;
     if (!sameStrings(sessionHeldAnywhere, session.held_anywhere)) {
@@ -5479,6 +5482,7 @@
   }
 
   function openSignedIn(session: SessionPayload, mode: ModeKind | null = null) {
+    clearDraftsExceptUser(session.user_id);
     sessionUserId = session.user_id;
     sessionUserName = session.user_name;
     sessionHeldAnywhere = session.held_anywhere;
@@ -5550,11 +5554,20 @@
   </div>
 {/snippet}
 
+<svelte:window
+  onbeforeunload={(event) => {
+    if (!isLeaving() && currentUnsavedWork().length > 0) {
+      event.preventDefault();
+      event.returnValue = '';
+    }
+  }}
+/>
+
 <div class="app-shell" bind:this={screenRoot} tabindex="-1" class:has-command-bar={barContent !== null} class:chart-open={screen === 'chart'} class:chart-theme={screen === 'chart'}>
 {#if screen === 'sign-in'}
   <SignIn onsignedin={openSignedIn} />
 {:else if screen === 'chart' && chartId}
-  <Chart bind:this={chartScreen} oncommandcontent={setCommandContent} onmenu={setMenu} {chartId} onback={() => leaveChart(false, true)} onrecall={() => leaveChart(true)} onopenchart={enterChart} onwithheld={bounceChart} onintent={requestIntent} onsignedout={handleScreenSignedOut} onopenperiohistory={(targetChartId, examId, patientName, timeZone) => void openPerioHistory(targetChartId, examId, patientName, timeZone)} {summaryStamp} />
+  <Chart bind:this={chartScreen} oncommandcontent={setCommandContent} onmenu={setMenu} {chartId} userId={sessionUserId} onback={() => leaveChart(false, true)} onrecall={() => leaveChart(true)} onopenchart={enterChart} onwithheld={bounceChart} onintent={requestIntent} onsignedout={handleScreenSignedOut} onopenperiohistory={(targetChartId, examId, patientName, timeZone) => void openPerioHistory(targetChartId, examId, patientName, timeZone)} {summaryStamp} />
 {:else if screen === 'day-book'}
   {#if officeWorkflowAlerts.length > 0}
     <div class="daybook-wf-alerts" role="alert" data-testid="daybook-workflow-alerts">
