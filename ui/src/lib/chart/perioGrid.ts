@@ -495,3 +495,141 @@ export function missingTeethInSpans(
   }
   return [...found].sort((left, right) => left - right);
 }
+
+export type PerioZoom = 'full' | 'ur' | 'ul' | 'll' | 'lr';
+
+export const PERIO_ZOOMS: readonly { id: PerioZoom; label: string }[] = [
+  { id: 'full', label: 'Full mouth' },
+  { id: 'ur', label: 'UR 1–8' },
+  { id: 'ul', label: 'UL 9–16' },
+  { id: 'll', label: 'LL 17–24' },
+  { id: 'lr', label: 'LR 25–32' },
+];
+
+export const PERIO_OVERLAY_LEGEND =
+  'Overlay: solid line = GM · dashed line = MGJ · vertical bars = PD (mm, bordered by threshold)';
+
+export function toothInZoom(tooth: number, zoom: PerioZoom): boolean {
+  if (zoom === 'full') return true;
+  if (zoom === 'ur') return tooth >= 1 && tooth <= 8;
+  if (zoom === 'ul') return tooth >= 9 && tooth <= 16;
+  if (zoom === 'll') return tooth >= 17 && tooth <= 24;
+  return tooth >= 25 && tooth <= 32;
+}
+
+export function perioLayoutForZoom(zoom: PerioZoom): readonly PerioArchLayout[] {
+  const full = perioLayout();
+  if (zoom === 'full') return full;
+  if (zoom === 'ur' || zoom === 'ul') {
+    const upper = full[0];
+    return [{ ...upper, teeth: upper.teeth.filter((tooth) => toothInZoom(tooth, zoom)) }];
+  }
+  const lower = full[1];
+  return [{ ...lower, teeth: lower.teeth.filter((tooth) => toothInZoom(tooth, zoom)) }];
+}
+
+export function perioFocusGridForLayout(
+  layout: readonly PerioArchLayout[],
+  missing: ReadonlySet<number>,
+): PerioFocusGrid {
+  const rows: PerioFocusGrid = [];
+  for (const arch of layout) {
+    for (const part of perioColumnRows(arch)) {
+      if (part.kind !== 'sites') continue;
+      const row: Array<PerioFocus | null> = [];
+      for (const tooth of arch.teeth) {
+        for (const site of siteOrder(tooth, part.band)) {
+          row.push(missing.has(tooth) ? null : { tooth, site });
+        }
+      }
+      rows.push(row);
+    }
+  }
+  return rows;
+}
+
+export type AnatomicalPdBar = {
+  site: PerioSiteName;
+  x: number;
+  width: number;
+  y: number;
+  height: number;
+  depthMm: number;
+  band: DepthBand;
+};
+
+export type AnatomicalToothOverlay = {
+  cejY: number;
+  bars: AnatomicalPdBar[];
+  gmPoints: string;
+  mgjPoints: string;
+};
+
+function parseFrameTop(viewBox: string): number {
+  const parts = viewBox.trim().split(/\s+/);
+  const parsed = Number(parts[1]);
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+function clamp(value: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, value));
+}
+
+export function anatomicalToothOverlay(
+  tooth: number,
+  arch: PerioArchName,
+  frame: PerioSilhouetteFrame,
+  cells: readonly PerioCell[],
+  missing: boolean,
+): AnatomicalToothOverlay | null {
+  if (missing || cells.length === 0) return null;
+  const y0 = parseFrameTop(frame.viewBox);
+  const yMin = y0 + 1;
+  const yMax = y0 + frame.height - 1;
+  const cejY = arch === 'upper' ? y0 + frame.height * 0.56 : y0 + frame.height * 0.44;
+  const apicalDir = arch === 'upper' ? -1 : 1;
+  const pxPerMm = (frame.height * 0.48) / 12;
+  const slotWidth = frame.width / cells.length;
+  const barWidth = Math.max(4, slotWidth * 0.42);
+
+  const bars: AnatomicalPdBar[] = [];
+  const gmCoords: string[] = [];
+  const mgjCoords: string[] = [];
+  let hasGmSignal = false;
+
+  cells.forEach((cell, index) => {
+    const cx = slotWidth * (index + 0.5);
+    const recession = cell.recessionMm ?? 0;
+    const gmY = clamp(cejY + apicalDir * recession * pxPerMm, yMin, yMax);
+    if (cell.recessionMm !== null || cell.depthMm !== null) {
+      hasGmSignal = true;
+      gmCoords.push(`${cx.toFixed(1)},${gmY.toFixed(1)}`);
+    }
+    if (cell.depthMm !== null && cell.depthMm > 0) {
+      const pdEndY = clamp(gmY + apicalDir * cell.depthMm * pxPerMm, yMin, yMax);
+      const top = Math.min(gmY, pdEndY);
+      const barH = Math.max(1.5, Math.abs(pdEndY - gmY));
+      bars.push({
+        site: cell.site,
+        x: cx - barWidth / 2,
+        width: barWidth,
+        y: top,
+        height: barH,
+        depthMm: cell.depthMm,
+        band: depthBand(cell.depthMm),
+      });
+    }
+    if (cell.mgjMm !== null) {
+      const mgjY = clamp(gmY + apicalDir * cell.mgjMm * pxPerMm, yMin, yMax);
+      mgjCoords.push(`${cx.toFixed(1)},${mgjY.toFixed(1)}`);
+    }
+  });
+
+  if (bars.length === 0 && !hasGmSignal && mgjCoords.length === 0) return null;
+  return {
+    cejY,
+    bars,
+    gmPoints: hasGmSignal && gmCoords.length > 0 ? gmCoords.join(' ') : '',
+    mgjPoints: mgjCoords.join(' '),
+  };
+}

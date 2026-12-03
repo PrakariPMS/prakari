@@ -22,7 +22,10 @@
     PERIO_CAL_FORMULA,
     PERIO_LEGEND_LEFT,
     PERIO_LEGEND_RIGHT,
+    PERIO_OVERLAY_LEGEND,
     PERIO_SECONDARY_LEGEND,
+    PERIO_ZOOMS,
+    anatomicalToothOverlay,
     carriedLegend,
     PENDING_NOTE,
     depthBand,
@@ -36,8 +39,8 @@
     perioCellLabel,
     perioRecessionLabel,
     perioColumnRows,
-    perioFocusGrid,
-    perioLayout,
+    perioFocusGridForLayout,
+    perioLayoutForZoom,
     perioSilhouetteFrames,
     signedMm,
     siteOrder,
@@ -48,6 +51,7 @@
     type PerioBand,
     type PerioFocusPlace,
     type PerioSiteName,
+    type PerioZoom,
   } from './perioGrid';
   import {
     PROBE_SCRIPTS,
@@ -86,6 +90,8 @@
     skipImplants?: boolean;
     alternateRecession?: boolean;
     probeScript?: ProbeScript;
+    zoom?: PerioZoom;
+    overlay?: boolean;
     reversed?: boolean;
     probeBlock?: string;
     printNotes?: readonly string[];
@@ -112,6 +118,8 @@
     skipImplants = false,
     alternateRecession = false,
     probeScript = { id: 'standard' },
+    zoom = $bindable<PerioZoom>('full'),
+    overlay = $bindable(false),
     reversed = $bindable(false),
     probeBlock = '',
     printNotes = [],
@@ -128,8 +136,8 @@
 
   const frames = perioSilhouetteFrames();
   const missing = $derived(new Set(absentTeeth));
-  const layout = perioLayout();
-  const focusGrid = $derived(perioFocusGrid(missing));
+  const layout = $derived(perioLayoutForZoom(zoom));
+  const focusGrid = $derived(perioFocusGridForLayout(layout, missing));
   let chosen = $state<PerioFocusPlace | null>(null);
 
   const active = $derived.by(() => {
@@ -568,6 +576,10 @@
   {@const drawing = drawn(tooth)}
   {@const frame = arch === 'upper' ? frames.upper : frames.lower}
   {@const mobility = missing.has(tooth) ? null : mobilityOf(mobilityRows, tooth)}
+  {@const buccalCells = siteOrder(tooth, 'buccal').map((site) =>
+    pendingCell(perioCell(tooth, site, missing, readings), pending.get(`${tooth}:${site}`)),
+  )}
+  {@const anatomical = overlay ? anatomicalToothOverlay(tooth, arch, frame, buccalCells, missing.has(tooth)) : null}
   <div class="face" class:lower={arch === 'lower'}>
     <div class="art" style:aspect-ratio="{frame.width} / {frame.height}">
       {#if drawing}
@@ -587,6 +599,43 @@
             <path class="groove" d={drawing.art.facialGrooves}></path>
           {/if}
           <path class="crown-line" d={drawing.art.crown}></path>
+          {#if anatomical}
+            <g class="anatomical-overlay" data-testid={`perio-overlay-${tooth}`}>
+              <line
+                x1="2"
+                y1={anatomical.cejY}
+                x2={frame.width - 2}
+                y2={anatomical.cejY}
+                class="overlay-cej"
+              ></line>
+              {#each anatomical.bars as bar (bar.site)}
+                <rect
+                  x={bar.x}
+                  y={bar.y}
+                  width={bar.width}
+                  height={bar.height}
+                  rx="1"
+                  class={`overlay-pd overlay-pd-${bar.band}`}
+                  data-testid={`perio-overlay-pd-${tooth}-${bar.site}`}
+                  data-depth={String(bar.depthMm)}
+                ></rect>
+              {/each}
+              {#if anatomical.gmPoints !== ''}
+                <polyline
+                  points={anatomical.gmPoints}
+                  class="overlay-gm"
+                  data-testid={`perio-overlay-gm-${tooth}`}
+                ></polyline>
+              {/if}
+              {#if anatomical.mgjPoints !== ''}
+                <polyline
+                  points={anatomical.mgjPoints}
+                  class="overlay-mgj"
+                  data-testid={`perio-overlay-mgj-${tooth}`}
+                ></polyline>
+              {/if}
+            </g>
+          {/if}
         </svg>
       {/if}
     </div>
@@ -608,13 +657,42 @@
 <div
   class="perio"
   class:readonly
+  class:quadrant-zoom={zoom !== 'full'}
   data-testid="perio-grid"
   data-readonly={readonly ? 'true' : 'false'}
   data-compare={compareOn !== null ? 'true' : 'false'}
   data-probe-script={probeScript.id}
+  data-zoom={zoom}
+  data-overlay={overlay ? 'true' : 'false'}
   aria-label="Perio"
   onfocusout={onGridFocusOut}
 >
+  <div class="view-bar" data-testid="perio-view-bar">
+    <div class="zoom-group" role="group" aria-label="Quadrant zoom">
+      {#each PERIO_ZOOMS as item (item.id)}
+        <button
+          type="button"
+          class="probe-bar-btn"
+          class:active-toggle={zoom === item.id}
+          data-testid={`perio-zoom-${item.id}`}
+          aria-pressed={zoom === item.id}
+          onclick={() => (zoom = item.id)}
+        >
+          {item.label}
+        </button>
+      {/each}
+    </div>
+    <button
+      type="button"
+      class="probe-bar-btn"
+      class:active-toggle={overlay}
+      data-testid="perio-overlay-toggle"
+      aria-pressed={overlay}
+      onclick={() => (overlay = !overlay)}
+    >
+      {overlay ? 'Hide anatomical overlay' : 'Anatomical overlay'}
+    </button>
+  </div>
   {#if !readonly}
     <div class="probe-bar" data-testid="perio-probe-bar">
       <label class="probe-script-control">
@@ -719,10 +797,13 @@
         {/each}
       </div>
     {/if}
-    {#if carriedFrom !== null}
-      <div class="legend carried-legend" data-testid="perio-carried-legend">{carriedLegend(carriedFrom)}</div>
-    {/if}
-  </div>
+        {#if carriedFrom !== null}
+          <div class="legend carried-legend" data-testid="perio-carried-legend">{carriedLegend(carriedFrom)}</div>
+        {/if}
+        {#if overlay}
+          <div class="legend overlay-legend" data-testid="perio-overlay-legend">{PERIO_OVERLAY_LEGEND}</div>
+        {/if}
+      </div>
   {#if surfaceObservations.length > 0}
     <div class="surface-observations" data-testid="perio-surface-observations" role="note">
       {#each surfaceObservations as obs (`${obs.tooth}-${obs.surface}`)}
@@ -826,6 +907,102 @@
     display: grid;
     grid-template-columns: 7rem repeat(16, minmax(0, 1fr));
     column-gap: 3px;
+  }
+
+  .perio.quadrant-zoom .legend-row,
+  .perio.quadrant-zoom .arch {
+    grid-template-columns: 7rem repeat(8, minmax(0, 1fr));
+    min-width: 0;
+  }
+
+  .perio.quadrant-zoom .legend[data-half='right'],
+  .perio.quadrant-zoom .legend[data-half='left'],
+  .perio.quadrant-zoom .secondary-legend,
+  .perio.quadrant-zoom .formula-legend,
+  .perio.quadrant-zoom .carried-legend,
+  .perio.quadrant-zoom .overlay-legend {
+    grid-column: 2 / 10;
+  }
+
+  .overlay-legend {
+    grid-column: 2 / 18;
+    grid-row: 4;
+  }
+
+  .view-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-2);
+    padding: var(--space-1) var(--space-2);
+    background: var(--surface);
+    border: 1px solid var(--hairline);
+    border-radius: var(--radius-card);
+    font-family: var(--font-ui);
+    font-size: var(--text-xs);
+    color: var(--ink);
+  }
+
+  .zoom-group {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-1);
+  }
+
+  .active-toggle {
+    border-color: var(--accent);
+    background: var(--accent-soft);
+    color: var(--accent-ink);
+    font-weight: 700;
+  }
+
+  .overlay-cej {
+    stroke: var(--muted);
+    stroke-width: 0.75;
+    stroke-dasharray: 2 2;
+    vector-effect: non-scaling-stroke;
+  }
+
+  .overlay-pd {
+    stroke-width: 1;
+    vector-effect: non-scaling-stroke;
+  }
+
+  .overlay-pd-neutral {
+    fill: var(--accent-soft);
+    stroke: var(--accent);
+  }
+
+  .overlay-pd-warn {
+    fill: var(--perio-warn);
+    stroke: var(--perio-warn-ink);
+    stroke-dasharray: 3 1.5;
+  }
+
+  .overlay-pd-alert {
+    fill: var(--perio-alert);
+    stroke: var(--perio-alert-ink);
+    stroke-width: 1.75;
+  }
+
+  .overlay-gm {
+    fill: none;
+    stroke: var(--ink);
+    stroke-width: 1.75;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    vector-effect: non-scaling-stroke;
+  }
+
+  .overlay-mgj {
+    fill: none;
+    stroke: var(--accent);
+    stroke-width: 1.5;
+    stroke-dasharray: 3 2;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    vector-effect: non-scaling-stroke;
   }
 
   .arch {
@@ -1487,8 +1664,38 @@
 
     .cell.probe-next::before,
     .probe-bar,
+    .view-bar,
     .custom-passes {
       display: none;
+    }
+
+    .perio[data-overlay='true'] .art {
+      display: block;
+    }
+
+    .overlay-pd-neutral {
+      fill: transparent;
+      stroke: currentColor;
+      stroke-width: 1;
+    }
+
+    .overlay-pd-warn {
+      fill: transparent;
+      stroke: currentColor;
+      stroke-width: 1.5;
+      stroke-dasharray: 3 1.5;
+    }
+
+    .overlay-pd-alert {
+      fill: currentColor;
+      stroke: currentColor;
+      stroke-width: 2;
+    }
+
+    .overlay-gm,
+    .overlay-mgj,
+    .overlay-cej {
+      stroke: currentColor;
     }
 
     .cell.band-warn,

@@ -1,10 +1,13 @@
 <script lang="ts">
   import type { PerioComparisonPayload } from '../api/types';
   import { shortDate } from '../time';
+  import { PERIO_ZOOMS, toothInZoom, type PerioZoom } from './perioGrid';
 
   type Props = {
     comparison: PerioComparisonPayload;
     open: boolean;
+    zoom?: PerioZoom;
+    onzoomchange?: (zoom: PerioZoom) => void;
     onclose?: () => void;
   };
 
@@ -25,18 +28,24 @@
   const PLOT_W = WIDTH - PAD_LEFT - PAD_RIGHT;
   const PLOT_H = HEIGHT - PAD_TOP - PAD_BOTTOM;
 
-  let { comparison, open, onclose }: Props = $props();
+  let { comparison, open, zoom = 'full', onzoomchange, onclose }: Props = $props();
 
   const previousDate = $derived(comparison.previous ? shortDate(comparison.previous.exam_on) : '');
   const currentDate = $derived(shortDate(comparison.exam_on));
 
-  const points = $derived.by((): GraphPoint[] => {
-    const measuredSites = comparison.sites.filter(
+  const measuredSites = $derived(
+    comparison.sites.filter(
       (site) =>
-        (site.depth_state === 'measured' && site.depth_mm !== null) ||
-        (site.previous_depth_state === 'measured' && site.previous_depth_mm !== null),
-    );
-    if (measuredSites.length <= MAX_SITE_POINTS) {
+        toothInZoom(site.tooth, zoom) &&
+        ((site.depth_state === 'measured' && site.depth_mm !== null) ||
+          (site.previous_depth_state === 'measured' && site.previous_depth_mm !== null)),
+    ),
+  );
+
+  const aggregatedByTooth = $derived(zoom === 'full' && measuredSites.length > MAX_SITE_POINTS);
+
+  const points = $derived.by((): GraphPoint[] => {
+    if (!aggregatedByTooth) {
       return measuredSites.map((site) => ({
         key: `${site.tooth}-${site.site}`,
         label: `${site.tooth}/${site.site}`,
@@ -66,6 +75,12 @@
         currentPd: avg(bucket.curr),
       }));
   });
+
+  const granularityLabel = $derived(
+    aggregatedByTooth
+      ? `Tooth means (${points.length} teeth · zoom to a quadrant for individual sites)`
+      : `Individual sites (${points.length})`,
+  );
 
   const maxPd = $derived.by(() => {
     let highest = 8;
@@ -144,19 +159,40 @@
   class="compare-graph"
   class:open
   data-testid="perio-compare-graph"
+  data-zoom={zoom}
+  data-granularity={aggregatedByTooth ? 'tooth-mean' : 'site'}
   aria-label={`Probing depth comparison graph in millimeters: ${previousDate} versus ${currentDate}`}
 >
   <div class="graph-head">
     <h2 class="graph-title">Probing depth (PD) comparison in millimeters (mm)</h2>
-    {#if onclose}
-      <button type="button" class="graph-close" data-testid="perio-compare-graph-close" onclick={onclose}>
-        Close <kbd>Esc</kbd>
-      </button>
-    {/if}
+    <div class="graph-controls">
+      {#if onzoomchange}
+        <div class="graph-zoom" role="group" aria-label="Graph quadrant zoom">
+          {#each PERIO_ZOOMS as item (item.id)}
+            <button
+              type="button"
+              class="graph-zoom-btn"
+              class:active={zoom === item.id}
+              data-testid={`perio-compare-zoom-${item.id}`}
+              aria-pressed={zoom === item.id}
+              onclick={() => onzoomchange(item.id)}
+            >
+              {item.label}
+            </button>
+          {/each}
+        </div>
+      {/if}
+      {#if onclose}
+        <button type="button" class="graph-close" data-testid="perio-compare-graph-close" onclick={onclose}>
+          Close <kbd>Esc</kbd>
+        </button>
+      {/if}
+    </div>
   </div>
 
   <div class="graph-legend" data-testid="perio-compare-graph-legend">
     <span class="legend-metric">Measure: <strong>PD (millimeters, mm)</strong></span>
+    <span class="legend-granularity" data-testid="perio-compare-granularity">{granularityLabel}</span>
     <span class="legend-item" data-testid="perio-compare-legend-previous">
       <svg class="legend-swatch" width="28" height="14" viewBox="0 0 28 14" aria-hidden="true">
         <line x1="2" y1="7" x2="26" y2="7" class="series-previous" stroke-dasharray="6 4"></line>
@@ -278,9 +314,47 @@
 
   .graph-head {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
     gap: var(--space-2);
+  }
+
+  .graph-controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-2);
+  }
+
+  .graph-zoom {
+    display: inline-flex;
+    flex-wrap: wrap;
+    gap: var(--space-1);
+  }
+
+  .graph-zoom-btn {
+    border: 1px solid var(--hairline);
+    border-radius: var(--radius-control);
+    background: var(--ground);
+    color: var(--ink);
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    padding: 2px var(--space-2);
+    cursor: pointer;
+  }
+
+  .graph-zoom-btn.active {
+    border-color: var(--accent);
+    background: var(--accent-soft);
+    color: var(--accent-ink);
+    font-weight: 700;
+  }
+
+  .legend-granularity {
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    color: var(--secondary);
   }
 
   .graph-title {
@@ -396,7 +470,8 @@
       color: currentColor;
     }
 
-    .graph-close {
+    .graph-close,
+    .graph-zoom {
       display: none;
     }
 
