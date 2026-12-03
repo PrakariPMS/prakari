@@ -111,6 +111,7 @@ mod unknown_fields;
 mod verifications;
 mod waitlist_policy;
 mod web_staging;
+mod workflow_lifecycles;
 mod worklist_batch;
 
 mod server_clock;

@@ -855,6 +855,12 @@ pub const NO_PATIENT_DATA_READS: &[&str] = &[
     "format_reconciliation_markdown",
     "write_reconciliation_reports",
     "hmac_sha256_hex",
+    "step_transition",
+    "step_allowed_actions",
+    "approval_transition",
+    "approval_allowed_actions",
+    "alert_transition",
+    "alert_allowed_actions",
 ];
 
 pub const AUTHENTICATION_OPERATIONS: &[&str] = &[

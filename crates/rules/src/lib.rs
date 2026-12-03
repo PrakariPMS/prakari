@@ -23,3 +23,5 @@ pub mod sql_names;
 pub mod task_lifecycle;
 pub mod visit_state;
 pub mod web_staging_lifecycle;
+pub mod workflow_rule_lifecycle;
+pub mod workflow_run_lifecycle;

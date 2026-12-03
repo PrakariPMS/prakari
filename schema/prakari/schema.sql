@@ -3744,3 +3744,213 @@ CREATE TABLE mcp_event_delivery (
 CREATE INDEX mcp_event_delivery_subscription ON mcp_event_delivery (subscription_id, delivery_state);
 CREATE INDEX mcp_event_delivery_cursor ON mcp_event_delivery (event_cursor);
 CREATE INDEX mcp_event_delivery_due ON mcp_event_delivery (delivery_state, next_attempt_at);
+
+CREATE TABLE workflow_setting (
+  practice_id    TEXT PRIMARY KEY REFERENCES practice (id),
+  global_paused  INTEGER NOT NULL DEFAULT 0 CHECK (global_paused IN (0, 1)),
+  paused_reason  TEXT CHECK (paused_reason IS NULL OR trim(paused_reason) <> ''),
+  paused_by      TEXT REFERENCES user (id),
+  paused_at      TEXT,
+  updated_at     TEXT NOT NULL CHECK (updated_at <> ''),
+  command_id     TEXT NOT NULL REFERENCES command (id),
+  CHECK ((global_paused = 0 AND paused_reason IS NULL AND paused_by IS NULL AND paused_at IS NULL)
+         OR (global_paused = 1 AND paused_by IS NOT NULL AND paused_at IS NOT NULL))
+) STRICT, WITHOUT ROWID;
+CREATE INDEX workflow_setting_paused_by ON workflow_setting (paused_by) WHERE paused_by IS NOT NULL;
+CREATE INDEX workflow_setting_command ON workflow_setting (command_id);
+
+CREATE TABLE workflow_rule (
+  id                     TEXT PRIMARY KEY,
+  practice_id            TEXT NOT NULL REFERENCES practice (id),
+  office_id              TEXT REFERENCES office (id),
+  slug                   TEXT NOT NULL CHECK (trim(slug) <> '' AND slug = trim(slug)),
+  name                   TEXT NOT NULL CHECK (trim(name) <> '' AND name = trim(name)),
+  description            TEXT CHECK (description IS NULL OR trim(description) <> ''),
+  status                 TEXT NOT NULL DEFAULT 'draft'
+                         CHECK (status IN ('draft', 'pending_approval', 'active', 'paused', 'archived')),
+  current_version_number INTEGER NOT NULL DEFAULT 1 CHECK (current_version_number >= 1),
+  active_version_number  INTEGER CHECK (active_version_number IS NULL OR active_version_number >= 1),
+  debounce_seconds       INTEGER NOT NULL DEFAULT 0 CHECK (debounce_seconds BETWEEN 0 AND 86400),
+  max_recursion_depth    INTEGER NOT NULL DEFAULT 3 CHECK (max_recursion_depth BETWEEN 1 AND 10),
+  created_by             TEXT NOT NULL REFERENCES user (id),
+  created_at             TEXT NOT NULL CHECK (created_at <> ''),
+  updated_at             TEXT NOT NULL CHECK (updated_at <> ''),
+  command_id             TEXT NOT NULL REFERENCES command (id),
+  UNIQUE (practice_id, slug),
+  CHECK (status <> 'active' OR active_version_number IS NOT NULL)
+) STRICT, WITHOUT ROWID;
+CREATE INDEX workflow_rule_practice ON workflow_rule (practice_id);
+CREATE INDEX workflow_rule_office ON workflow_rule (office_id);
+CREATE INDEX workflow_rule_created_by ON workflow_rule (created_by);
+CREATE INDEX workflow_rule_command ON workflow_rule (command_id);
+
+CREATE TRIGGER workflow_rule_no_delete
+BEFORE DELETE ON workflow_rule
+BEGIN
+  SELECT RAISE(ABORT, 'workflow rule cannot be deleted');
+END;
+
+CREATE TABLE workflow_rule_version (
+  id              TEXT PRIMARY KEY,
+  rule_id         TEXT NOT NULL REFERENCES workflow_rule (id),
+  version_number  INTEGER NOT NULL CHECK (version_number >= 1),
+  trigger_kind    TEXT NOT NULL CHECK (trigger_kind IN ('domain_event', 'schedule')),
+  trigger_json    TEXT NOT NULL CHECK (json_valid(trigger_json) AND json_type(trigger_json) = 'object'),
+  criteria_json   TEXT NOT NULL CHECK (json_valid(criteria_json) AND json_type(criteria_json) = 'object'),
+  actions_json    TEXT NOT NULL CHECK (json_valid(actions_json) AND json_type(actions_json) = 'array'),
+  authored_by     TEXT NOT NULL REFERENCES user (id),
+  approved_by     TEXT REFERENCES user (id),
+  created_at      TEXT NOT NULL CHECK (created_at <> ''),
+  command_id      TEXT NOT NULL REFERENCES command (id),
+  UNIQUE (rule_id, version_number)
+) STRICT, WITHOUT ROWID;
+CREATE INDEX workflow_rule_version_rule ON workflow_rule_version (rule_id, version_number);
+CREATE INDEX workflow_rule_version_authored_by ON workflow_rule_version (authored_by);
+CREATE INDEX workflow_rule_version_approved_by ON workflow_rule_version (approved_by) WHERE approved_by IS NOT NULL;
+CREATE INDEX workflow_rule_version_command ON workflow_rule_version (command_id);
+
+CREATE TRIGGER workflow_rule_version_no_update
+BEFORE UPDATE ON workflow_rule_version
+BEGIN
+  SELECT RAISE(ABORT, 'workflow rule version is immutable');
+END;
+
+CREATE TRIGGER workflow_rule_version_no_delete
+BEFORE DELETE ON workflow_rule_version
+BEGIN
+  SELECT RAISE(ABORT, 'workflow rule version is immutable');
+END;
+
+CREATE TABLE workflow_run (
+  id                TEXT PRIMARY KEY,
+  rule_id           TEXT NOT NULL REFERENCES workflow_rule (id),
+  rule_version_id   TEXT NOT NULL REFERENCES workflow_rule_version (id),
+  office_id         TEXT REFERENCES office (id),
+  patient_id        TEXT REFERENCES patient (id),
+  trigger_event_id  TEXT CHECK (trigger_event_id IS NULL OR trim(trigger_event_id) <> ''),
+  trigger_cursor    INTEGER REFERENCES domain_event (cursor),
+  dedupe_key        TEXT NOT NULL CHECK (dedupe_key <> ''),
+  recursion_depth   INTEGER NOT NULL DEFAULT 0 CHECK (recursion_depth >= 0),
+  status            TEXT NOT NULL
+                    CHECK (status IN ('pending', 'running', 'waiting_delay', 'awaiting_approval', 'completed', 'skipped', 'failed', 'cancelled')),
+  trace_json        TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(trace_json) AND json_type(trace_json) = 'object'),
+  error_message     TEXT CHECK (error_message IS NULL OR trim(error_message) <> ''),
+  next_resume_at    TEXT,
+  started_at        TEXT NOT NULL CHECK (started_at <> ''),
+  finished_at       TEXT,
+  command_id        TEXT REFERENCES command (id),
+  UNIQUE (rule_version_id, dedupe_key)
+) STRICT, WITHOUT ROWID;
+CREATE INDEX workflow_run_rule ON workflow_run (rule_id);
+CREATE INDEX workflow_run_version ON workflow_run (rule_version_id);
+CREATE INDEX workflow_run_office ON workflow_run (office_id);
+CREATE INDEX workflow_run_patient ON workflow_run (patient_id);
+CREATE INDEX workflow_run_trigger_cursor ON workflow_run (trigger_cursor) WHERE trigger_cursor IS NOT NULL;
+CREATE INDEX workflow_run_command ON workflow_run (command_id) WHERE command_id IS NOT NULL;
+CREATE INDEX workflow_run_status_resume ON workflow_run (status, next_resume_at);
+
+CREATE TRIGGER workflow_run_no_delete
+BEFORE DELETE ON workflow_run
+BEGIN
+  SELECT RAISE(ABORT, 'workflow run cannot be deleted');
+END;
+
+CREATE TABLE workflow_step (
+  id                   TEXT PRIMARY KEY,
+  run_id               TEXT NOT NULL REFERENCES workflow_run (id),
+  step_index           INTEGER NOT NULL CHECK (step_index >= 0),
+  action_kind          TEXT NOT NULL
+                       CHECK (action_kind IN ('in_app_alert', 'create_staff_task', 'queue_patient_message', 'generate_document', 'propose_record_write')),
+  status               TEXT NOT NULL
+                       CHECK (status IN ('pending', 'completed', 'skipped', 'failed', 'cancelled')),
+  attempts             INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0),
+  max_attempts         INTEGER NOT NULL DEFAULT 3 CHECK (max_attempts BETWEEN 1 AND 10),
+  delay_until          TEXT,
+  input_json           TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(input_json) AND json_type(input_json) = 'object'),
+  output_json          TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(output_json) AND json_type(output_json) = 'object'),
+  error_message        TEXT CHECK (error_message IS NULL OR trim(error_message) <> ''),
+  idempotency_key      TEXT NOT NULL CHECK (idempotency_key <> ''),
+  executed_command_id  TEXT REFERENCES command (id),
+  updated_at           TEXT NOT NULL CHECK (updated_at <> ''),
+  UNIQUE (run_id, step_index),
+  UNIQUE (idempotency_key)
+) STRICT, WITHOUT ROWID;
+CREATE INDEX workflow_step_run ON workflow_step (run_id, step_index);
+CREATE INDEX workflow_step_executed_command ON workflow_step (executed_command_id) WHERE executed_command_id IS NOT NULL;
+CREATE INDEX workflow_step_due ON workflow_step (status, delay_until);
+
+CREATE TRIGGER workflow_step_no_delete
+BEFORE DELETE ON workflow_step
+BEGIN
+  SELECT RAISE(ABORT, 'workflow step cannot be deleted');
+END;
+
+CREATE TABLE workflow_approval (
+  id                     TEXT PRIMARY KEY,
+  run_id                 TEXT NOT NULL REFERENCES workflow_run (id),
+  step_id                TEXT NOT NULL REFERENCES workflow_step (id),
+  rule_id                TEXT NOT NULL REFERENCES workflow_rule (id),
+  office_id              TEXT REFERENCES office (id),
+  patient_id             TEXT REFERENCES patient (id),
+  proposed_action        TEXT NOT NULL CHECK (trim(proposed_action) <> ''),
+  proposed_payload_json  TEXT NOT NULL CHECK (json_valid(proposed_payload_json) AND json_type(proposed_payload_json) = 'object'),
+  summary                TEXT NOT NULL CHECK (trim(summary) <> ''),
+  status                 TEXT NOT NULL DEFAULT 'pending'
+                         CHECK (status IN ('pending', 'approved', 'rejected', 'expired')),
+  requested_at           TEXT NOT NULL CHECK (requested_at <> ''),
+  decided_by             TEXT REFERENCES user (id),
+  decided_at             TEXT,
+  decision_note          TEXT CHECK (decision_note IS NULL OR trim(decision_note) <> ''),
+  executed_command_id    TEXT REFERENCES command (id),
+  CHECK ((status IN ('approved', 'rejected')) = (decided_by IS NOT NULL)),
+  CHECK ((status IN ('approved', 'rejected')) = (decided_at IS NOT NULL))
+) STRICT, WITHOUT ROWID;
+CREATE INDEX workflow_approval_run ON workflow_approval (run_id);
+CREATE INDEX workflow_approval_step ON workflow_approval (step_id);
+CREATE INDEX workflow_approval_rule ON workflow_approval (rule_id);
+CREATE INDEX workflow_approval_office ON workflow_approval (office_id);
+CREATE INDEX workflow_approval_patient ON workflow_approval (patient_id);
+CREATE INDEX workflow_approval_decided_by ON workflow_approval (decided_by) WHERE decided_by IS NOT NULL;
+CREATE INDEX workflow_approval_executed_command ON workflow_approval (executed_command_id) WHERE executed_command_id IS NOT NULL;
+CREATE INDEX workflow_approval_status ON workflow_approval (status, requested_at);
+
+CREATE TRIGGER workflow_approval_no_delete
+BEFORE DELETE ON workflow_approval
+BEGIN
+  SELECT RAISE(ABORT, 'workflow approval cannot be deleted');
+END;
+
+CREATE TABLE workflow_in_app_alert (
+  id                   TEXT PRIMARY KEY,
+  rule_id              TEXT NOT NULL REFERENCES workflow_rule (id),
+  run_id               TEXT NOT NULL REFERENCES workflow_run (id),
+  office_id            TEXT REFERENCES office (id),
+  patient_id           TEXT REFERENCES patient (id),
+  appointment_id       TEXT REFERENCES appointment (id),
+  severity             TEXT NOT NULL CHECK (severity IN ('fyi', 'important', 'urgent')),
+  title                TEXT NOT NULL CHECK (trim(title) <> ''),
+  body                 TEXT NOT NULL CHECK (trim(body) <> ''),
+  status               TEXT NOT NULL DEFAULT 'active'
+                       CHECK (status IN ('active', 'acknowledged', 'dismissed')),
+  created_at           TEXT NOT NULL CHECK (created_at <> ''),
+  acknowledged_by      TEXT REFERENCES user (id),
+  acknowledged_at      TEXT,
+  acknowledgment_note  TEXT CHECK (acknowledgment_note IS NULL OR trim(acknowledgment_note) <> ''),
+  command_id           TEXT REFERENCES command (id),
+  CHECK ((status = 'active') = (acknowledged_by IS NULL)),
+  CHECK ((status = 'active') = (acknowledged_at IS NULL))
+) STRICT, WITHOUT ROWID;
+CREATE INDEX workflow_in_app_alert_rule ON workflow_in_app_alert (rule_id);
+CREATE INDEX workflow_in_app_alert_run ON workflow_in_app_alert (run_id);
+CREATE INDEX workflow_in_app_alert_office ON workflow_in_app_alert (office_id);
+CREATE INDEX workflow_in_app_alert_patient ON workflow_in_app_alert (patient_id);
+CREATE INDEX workflow_in_app_alert_appointment ON workflow_in_app_alert (appointment_id) WHERE appointment_id IS NOT NULL;
+CREATE INDEX workflow_in_app_alert_acknowledged_by ON workflow_in_app_alert (acknowledged_by) WHERE acknowledged_by IS NOT NULL;
+CREATE INDEX workflow_in_app_alert_command ON workflow_in_app_alert (command_id) WHERE command_id IS NOT NULL;
+CREATE INDEX workflow_in_app_alert_active ON workflow_in_app_alert (patient_id, status);
+
+CREATE TRIGGER workflow_in_app_alert_no_delete
+BEFORE DELETE ON workflow_in_app_alert
+BEGIN
+  SELECT RAISE(ABORT, 'workflow in-app alert cannot be deleted');
+END;
