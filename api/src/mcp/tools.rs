@@ -90,7 +90,7 @@ fn write_annotations() -> McpToolAnnotations {
 }
 
 pub fn registered_tools() -> Vec<RegisteredTool> {
-    vec![
+    let mut tools = vec![
         RegisteredTool {
             spec: McpToolSpec {
                 name: "find_recall_candidates",
@@ -372,7 +372,9 @@ pub fn registered_tools() -> Vec<RegisteredTool> {
             required: &[Permission::MoneyAdjust],
             writes: true,
         },
-    ]
+    ];
+    tools.extend(crate::mcp::workflow_tools::registered_workflow_tools());
+    tools
 }
 
 #[derive(Deserialize)]
@@ -543,9 +545,16 @@ pub fn execute_tool(
         "prepare_claim_submission" => run_prepare_claim_submission(db, client, args_value),
         "create_sales_tax_adjustment" => run_patient_adjustment(db, client, args_value, true),
         "create_discount_plan_adjustment" => run_patient_adjustment(db, client, args_value, false),
-        _ => Err(ToolCallError::InvalidParams(format!(
-            "Unknown MCP tool '{tool_name}'."
-        ))),
+        other => {
+            if let Some(res) =
+                crate::mcp::workflow_tools::execute_workflow_tool(db, client, other, args_value)
+            {
+                return res;
+            }
+            Err(ToolCallError::InvalidParams(format!(
+                "Unknown MCP tool '{tool_name}'."
+            )))
+        }
     }
 }
 

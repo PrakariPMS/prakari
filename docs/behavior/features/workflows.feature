@@ -15,3 +15,10 @@ Feature: Deterministic workflow rules, dry-run preview, explainability, and in-a
     When the patient's appointment is marked arrived
     Then a deterministic in-app alert banner displays immediately without any external LLM call
     And staff can acknowledge the alert and inspect the full explainability trace in Run History
+
+  @W24-03
+  Scenario: MCP agent drafts, validates, previews, and stages a workflow rule for human approval without direct activation
+    Given an MCP client scoped to setup.office
+    When the agent lists recipes, validates a draft spec, runs a zero-write dry-run preview, and calls propose_workflow_rule_version
+    Then direct activation over MCP is refused and the rule is staged in pending_approval with its preview summary
+    And live events do not fire the rule until an authorized human approves and activates it, after which runs are inspectable via MCP

@@ -29,6 +29,7 @@ mod managed_backup;
 mod mcp;
 mod mcp_events;
 mod mcp_tools;
+mod mcp_workflow_authoring;
 mod migrations;
 mod money;
 mod network_fees;

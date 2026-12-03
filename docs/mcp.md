@@ -56,6 +56,10 @@ All MCP tools follow five invariants:
 | `calculate_treatment_estimate` | `estimates::patient_estimate` | `chart.view` (`patient.view` for coverage amounts/basis) |
 | `find_openings` | `schedule::booking_openings` | `schedule.view` |
 | `list_daily_exceptions` | `exceptions::daily_exceptions` | `schedule.view` (per-category permissions applied inside core) |
+| `list_workflow_recipes` | Workflow schema & recipe catalog | `setup.office` |
+| `validate_workflow_rule_draft` | `workflows::criteria::validate_rule_spec` | `setup.office` |
+| `preview_workflow_rule_draft` | `workflows::preview::preview_workflow_rule` | `setup.office` |
+| `inspect_workflow_runs` | `workflows::list_workflow_runs` / `workflows::get_workflow_run` | `setup.office` |
 
 ### Write tools (all require `idempotency_key`, live non-sandbox token)
 
@@ -68,6 +72,7 @@ All MCP tools follow five invariants:
 | `prepare_claim_submission` | `claims::stored_claim` + `claims::scrub` (+ optional `claims::attach_claim_documents`) | `claim.prepare` |
 | `create_sales_tax_adjustment` | `adjustments::post_patient_adjustment` (charge adjustment) | `money.adjust` (at target `office_id`) |
 | `create_discount_plan_adjustment` | `adjustments::post_patient_adjustment` (credit/courtesy adjustment) | `money.adjust` (at target `office_id`) |
+| `propose_workflow_rule_version` | `workflows::preview_workflow_rule` + `workflows::create_workflow_rule_draft` / `save_workflow_rule_version` (+ optional `submit_rule_for_approval`); **refuses direct activation** (`mcp_direct_activation_forbidden`) | `setup.office` |
 
 ### Error taxonomy
 

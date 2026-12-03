@@ -3,6 +3,7 @@ pub mod events;
 pub mod protocol;
 pub mod stdio;
 pub mod tools;
+pub mod workflow_tools;
 
 use axum::Json;
 use axum::extract::State;
