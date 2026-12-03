@@ -122,8 +122,8 @@ use self::hosted_replication::read_hosted_replication_status;
 use self::hours::post_hours;
 use self::integrations::{
     post_api_client, post_pause_integration, post_rerun_integration, post_resume_integration,
-    post_revoke_api_client, put_outbound_messaging_pause, read_api_clients, read_integrations,
-    read_outbound_messaging_pause,
+    post_revoke_api_client, put_outbound_messaging_pause, read_api_clients,
+    read_diagnostics_snapshot, read_integrations, read_outbound_messaging_pause,
 };
 use self::lab_cases::{post_lab_case_patient_contact, post_lab_case_try_in};
 use self::labs::{post_lab, read_labs};
@@ -230,6 +230,7 @@ pub struct AppState {
     peer_override: Option<PeerOverride>,
     tls: Option<TlsRuntime>,
     hosted_replication: Option<HostedReplicationMonitor>,
+    started_at: std::time::Instant,
 }
 
 impl AppState {
@@ -249,6 +250,7 @@ impl AppState {
             peer_override: None,
             tls: None,
             hosted_replication: None,
+            started_at: std::time::Instant::now(),
         }
     }
 
@@ -270,6 +272,14 @@ impl AppState {
     pub fn with_hosted_replication(mut self, monitor: HostedReplicationMonitor) -> Self {
         self.hosted_replication = Some(monitor);
         self
+    }
+
+    pub(crate) fn uptime_seconds(&self) -> u64 {
+        self.started_at.elapsed().as_secs()
+    }
+
+    pub(crate) fn hosted_replication_configured(&self) -> bool {
+        self.hosted_replication.is_some()
     }
 }
 
@@ -801,6 +811,7 @@ pub fn router(state: AppState, ui_directory: Option<PathBuf>) -> Router {
             "/messaging/outbound-pause",
             get(read_outbound_messaging_pause).put(put_outbound_messaging_pause),
         )
+        .route("/diagnostics/snapshot", get(read_diagnostics_snapshot))
         .route(
             "/integrations/{integration_id}/rerun",
             post(post_rerun_integration),
@@ -837,7 +848,7 @@ pub fn router(state: AppState, ui_directory: Option<PathBuf>) -> Router {
     }
 }
 
-const ROUTES_WITH_QUERY_STRUCT: [&str; 42] = [
+const ROUTES_WITH_QUERY_STRUCT: [&str; 43] = [
     "/api/permissions",
     "/api/people",
     "/api/persons",
@@ -880,6 +891,7 @@ const ROUTES_WITH_QUERY_STRUCT: [&str; 42] = [
     "/api/workflows/runs",
     "/api/workflows/approvals",
     "/api/workflows/alerts",
+    "/api/diagnostics/snapshot",
 ];
 
 fn refuse_undeclared_queries(routes: Router) -> Router {

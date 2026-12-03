@@ -37,7 +37,7 @@ use crate::tls::acme::{compute_expiry_warning, days_until_expiry};
 use crate::tls::rebind::{DnsLookup, RebindCheck, SystemAndDohLookup, check_dns_rebind};
 use crate::tls::storage::{TlsStorage, default_tls_dir};
 
-pub const USAGE: &str = "usage:\n  prakari-admin accept-clock --db <file>\n  prakari-admin set-password --db <file> --login <login>\n  prakari-admin create-user --db <file> --login <login> --name <name> --template <template key> [--office <office id>]\n  prakari-admin deactivate-user --db <file> --login <login>\n  prakari-admin reactivate-user --db <file> --login <login>\n  prakari-admin operatory-hide --db <file> (--operatory <id> | --operatory-name <name>) [--on YYYY-MM-DD]\n  prakari-admin operatory-unhide --db <file> (--operatory <id> | --operatory-name <name>)\n  prakari-admin operatory-kind --db <file> (--operatory <id> | --operatory-name <name>) --kind chair|note_lane\n  prakari-admin provider-hide --db <file> (--provider <id> | --provider-name <name>) [--on YYYY-MM-DD]\n  prakari-admin provider-unhide --db <file> (--provider <id> | --provider-name <name>)\n  prakari-admin provider-role --db <file> (--provider <id> | --provider-name <name>) --role dentist|hygienist|none\n  prakari-admin appointment-type-booking --db <file> (--appointment-type <id> | --appointment-type-name <name>) [--role dentist|hygienist] [--default-minutes <n>] [--exam-minutes <n>]\n  prakari-admin appointment-type-emergency --db <file> (--appointment-type <id> | --appointment-type-name <name>) --emergency yes|no\n  prakari-admin appointment-type-code --db <file> (--appointment-type <id> | --appointment-type-name <name>) (--code <code> | --clear)\n  prakari-admin appointment-type-operatory --db <file> (--appointment-type <id> | --appointment-type-name <name>) (--operatory <id> | --operatory-name <name>) [--remove]\n  prakari-admin office-production-goal --db <file> [--office <id> | --office-name <name>] (--cents <n> | --clear)\n  prakari-admin lab --db <file> --name <name> --turnaround-days <n> [--phone <phone>]\n  prakari-admin holiday --db <file> --on YYYY-MM-DD (--name <name> | --remove)\n  prakari-admin hours --db <file> [--office <id> | --office-name <name>] [--provider <id> | --provider-name <name> | --operatory <id> | --operatory-name <name>] --from YYYY-MM-DD (--weeks <weeks> | --practice-hours)\n  prakari-admin hours --db <file> [--office <id> | --office-name <name>] --no-schedule-from YYYY-MM-DD\n  prakari-admin backup --db <file> --to <folder or file>\n  prakari-admin restore --db <file> --from <copy>\n  prakari-admin import --db <new file> --from <bundle folder> [--reconcile]\n  prakari-admin reconcile --db <file> --from <bundle folder>\n  prakari-admin export --db <file> --to <new or empty folder> [--share <document folder>]\n  prakari-admin tls status (--tls-dir <dir> | --db <file>)\n  prakari-admin tls check-rebind (--tls-dir <dir> | --db <file>) [--expected-ip <ip>]\n  prakari-admin hosted litestream-config --data-dir <dir> --bucket <bucket> --region <region> --kms-key <key> --out <yaml> [--sync-interval <seconds>]\n  prakari-admin hosted check-pitr --db <restored.sqlite>\n  prakari-admin managed-backup init-keys --keys-dir <dir> --practice-id <id> --practice-name <name> [--pdf <file>] [--rotate]\n  prakari-admin managed-backup backup-db --db <file> --keys <file> --bucket-dir <dir>\n  prakari-admin managed-backup restore-db --db <file> --bucket-dir <dir> --object <key> --db-key <age-secret-key>\n  prakari-admin managed-backup backup-images --share <dir> --keys <file> --bucket-dir <dir>\n  prakari-admin managed-backup restore-images --practice-id <id> --to <dir> --bucket-dir <dir> --image-password <password> [--snapshot <id|latest>]\nset-password and create-user read the password from standard input, one line.\nappointment-type-booking does not read a password; an omitted --role, --default-minutes, or --exam-minutes clears that field.\nappointment-type-emergency does not read a password; --emergency yes flags the type as an emergency and --emergency no clears it.\nappointment-type-code does not read a password; --code sets the type's procedure code by code text and --clear stores none.\nappointment-type-operatory does not read a password; it lets the type be booked in that chair and, once a type has any chair, in no other. --remove takes the chair away again, and a type with no chairs set can be booked in any chair. Visits already booked stay where they are.\noffice-production-goal does not read a password; --cents sets the daily goal in cents and --clear stores no goal.\nlab does not read a password; it creates or updates the lab with that name, and omitting --phone clears the phone.\nholiday does not read a password; --name stores or renames the holiday on --on and --remove deletes it.\nprovider-role does not read a password; --role none clears the role.\nhours sets the practice schedule (no provider or operatory given), one operatory's hours, or one provider's own hours, from --from on; the office is optional when the file has one office. --weeks gives one to eight weeks separated by /, the first week starting on --from, repeating after the last. A week is groups separated by ;, each group is days then hours: days are Mon Tue Wed Thu Fri Sat Sun, listed with commas or as a span like Mon-Wed (Monday first), hours are 09:00-12:00 ranges joined with commas; a later week that is just off is a week with no hours. The first week must have days. Example, week 1 Mon Tue Wed and week 2 Wed Thu Fri, 9 to 5: --weeks \"Mon-Wed 09:00-17:00 / Wed-Fri 09:00-17:00\". A provider or operatory with --practice-hours goes back to the practice schedule from --from. --no-schedule-from DATE, for the practice schedule only, leaves the practice with no schedule from that date. hours prints the visits now outside the hours as a count per date; no patient is named. Week 1 is the seven days beginning on --from, so the weekdays in the example describe a Monday-to-Friday rotation only when --from is the first day of the practice's week: with --from 2026-11-09, a Monday, it opens Monday to Wednesday that week and Wednesday to Friday the next, while --from 2026-11-11, a Wednesday, makes week 1 Wednesday to Tuesday, so it opens Wednesday and then Monday to Friday. A range cannot end at 24:00, so a day that runs to midnight cannot be written. --provider-name and --operatory-name look only at the chosen office. A week of only off is refused: use --practice-hours or --no-schedule-from instead.\nrestore refuses while prakari-server is running and keeps the replaced file beside the database.\nimport validates a versioned interchange bundle, creates a new database file, and writes <db>.exceptions.tsv beside it; it refuses if --db already exists.\nexport writes prakari.sqlite (a checked copy of the database), dictionary.md (every table and column), documents.tsv (one row per stored document) and reconciliation.txt into the folder, with the document files under documents/ read from --share. It refuses a folder that is not empty, writes everything it can and then exits non-zero naming any document file it cannot find, cannot copy, whose path is unsafe (absolute or containing ..) or whose checksum differs, and exits non-zero if any count or the accounts receivable total differs between the database and its copy. Like backup, it opens the live file read-only, never changes it, and runs while the server is running; it refuses a file at another schema version.\nWhile prakari-server is running, write commands go through its admin channel (<db>.admin); backup reads the file read-only.";
+pub const USAGE: &str = "usage:\n  prakari-admin accept-clock --db <file>\n  prakari-admin set-password --db <file> --login <login>\n  prakari-admin create-user --db <file> --login <login> --name <name> --template <template key> [--office <office id>]\n  prakari-admin deactivate-user --db <file> --login <login>\n  prakari-admin reactivate-user --db <file> --login <login>\n  prakari-admin operatory-hide --db <file> (--operatory <id> | --operatory-name <name>) [--on YYYY-MM-DD]\n  prakari-admin operatory-unhide --db <file> (--operatory <id> | --operatory-name <name>)\n  prakari-admin operatory-kind --db <file> (--operatory <id> | --operatory-name <name>) --kind chair|note_lane\n  prakari-admin provider-hide --db <file> (--provider <id> | --provider-name <name>) [--on YYYY-MM-DD]\n  prakari-admin provider-unhide --db <file> (--provider <id> | --provider-name <name>)\n  prakari-admin provider-role --db <file> (--provider <id> | --provider-name <name>) --role dentist|hygienist|none\n  prakari-admin appointment-type-booking --db <file> (--appointment-type <id> | --appointment-type-name <name>) [--role dentist|hygienist] [--default-minutes <n>] [--exam-minutes <n>]\n  prakari-admin appointment-type-emergency --db <file> (--appointment-type <id> | --appointment-type-name <name>) --emergency yes|no\n  prakari-admin appointment-type-code --db <file> (--appointment-type <id> | --appointment-type-name <name>) (--code <code> | --clear)\n  prakari-admin appointment-type-operatory --db <file> (--appointment-type <id> | --appointment-type-name <name>) (--operatory <id> | --operatory-name <name>) [--remove]\n  prakari-admin office-production-goal --db <file> [--office <id> | --office-name <name>] (--cents <n> | --clear)\n  prakari-admin lab --db <file> --name <name> --turnaround-days <n> [--phone <phone>]\n  prakari-admin holiday --db <file> --on YYYY-MM-DD (--name <name> | --remove)\n  prakari-admin hours --db <file> [--office <id> | --office-name <name>] [--provider <id> | --provider-name <name> | --operatory <id> | --operatory-name <name>] --from YYYY-MM-DD (--weeks <weeks> | --practice-hours)\n  prakari-admin hours --db <file> [--office <id> | --office-name <name>] --no-schedule-from YYYY-MM-DD\n  prakari-admin backup --db <file> --to <folder or file>\n  prakari-admin restore --db <file> --from <copy>\n  prakari-admin import --db <new file> --from <bundle folder> [--reconcile]\n  prakari-admin reconcile --db <file> --from <bundle folder>\n  prakari-admin export --db <file> --to <new or empty folder> [--share <document folder>]\n  prakari-admin diagnostics --db <file> [--share <document folder>] [--format json|markdown]\n  prakari-admin tls status (--tls-dir <dir> | --db <file>)\n  prakari-admin tls check-rebind (--tls-dir <dir> | --db <file>) [--expected-ip <ip>]\n  prakari-admin hosted litestream-config --data-dir <dir> --bucket <bucket> --region <region> --kms-key <key> --out <yaml> [--sync-interval <seconds>]\n  prakari-admin hosted check-pitr --db <restored.sqlite>\n  prakari-admin managed-backup init-keys --keys-dir <dir> --practice-id <id> --practice-name <name> [--pdf <file>] [--rotate]\n  prakari-admin managed-backup backup-db --db <file> --keys <file> --bucket-dir <dir>\n  prakari-admin managed-backup restore-db --db <file> --bucket-dir <dir> --object <key> --db-key <age-secret-key>\n  prakari-admin managed-backup backup-images --share <dir> --keys <file> --bucket-dir <dir>\n  prakari-admin managed-backup restore-images --practice-id <id> --to <dir> --bucket-dir <dir> --image-password <password> [--snapshot <id|latest>]\nset-password and create-user read the password from standard input, one line.\nappointment-type-booking does not read a password; an omitted --role, --default-minutes, or --exam-minutes clears that field.\nappointment-type-emergency does not read a password; --emergency yes flags the type as an emergency and --emergency no clears it.\nappointment-type-code does not read a password; --code sets the type's procedure code by code text and --clear stores none.\nappointment-type-operatory does not read a password; it lets the type be booked in that chair and, once a type has any chair, in no other. --remove takes the chair away again, and a type with no chairs set can be booked in any chair. Visits already booked stay where they are.\noffice-production-goal does not read a password; --cents sets the daily goal in cents and --clear stores no goal.\nlab does not read a password; it creates or updates the lab with that name, and omitting --phone clears the phone.\nholiday does not read a password; --name stores or renames the holiday on --on and --remove deletes it.\nprovider-role does not read a password; --role none clears the role.\nhours sets the practice schedule (no provider or operatory given), one operatory's hours, or one provider's own hours, from --from on; the office is optional when the file has one office. --weeks gives one to eight weeks separated by /, the first week starting on --from, repeating after the last. A week is groups separated by ;, each group is days then hours: days are Mon Tue Wed Thu Fri Sat Sun, listed with commas or as a span like Mon-Wed (Monday first), hours are 09:00-12:00 ranges joined with commas; a later week that is just off is a week with no hours. The first week must have days. Example, week 1 Mon Tue Wed and week 2 Wed Thu Fri, 9 to 5: --weeks \"Mon-Wed 09:00-17:00 / Wed-Fri 09:00-17:00\". A provider or operatory with --practice-hours goes back to the practice schedule from --from. --no-schedule-from DATE, for the practice schedule only, leaves the practice with no schedule from that date. hours prints the visits now outside the hours as a count per date; no patient is named. Week 1 is the seven days beginning on --from, so the weekdays in the example describe a Monday-to-Friday rotation only when --from is the first day of the practice's week: with --from 2026-11-09, a Monday, it opens Monday to Wednesday that week and Wednesday to Friday the next, while --from 2026-11-11, a Wednesday, makes week 1 Wednesday to Tuesday, so it opens Wednesday and then Monday to Friday. A range cannot end at 24:00, so a day that runs to midnight cannot be written. --provider-name and --operatory-name look only at the chosen office. A week of only off is refused: use --practice-hours or --no-schedule-from instead.\nrestore refuses while prakari-server is running and keeps the replaced file beside the database.\nimport validates a versioned interchange bundle, creates a new database file, and writes <db>.exceptions.tsv beside it; it refuses if --db already exists.\nexport writes prakari.sqlite (a checked copy of the database), dictionary.md (every table and column), documents.tsv (one row per stored document) and reconciliation.txt into the folder, with the document files under documents/ read from --share. It refuses a folder that is not empty, writes everything it can and then exits non-zero naming any document file it cannot find, cannot copy, whose path is unsafe (absolute or containing ..) or whose checksum differs, and exits non-zero if any count or the accounts receivable total differs between the database and its copy. Like backup, it opens the live file read-only, never changes it, and runs while the server is running; it refuses a file at another schema version.\nWhile prakari-server is running, write commands go through its admin channel (<db>.admin); backup reads the file read-only.";
 
 const DATABASE_FLAG: &str = "--db";
 const LOGIN_FLAG: &str = "--login";
@@ -84,6 +84,8 @@ const RESTORE_COMMAND: &str = "restore";
 const IMPORT_COMMAND: &str = "import";
 const RECONCILE_COMMAND: &str = "reconcile";
 const EXPORT_COMMAND: &str = "export";
+const DIAGNOSTICS_COMMAND: &str = "diagnostics";
+const FORMAT_FLAG: &str = "--format";
 const TLS_COMMAND: &str = "tls";
 const TLS_STATUS_SUBCOMMAND: &str = "status";
 const TLS_CHECK_REBIND_SUBCOMMAND: &str = "check-rebind";
@@ -150,6 +152,7 @@ const RESTORE_FLAGS: &[&str] = &[DATABASE_FLAG, FROM_FLAG];
 const IMPORT_FLAGS: &[&str] = &[DATABASE_FLAG, FROM_FLAG, RECONCILE_FLAG];
 const RECONCILE_FLAGS: &[&str] = &[DATABASE_FLAG, FROM_FLAG];
 const EXPORT_FLAGS: &[&str] = &[DATABASE_FLAG, TO_FLAG, SHARE_FLAG];
+const DIAGNOSTICS_FLAGS: &[&str] = &[DATABASE_FLAG, SHARE_FLAG, FORMAT_FLAG];
 const TLS_STATUS_FLAGS: &[&str] = &[TLS_DIR_FLAG, DATABASE_FLAG];
 const TLS_CHECK_REBIND_FLAGS: &[&str] = &[TLS_DIR_FLAG, DATABASE_FLAG, EXPECTED_IP_FLAG];
 const HOSTED_LITESTREAM_CONFIG_FLAGS: &[&str] = &[
@@ -373,6 +376,11 @@ pub enum Command {
         to: PathBuf,
         share: Option<PathBuf>,
     },
+    Diagnostics {
+        database: PathBuf,
+        share: Option<PathBuf>,
+        format: String,
+    },
     TlsStatus {
         tls_dir: PathBuf,
     },
@@ -448,6 +456,7 @@ impl Command {
             | Command::Import { database, .. }
             | Command::Reconcile { database, .. }
             | Command::Export { database, .. }
+            | Command::Diagnostics { database, .. }
             | Command::HostedCheckPitr { database }
             | Command::ManagedBackupDb { database, .. }
             | Command::ManagedBackupRestoreDb { database, .. } => database,
@@ -467,6 +476,7 @@ impl Command {
                 | Command::Import { .. }
                 | Command::Reconcile { .. }
                 | Command::Export { .. }
+                | Command::Diagnostics { .. }
                 | Command::TlsStatus { .. }
                 | Command::TlsCheckRebind { .. }
                 | Command::HostedLitestreamConfig { .. }
@@ -770,6 +780,18 @@ impl Command {
                 }
                 EXPORT_COMMAND
             }
+            Command::Diagnostics {
+                database,
+                share,
+                format,
+            } => {
+                put(DATABASE_FLAG, path_text(database));
+                if let Some(share) = share {
+                    put(SHARE_FLAG, path_text(share));
+                }
+                put(FORMAT_FLAG, format.clone());
+                DIAGNOSTICS_COMMAND
+            }
             Command::TlsStatus { tls_dir } => {
                 put(TLS_DIR_FLAG, path_text(tls_dir));
                 TLS_COMMAND
@@ -1027,6 +1049,7 @@ pub fn parse(arguments: impl IntoIterator<Item = String>) -> Result<Command, Adm
         IMPORT_COMMAND => IMPORT_FLAGS,
         RECONCILE_COMMAND => RECONCILE_FLAGS,
         EXPORT_COMMAND => EXPORT_FLAGS,
+        DIAGNOSTICS_COMMAND => DIAGNOSTICS_FLAGS,
         _ => return Err(AdminError::UnknownCommand(command)),
     };
     let mut values = BTreeMap::new();
@@ -1200,6 +1223,21 @@ pub fn parse(arguments: impl IntoIterator<Item = String>) -> Result<Command, Adm
             to: PathBuf::from(required(&mut values, TO_FLAG)?),
             share: values.remove(SHARE_FLAG).map(PathBuf::from),
         }),
+        DIAGNOSTICS_COMMAND => {
+            let format = values
+                .remove(FORMAT_FLAG)
+                .unwrap_or_else(|| "json".to_string());
+            if format != "json" && format != "markdown" {
+                return Err(AdminError::Failed(format!(
+                    "unsupported {FORMAT_FLAG} value '{format}'; use json or markdown"
+                )));
+            }
+            Ok(Command::Diagnostics {
+                database,
+                share: values.remove(SHARE_FLAG).map(PathBuf::from),
+                format,
+            })
+        }
         _ => Err(AdminError::UnknownCommand(command.clone())),
     }
 }
@@ -1446,6 +1484,30 @@ pub fn run(command: &Command, password: &str, clock: Clock) -> Result<String, Ad
             share,
         } => export::export(database, share.as_deref(), to, clock)
             .and_then(|report| report.outcome()),
+        Command::Diagnostics {
+            database,
+            share,
+            format,
+        } => {
+            let db = Db::open_prakari_for_reading(database, clock)
+                .map_err(|failure| AdminError::Failed(failure.to_string()))?;
+            let snapshot = prakari::diagnostics::collect_diagnostics(
+                &db,
+                prakari::diagnostics::DiagnosticsOptions {
+                    uptime_seconds: 0,
+                    database_path: Some(database.as_path()),
+                    document_share_path: share.as_deref(),
+                    hosted_replication_configured: false,
+                },
+            )
+            .map_err(|failure| AdminError::Failed(failure.to_string()))?;
+            if format == "markdown" {
+                Ok(snapshot.render_markdown())
+            } else {
+                serde_json::to_string_pretty(&snapshot)
+                    .map_err(|failure| AdminError::Failed(failure.to_string()))
+            }
+        }
         Command::Restore { database, from } => {
             let before = files_set_aside(database);
             backup::restore(database, from, clock.now())
@@ -1656,6 +1718,7 @@ pub fn execute(db: &Db, command: &Command, password: &str) -> Result<String, Adm
         | Command::Import { .. }
         | Command::Reconcile { .. }
         | Command::Export { .. }
+        | Command::Diagnostics { .. }
         | Command::TlsStatus { .. }
         | Command::TlsCheckRebind { .. }
         | Command::HostedLitestreamConfig { .. }

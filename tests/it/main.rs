@@ -29,6 +29,7 @@ mod day_sheet;
 mod deactivation;
 mod demo;
 mod dhmo;
+mod diagnostics;
 mod domain_events;
 mod estimates;
 mod event_store_guard;

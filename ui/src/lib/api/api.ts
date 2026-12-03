@@ -2610,3 +2610,18 @@ export function setOutboundMessagingPause(
     body: JSON.stringify(body),
   });
 }
+
+export async function readDiagnosticsSnapshot(
+  format: 'json' | 'markdown' = 'json',
+): Promise<{ text: string; filename: string; mime: string }> {
+  const response = await fetch(`/api/diagnostics/snapshot?format=${encodeURIComponent(format)}`, {
+    credentials: 'same-origin',
+  });
+  if (!response.ok) throw await apiErrorFrom(response);
+  const text = await response.text();
+  return {
+    text,
+    filename: format === 'markdown' ? 'prakari-diagnostics.md' : 'prakari-diagnostics.json',
+    mime: format === 'markdown' ? 'text/markdown;charset=utf-8' : 'application/json;charset=utf-8',
+  };
+}

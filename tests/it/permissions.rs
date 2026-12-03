@@ -65,9 +65,10 @@ const API_POST_COMMAND_UNDOABLE_READS: [&str; 3] = [
     "reader_can_undo_creating_command",
 ];
 const API_REPORT_READS: [&str; 1] = ["read_for_audit"];
-const API_EXPORT_READS: [&str; 2] = [
+const API_EXPORT_READS: [&str; 3] = [
     "accounts_receivable_by_responsible_unaudited",
     "reconcile_bundle",
+    "collect_diagnostics",
 ];
 const API_SOURCES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/api/src");
 const COMMAND_RUNNER_SOURCE: &str = "commands.rs";
@@ -1947,6 +1948,14 @@ fn read_calls() -> Vec<(&'static str, ReadCall)> {
         }),
         ("outbound_messaging_status", |books, reader| {
             prakari::messaging::outbound_messaging_status(&books.db, reader).map(drop)
+        }),
+        ("support_diagnostics_snapshot", |books, reader| {
+            prakari::diagnostics::support_diagnostics_snapshot(
+                &books.db,
+                reader,
+                prakari::diagnostics::DiagnosticsOptions::default(),
+            )
+            .map(drop)
         }),
         ("office_clock_status", |books, reader| {
             prakari::offline_clock::office_clock_status(

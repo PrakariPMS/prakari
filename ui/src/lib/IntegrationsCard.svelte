@@ -10,6 +10,7 @@
     onrerun: (integration: IntegrationPayload) => void;
     ontogglepause: (integration: IntegrationPayload) => void;
     ontoggleoutboundpause?: (paused: boolean) => void;
+    onexportdiagnostics?: () => void;
   };
 
   let {
@@ -21,6 +22,7 @@
     onrerun,
     ontogglepause,
     ontoggleoutboundpause,
+    onexportdiagnostics,
   }: Props = $props();
 
   const selected = $derived(
@@ -55,7 +57,19 @@
           {integrations.length} configured · {failingCount} failing
         </p>
       </div>
-      <button class="close" type="button" aria-label="Close" onclick={onclose}>×</button>
+      <div class="head-actions">
+        {#if onexportdiagnostics}
+          <button
+            type="button"
+            class="action"
+            data-testid="export-diagnostics-btn"
+            onclick={onexportdiagnostics}
+          >
+            Export diagnostics
+          </button>
+        {/if}
+        <button class="close" type="button" aria-label="Close" onclick={onclose}>×</button>
+      </div>
     </div>
 
     <div class="body-scroll">
@@ -391,6 +405,12 @@
   .outbound-banner.paused {
     border-color: var(--warn-ink);
     background: var(--warn-bg);
+  }
+
+  .head-actions {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
   }
 
   .outbound-info {

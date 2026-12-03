@@ -932,3 +932,98 @@ async fn outbound_messaging_pause_endpoint_enforces_setup_office_persists_state_
     assert_eq!(put_resume.json()["paused"], json!(false));
     assert_eq!(put_resume.json()["dedup_window_minutes"], json!(60));
 }
+
+#[tokio::test]
+async fn diagnostics_snapshot_http_and_cli_enforce_permissions_and_contain_zero_phi() {
+    let dir = unique_temp_dir("diagnostics-cli-http");
+    fs::create_dir_all(&dir).unwrap();
+    let db_path = dir.join("demo.sqlite");
+    {
+        let db =
+            prakari::db::Db::create_prakari_file(&db_path, prakari::db::Clock::System).unwrap();
+        prakari::demo::seed_demo(
+            &db,
+            chrono::NaiveDate::from_ymd_opt(2026, 12, 2).unwrap(),
+            &EVERY_WEEKDAY,
+        )
+        .unwrap();
+    }
+    let store = startup::every_day_demo_store().unwrap();
+    let app = router(AppState::new(store.clone(), Mode::Demo), None);
+
+    let tech_cookie = sign_in_demo(&app, "01JD0000000000000000000022").await;
+    let front_desk_cookie = sign_in_demo(&app, DEMO_STOCK_FRONT_DESK_USER_ID).await;
+
+    let denied = send(
+        &app,
+        get_with(
+            "/api/diagnostics/snapshot",
+            Some(("cookie", &front_desk_cookie)),
+        ),
+    )
+    .await;
+    assert_eq!(denied.status, StatusCode::FORBIDDEN);
+
+    let bad_query = send(
+        &app,
+        get_with(
+            "/api/diagnostics/snapshot?unexpected=1",
+            Some(("cookie", &tech_cookie)),
+        ),
+    )
+    .await;
+    assert_eq!(bad_query.status, StatusCode::BAD_REQUEST);
+
+    let json_reply = send(
+        &app,
+        get_with("/api/diagnostics/snapshot", Some(("cookie", &tech_cookie))),
+    )
+    .await;
+    assert_eq!(json_reply.status, StatusCode::OK);
+    let body_text = String::from_utf8(json_reply.body.clone()).unwrap();
+    assert_eq!(
+        json_reply.json()["schema_kind"],
+        json!("prakari.support_diagnostics/v1")
+    );
+    assert!(!body_text.contains("Marisol Vega"));
+    assert!(!body_text.contains("C-1001"));
+
+    let md_reply = send(
+        &app,
+        get_with(
+            "/api/diagnostics/snapshot?format=markdown",
+            Some(("cookie", &tech_cookie)),
+        ),
+    )
+    .await;
+    assert_eq!(md_reply.status, StatusCode::OK);
+    let md_text = String::from_utf8(md_reply.body.clone()).unwrap();
+    assert!(md_text.contains("# Prakari Support Diagnostics Snapshot (Zero-PHI)"));
+    assert!(!md_text.contains("Marisol Vega"));
+
+    let cli_cmd = api::admin::parse([
+        "diagnostics".to_string(),
+        "--db".to_string(),
+        db_path.to_string_lossy().to_string(),
+        "--format".to_string(),
+        "json".to_string(),
+    ])
+    .unwrap();
+    let cli_json = api::admin::run(&cli_cmd, "", prakari::db::Clock::System).unwrap();
+    assert!(cli_json.contains("prakari.support_diagnostics/v1"));
+    assert!(!cli_json.contains("Marisol Vega"));
+
+    let cli_md_cmd = api::admin::parse([
+        "diagnostics".to_string(),
+        "--db".to_string(),
+        db_path.to_string_lossy().to_string(),
+        "--format".to_string(),
+        "markdown".to_string(),
+    ])
+    .unwrap();
+    let cli_md = api::admin::run(&cli_md_cmd, "", prakari::db::Clock::System).unwrap();
+    assert!(cli_md.contains("# Prakari Support Diagnostics Snapshot (Zero-PHI)"));
+    assert!(!cli_md.contains("Marisol Vega"));
+
+    let _ = fs::remove_dir_all(&dir);
+}

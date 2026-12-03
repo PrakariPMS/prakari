@@ -1880,6 +1880,10 @@ fn query_routes(ids: &DemoIds) -> Vec<(&'static str, String)> {
             format!("/api/workflows/alerts?{office}&active_only=true"),
         ),
         (
+            "DiagnosticsQuery",
+            "/api/diagnostics/snapshot?format=json".to_string(),
+        ),
+        (
             "DailyExceptionsQuery",
             format!("/api/daily-exceptions?{office}"),
         ),
@@ -2351,7 +2355,10 @@ async fn every_get_route_with_a_query_struct_refuses_an_undeclared_parameter_as_
                     .unwrap(),
             )
             .await
-        } else if path.starts_with("/api/offline/") || path.starts_with("/api/workflows/") {
+        } else if path.starts_with("/api/offline/")
+            || path.starts_with("/api/workflows/")
+            || path.starts_with("/api/diagnostics/")
+        {
             send(&app, get(&path, Some(&owner_cookie))).await
         } else {
             send(&app, get(&path, Some(&cookie))).await
@@ -2368,7 +2375,10 @@ async fn every_get_route_with_a_query_struct_refuses_an_undeclared_parameter_as_
                     .unwrap(),
             )
             .await
-        } else if path.starts_with("/api/offline/") || path.starts_with("/api/workflows/") {
+        } else if path.starts_with("/api/offline/")
+            || path.starts_with("/api/workflows/")
+            || path.starts_with("/api/diagnostics/")
+        {
             send(
                 &app,
                 get(&format!("{path}&misspelt=1"), Some(&owner_cookie)),

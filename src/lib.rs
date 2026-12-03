@@ -27,6 +27,7 @@ pub mod day_sheet;
 pub mod db;
 pub mod deactivation;
 pub mod demo;
+pub mod diagnostics;
 pub mod documents;
 pub mod domain_events;
 pub mod estimates;

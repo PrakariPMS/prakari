@@ -49,3 +49,25 @@ test('PK-864: owner pauses and resumes global outbound patient messaging from In
     .body as OutboundMessagingStatusPayload;
   assert.equal(resumedStatus.paused, false);
 });
+
+test('PK-865: owner exports non-PHI support diagnostics snapshot from IntegrationsCard', async () => {
+  await openDayBook(page, DEMO_USERS.owner);
+
+  await pressSequence(page, ['Control+Space', 's', 'g']);
+  const card = page.getByTestId('integrations-card');
+  await expect(card).toBeVisible();
+
+  const btn = card.getByTestId('export-diagnostics-btn');
+  await expect(btn).toBeVisible();
+  await btn.click();
+
+  await expect(page.getByTestId('registration-toast')).toHaveText(
+    'Exported non-PHI support diagnostics snapshot.',
+  );
+
+  const snap = await pageJson(page, '/api/diagnostics/snapshot');
+  assert.equal(snap.status, 200);
+  const text = JSON.stringify(snap.body);
+  assert.ok(text.includes('prakari.support_diagnostics/v1'));
+  assert.equal(text.includes('Marisol Vega'), false);
+});

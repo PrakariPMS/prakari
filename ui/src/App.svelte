@@ -35,6 +35,7 @@
     createApiClient,
     listApiClients,
     listIntegrations,
+    readDiagnosticsSnapshot,
     readOutboundMessagingPause,
     setOutboundMessagingPause,
     pauseIntegration,
@@ -4136,6 +4137,25 @@
     }
   }
 
+  async function exportSupportDiagnostics(): Promise<void> {
+    registrationToast = null;
+    try {
+      const bundle = await readDiagnosticsSnapshot('json');
+      const blob = new Blob([bundle.text], { type: bundle.mime });
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement('a');
+      anchor.href = url;
+      anchor.download = bundle.filename;
+      document.body.append(anchor);
+      anchor.click();
+      anchor.remove();
+      URL.revokeObjectURL(url);
+      showRegistrationToast('Exported non-PHI support diagnostics snapshot.');
+    } catch (error) {
+      reportFailure(error);
+    }
+  }
+
   async function loadWorkflowsSnapshot(
     existing?: WorkflowsView | null,
   ): Promise<WorkflowsView> {
@@ -5840,6 +5860,7 @@
     onrerun={(item) => void rerunSelectedIntegration(item)}
     ontogglepause={(item) => void togglePauseSelectedIntegration(item)}
     ontoggleoutboundpause={(paused) => void toggleOutboundMessagingPause(paused)}
+    onexportdiagnostics={() => void exportSupportDiagnostics()}
   />
 {/if}
 

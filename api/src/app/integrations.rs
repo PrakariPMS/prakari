@@ -1,10 +1,12 @@
 use axum::Json;
-use axum::extract::rejection::JsonRejection;
-use axum::extract::{Path, State};
-use axum::http::StatusCode;
+use axum::extract::rejection::{JsonRejection, QueryRejection};
+use axum::extract::{Path, Query, State};
+use axum::http::{StatusCode, header};
+use axum::response::{IntoResponse, Response};
 use prakari::api_clients::{self, ApiClientError, NewApiClient};
 use prakari::commands::{CommandError, CommandRequest, Reader};
 use prakari::integrations::{self, IntegrationError, IntegrationRefusal};
+use serde::Deserialize;
 
 use super::{ApiError, AppState, Authenticated, payload_hash, refusal};
 use crate::payload::{
@@ -340,4 +342,67 @@ pub(super) async fn put_outbound_messaging_pause(
         .await
         .map_err(ApiError::internal)??;
     Ok(Json(status))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct DiagnosticsQuery {
+    #[serde(default)]
+    format: Option<String>,
+}
+
+pub(super) async fn read_diagnostics_snapshot(
+    State(app): State<AppState>,
+    caller: Authenticated,
+    query: Result<Query<DiagnosticsQuery>, QueryRejection>,
+) -> Result<Response, ApiError> {
+    let Query(query) = query.map_err(|_| ApiError::MalformedBody)?;
+    let format = query.format.unwrap_or_else(|| "json".to_string());
+    if format != "json" && format != "markdown" {
+        return Err(ApiError::MalformedBody);
+    }
+    let uptime_seconds = app.uptime_seconds();
+    let hosted_replication_configured = app.hosted_replication_configured();
+    let snapshot = app
+        .store
+        .call(move |db| {
+            let reader = Reader {
+                user_id: &caller.user_id,
+            };
+            prakari::diagnostics::support_diagnostics_snapshot(
+                db,
+                &reader,
+                prakari::diagnostics::DiagnosticsOptions {
+                    uptime_seconds,
+                    database_path: None,
+                    document_share_path: None,
+                    hosted_replication_configured,
+                },
+            )
+            .map_err(integration_failure)
+        })
+        .await
+        .map_err(ApiError::internal)??;
+    if format == "markdown" {
+        Ok((
+            [
+                (header::CONTENT_TYPE, "text/markdown; charset=utf-8"),
+                (
+                    header::CONTENT_DISPOSITION,
+                    "attachment; filename=\"prakari-diagnostics.md\"",
+                ),
+            ],
+            snapshot.render_markdown(),
+        )
+            .into_response())
+    } else {
+        Ok((
+            [(
+                header::CONTENT_DISPOSITION,
+                "inline; filename=\"prakari-diagnostics.json\"",
+            )],
+            Json(snapshot),
+        )
+            .into_response())
+    }
 }
