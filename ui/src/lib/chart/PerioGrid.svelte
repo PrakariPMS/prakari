@@ -57,10 +57,12 @@
     jumpTarget,
     nextSite,
     probeCueText,
+    probeDepth,
     probeKey,
     probeStatus,
     resumeSite,
     skippedTeeth,
+    toggleProbeStep,
     upcomingSite,
     type ProbeCondition,
     type ProbePass,
@@ -70,6 +72,7 @@
     type ProbeSite,
     type ProbeState,
   } from './probePath';
+  import PerioPad from './PerioPad.svelte';
 
   type Props = {
     absentTeeth: readonly number[];
@@ -142,6 +145,11 @@
   let probing = $state(false);
   let keyBlocked = $state(false);
   let customEditorOpen = $state(false);
+  let padOpen = $state(
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia('(pointer: coarse)').matches
+      : false,
+  );
   const skipped = $derived(skippedTeeth(absentTeeth, implantTeeth, skipImplants));
 
   const activeSite = $derived.by((): ProbeSite | null => {
@@ -253,8 +261,97 @@
 
   function onGridFocusOut(event: FocusEvent) {
     const next = event.relatedTarget;
-    if (next instanceof Element && next.closest('[data-perio-cell]') !== null) return;
+    if (
+      next instanceof Element &&
+      (next.closest('[data-perio-cell]') !== null || next.closest('[data-testid="perio-pad"]') !== null)
+    ) {
+      return;
+    }
     probing = false;
+  }
+
+  function ensureProbe(): ProbeState | null {
+    if (probe !== null) return probe;
+    if (activeSite === null) return null;
+    probe = focusProbe(null, activeSite);
+    probing = true;
+    return probe;
+  }
+
+  function handlePadKey(key: string) {
+    const state = ensureProbe();
+    if (state === null) return;
+    const outcome = probeKey(state, key, {
+      skipped,
+      alternate: alternateRecession,
+      reversed,
+      script: probeScript,
+    });
+    if (!outcome.handled) return;
+    if (probeBlock !== '' && !outcome.leave) {
+      keyBlocked = true;
+      return;
+    }
+    probe = outcome.state;
+    reversed = outcome.reversed;
+    probing = true;
+    if (outcome.leave) {
+      onprobeleave?.();
+      return;
+    }
+    if (outcome.post) onprobe?.(outcome.post);
+    const spot = focusSpot(outcome.state.target.tooth, outcome.state.target.site);
+    if (spot) chosen = spot;
+  }
+
+  function handlePadDepth(mm: number) {
+    const state = ensureProbe();
+    if (state === null || probeBlock !== '') return;
+    const outcome = probeDepth(state, mm, {
+      skipped,
+      alternate: alternateRecession,
+      reversed,
+      script: probeScript,
+    });
+    probe = outcome.state;
+    reversed = outcome.reversed;
+    probing = true;
+    if (outcome.post) onprobe?.(outcome.post);
+    const spot = focusSpot(outcome.state.target.tooth, outcome.state.target.site);
+    if (spot) chosen = spot;
+  }
+
+  function handlePadToggleStep() {
+    const state = ensureProbe();
+    if (state === null || probeBlock !== '') return;
+    probe = toggleProbeStep(state);
+    probing = true;
+  }
+
+  function handlePadCondition(condition: ProbeCondition) {
+    if (probeBlock !== '') {
+      keyBlocked = true;
+      return;
+    }
+    if (selected.length > 0) {
+      onprobecondition?.(condition);
+      return;
+    }
+    const state = ensureProbe();
+    if (state === null) return;
+    if (state.last !== null) {
+      const key = condition === 'bleeding' ? 'b' : condition === 'suppuration' ? 's' : 'm';
+      handlePadKey(key);
+      return;
+    }
+    onprobe?.({ part: condition, tooth: state.target.tooth, site: state.target.site });
+  }
+
+  function handlePadFocusSite(tooth: number, site: PerioSiteName) {
+    probe = focusProbe(probe, { tooth, site });
+    probing = true;
+    const spot = focusSpot(tooth, site);
+    if (spot) chosen = spot;
   }
 
   function ownsKey(event: KeyboardEvent): boolean {
@@ -550,6 +647,15 @@
       {/if}
       <button
         type="button"
+        class="probe-bar-btn"
+        data-testid="perio-pad-toggle"
+        aria-pressed={padOpen}
+        onclick={() => (padOpen = !padOpen)}
+      >
+        {padOpen ? 'Hide pad' : 'Touch pad'}
+      </button>
+      <button
+        type="button"
         class="probe-bar-btn probe-resume-btn"
         data-testid="perio-probe-resume"
         disabled={resumeTarget === null}
@@ -594,7 +700,9 @@
       </div>
     {/if}
   {/if}
-  <div class="legend-row">
+  <div class="perio-workspace">
+    <div class="perio-grid-scroll">
+      <div class="legend-row">
     <div class="legend" data-testid="perio-legend" data-half="right">{PERIO_LEGEND_RIGHT}</div>
     <div class="legend" data-testid="perio-legend" data-half="left">{PERIO_LEGEND_LEFT}</div>
     {#if comparison !== null && compareOn !== null}
@@ -649,6 +757,26 @@
       {/each}
     </section>
   {/each}
+    </div>
+    {#if !readonly && padOpen}
+      <PerioPad
+        current={activeSite}
+        next={upcoming}
+        {probe}
+        {reversed}
+        {readings}
+        {missing}
+        {pending}
+        blocked={probeBlock !== ''}
+        onkey={handlePadKey}
+        ondepth={handlePadDepth}
+        ontogglestep={handlePadToggleStep}
+        oncondition={handlePadCondition}
+        onfocusite={handlePadFocusSite}
+        onclose={() => (padOpen = false)}
+      />
+    {/if}
+  </div>
 </div>
 
 <style>
@@ -918,6 +1046,24 @@
     font-family: var(--font-ui);
     font-size: var(--text-xs);
     color: var(--ink);
+  }
+
+  .perio-workspace {
+    flex: 1 1 0;
+    min-height: 0;
+    display: flex;
+    align-items: flex-start;
+    gap: var(--space-2);
+  }
+
+  .perio-grid-scroll {
+    flex: 1 1 0;
+    min-width: 0;
+    min-height: 0;
+    overflow: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
   }
 
   .probe-script-control {

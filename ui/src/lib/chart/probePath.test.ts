@@ -5,9 +5,11 @@ import { DEFAULT_PROBE_PREFS, parseProbePrefs, scriptFromPrefs } from './perioPr
 import {
   nextSite,
   probeCueText,
+  probeDepth,
   probeKey,
   probePath,
   resumeSite,
+  toggleProbeStep,
   upcomingSite,
   type ProbePass,
   type ProbeState,
@@ -108,5 +110,25 @@ describe('probePath scripts and cues', () => {
     const fallback = parseProbePrefs('{"scriptId":"unknown","customPasses":[{"band":"buccal","first":1,"last":32}]}');
     assert.equal(fallback.scriptId, DEFAULT_PROBE_PREFS.scriptId);
     assert.equal(fallback.customPasses.length, 4);
+  });
+
+  it('supports two-digit probeDepth (0..15) and toggleProbeStep for touch pad entry', () => {
+    const start: ProbeState = {
+      target: { tooth: 3, site: 'DB' },
+      step: 'depth',
+      negative: false,
+      last: null,
+      ended: false,
+    };
+    const twelve = probeDepth(start, 12, { skipped: new Set(), alternate: false, reversed: false });
+    assert.deepEqual(twelve.post, { part: 'depth', tooth: 3, site: 'DB', mm: 12 });
+    assert.deepEqual(twelve.state.target, { tooth: 3, site: 'B' });
+
+    const outOfRange = probeDepth(start, 16, { skipped: new Set(), alternate: false, reversed: false });
+    assert.equal(outOfRange.post, null);
+
+    const rec = toggleProbeStep(twelve.state);
+    assert.equal(rec.step, 'recession');
+    assert.equal(toggleProbeStep(rec).step, 'depth');
   });
 });

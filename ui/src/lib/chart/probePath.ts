@@ -314,6 +314,20 @@ function atDepth(state: ProbeState, context: ProbeContext, pressed: string): Pro
   return result(afterReading(state, context, state.target), context, { post: { part: 'depth', tooth, site, mm } });
 }
 
+export function probeDepth(state: ProbeState, mm: number, context: ProbeContext): ProbeOutcome {
+  if (state.ended || !Number.isInteger(mm) || mm < 0 || mm > 15) return result(state, context);
+  const { tooth, site } = state.target;
+  return result(afterReading(state, context, state.target), context, { post: { part: 'depth', tooth, site, mm } });
+}
+
+export function toggleProbeStep(state: ProbeState): ProbeState {
+  return {
+    ...state,
+    step: state.step === 'depth' ? 'recession' : 'depth',
+    negative: false,
+  };
+}
+
 export function probeKey(state: ProbeState, pressed: string, context: ProbeContext): ProbeOutcome {
   const unclaimed = { ...result(state, context), handled: false };
   if (pressed === 'Escape') return result(state, context, { leave: true });
