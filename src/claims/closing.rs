@@ -8,6 +8,7 @@ use super::DISCARD_CLAIM;
 use super::DISCARDED_EVENT;
 use super::EMPTY_PAYLOAD;
 use super::SCHEMA_VERSION;
+use super::claim_offices;
 use super::creation::create_follow;
 use super::eob::WriteOffShare;
 use super::eob::post_split_write_off;
@@ -22,6 +23,9 @@ use crate::commands::Command;
 use crate::commands::CommandRequest;
 use crate::dates::SqlDate;
 use crate::db::Db;
+use crate::domain_events;
+use crate::domain_events::DomainEventType;
+use crate::domain_events::NewDomainEvent;
 use chrono::NaiveDate;
 use rusqlite::params;
 
@@ -204,6 +208,26 @@ pub(super) fn refuse(
         Some(&owner.patient_id),
         command_id,
     )?;
+    if event == ClaimEvent::Denied {
+        let offices = claim_offices(db, claim_id)?;
+        domain_events::append_domain_event(
+            db,
+            command_id,
+            &NewDomainEvent {
+                event_type: DomainEventType::ClaimDenied,
+                entity_kind: CLAIM_TABLE,
+                entity_id: claim_id,
+                office_id: offices.first().map(String::as_str),
+                patient_id: Some(&owner.patient_id),
+                payload_json: serde_json::json!({
+                    "chart_id": claim.chart_id,
+                    "coverage_id": claim.coverage_id,
+                    "reason_code": words.code,
+                })
+                .to_string(),
+            },
+        )?;
+    }
     Ok(event_id)
 }
 

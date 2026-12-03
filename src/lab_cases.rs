@@ -9,6 +9,7 @@ use crate::clinical::{
 use crate::commands::{self, Command, CommandError, CommandRequest, ReadTarget, Reader};
 use crate::dates::{SqlDate, SqlInstant, date_text};
 use crate::db::Db;
+use crate::domain_events::{self, DomainEventType, NewDomainEvent};
 use crate::ids::new_ulid;
 use crate::local_time;
 use crate::permissions::{Access, Permission};
@@ -351,7 +352,7 @@ fn write_send(
     for item in &items {
         require_item_on_chart(db, item, chart_id)?;
     }
-    let sent_on = home_office_day(db, &owner.patient_id)?;
+    let (home_office_id, sent_on) = home_office_and_day(db, &owner.patient_id)?;
     require_reference(db, Reference::Lab, lab_case.lab_id)?;
     let (role, last_day) = provider_standing(db, lab_case.provider_id)?;
     if role.as_deref() != Some(DENTIST_ROLE) || last_day.is_some_and(|last| last.0 < sent_on) {
@@ -424,6 +425,25 @@ fn write_send(
         Some(&owner.patient_id),
         command_id,
     )?;
+    if is_overdue(LabCaseState::Sent.as_str(), lab_case.due_on, sent_on) {
+        domain_events::append_domain_event(
+            db,
+            command_id,
+            &NewDomainEvent {
+                event_type: DomainEventType::LabCaseOverdue,
+                entity_kind: LAB_CASE_TABLE,
+                entity_id: &lab_case_id,
+                office_id: Some(&home_office_id),
+                patient_id: Some(&owner.patient_id),
+                payload_json: serde_json::json!({
+                    "chart_id": chart_id,
+                    "due_on": date_text(lab_case.due_on),
+                    "stage": LabCaseState::Sent.as_str(),
+                })
+                .to_string(),
+            },
+        )?;
+    }
     Ok(lab_case_id)
 }
 
@@ -468,13 +488,14 @@ fn require_item_open(db: &Db, plan_item_id: &str) -> Result<(), ClinicalError> {
     Ok(())
 }
 
-fn home_office_day(db: &Db, patient_id: &str) -> Result<NaiveDate, ClinicalError> {
+fn home_office_and_day(db: &Db, patient_id: &str) -> Result<(String, NaiveDate), ClinicalError> {
     let office_id: String = db.conn().query_row(
         "SELECT home_office_id FROM patient WHERE id = ?1",
         [patient_id],
         |row| row.get(0),
     )?;
-    Ok(local_time::local_date_at(db, &office_id, db.now_utc())?)
+    let today = local_time::local_date_at(db, &office_id, db.now_utc())?;
+    Ok((office_id, today))
 }
 
 fn provider_standing(
@@ -566,7 +587,7 @@ fn write_stage_event(
     let owner = writable_chart(db, chart_id)?;
     let existing = load_lab_case(db, lab_case_id)?.filter(|case| case.chart_id == chart_id);
     let state = existing.as_ref().map(read_state).transpose()?;
-    transition(state, event)?;
+    let next_state = transition(state, event)?;
     append(
         db,
         command_id,
@@ -584,6 +605,30 @@ fn write_stage_event(
         Some(&owner.patient_id),
         command_id,
     )?;
+    if let Some(case) = existing.as_ref()
+        && matches!(event, LabCaseEvent::Acknowledge | LabCaseEvent::Ship)
+    {
+        let (home_office_id, today) = home_office_and_day(db, &owner.patient_id)?;
+        if is_overdue(next_state.as_str(), case.due_on, today) {
+            domain_events::append_domain_event(
+                db,
+                command_id,
+                &NewDomainEvent {
+                    event_type: DomainEventType::LabCaseOverdue,
+                    entity_kind: LAB_CASE_TABLE,
+                    entity_id: lab_case_id,
+                    office_id: Some(&home_office_id),
+                    patient_id: Some(&owner.patient_id),
+                    payload_json: serde_json::json!({
+                        "chart_id": chart_id,
+                        "due_on": date_text(case.due_on),
+                        "stage": next_state.as_str(),
+                    })
+                    .to_string(),
+                },
+            )?;
+        }
+    }
     Ok(lab_case_id.to_string())
 }
 
@@ -680,7 +725,7 @@ fn write_patient_contact(
     let is_linked = existing.appointment_id.as_deref() == Some(appointment_id)
         || existing.try_in_appointment_id.as_deref() == Some(appointment_id);
     patient_contact_guard(Some(read_state(&existing)?), is_linked).map_err(ClinicalError::from)?;
-    let contacted_on = home_office_day(db, &owner.patient_id)?;
+    let (_, contacted_on) = home_office_and_day(db, &owner.patient_id)?;
     let contact_id = new_ulid(db)?;
     db.conn().execute(
         "INSERT INTO lab_case_contact \

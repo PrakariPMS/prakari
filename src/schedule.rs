@@ -10,6 +10,7 @@ use crate::clinical::ClinicalError;
 use crate::commands::{self, CommandError, CommandRequest, ReadTarget, Reader};
 use crate::dates::{SqlDate, SqlInstant, parse_local_datetime};
 use crate::db::Db;
+use crate::domain_events::{self, DomainEventType, NewDomainEvent};
 use crate::fee_catalog;
 use crate::ids::new_ulid;
 use crate::local_time::{self, LocalRange, LocalTimeError, ResolvedRange, ZoneError};
@@ -669,6 +670,61 @@ fn apply_visit_outcome(
         Some(&stored.patient_id),
         command_id,
     )?;
+    match outcome {
+        VisitOutcome::Confirm => {
+            domain_events::append_domain_event(
+                db,
+                command_id,
+                &NewDomainEvent {
+                    event_type: DomainEventType::AppointmentConfirmed,
+                    entity_kind: APPOINTMENT_TABLE,
+                    entity_id: appointment_id,
+                    office_id: Some(&stored.office_id),
+                    patient_id: Some(&stored.patient_id),
+                    payload_json: serde_json::json!({
+                        "confirmation": "confirmed",
+                    })
+                    .to_string(),
+                },
+            )?;
+        }
+        VisitOutcome::Cancel => {
+            domain_events::append_domain_event(
+                db,
+                command_id,
+                &NewDomainEvent {
+                    event_type: DomainEventType::AppointmentCancelled,
+                    entity_kind: APPOINTMENT_TABLE,
+                    entity_id: appointment_id,
+                    office_id: Some(&stored.office_id),
+                    patient_id: Some(&stored.patient_id),
+                    payload_json: serde_json::json!({
+                        "reason_code": reason.map(CancelReason::as_str),
+                        "status": AppointmentStatus::Cancelled.as_str(),
+                    })
+                    .to_string(),
+                },
+            )?;
+        }
+        VisitOutcome::NoShow => {
+            domain_events::append_domain_event(
+                db,
+                command_id,
+                &NewDomainEvent {
+                    event_type: DomainEventType::AppointmentNoShow,
+                    entity_kind: APPOINTMENT_TABLE,
+                    entity_id: appointment_id,
+                    office_id: Some(&stored.office_id),
+                    patient_id: Some(&stored.patient_id),
+                    payload_json: serde_json::json!({
+                        "status": AppointmentStatus::NoShow.as_str(),
+                    })
+                    .to_string(),
+                },
+            )?;
+        }
+        VisitOutcome::LeftMessage => {}
+    }
     Ok(event_id)
 }
 
@@ -1040,6 +1096,33 @@ fn create_appointment(
         prepared.local_text.1,
         command_id,
     )?;
+    let operatory_id = prepared.reservations.iter().find_map(|res| match res.held {
+        Held::Operatory(id) => Some(id),
+        _ => None,
+    });
+    let provider_id = prepared.reservations.iter().find_map(|res| match res.held {
+        Held::Provider(id) => Some(id),
+        _ => None,
+    });
+    domain_events::append_domain_event(
+        db,
+        command_id,
+        &NewDomainEvent {
+            event_type: DomainEventType::AppointmentBooked,
+            entity_kind: APPOINTMENT_TABLE,
+            entity_id: row.appointment_id,
+            office_id: Some(row.office_id),
+            patient_id: Some(row.patient_id),
+            payload_json: serde_json::json!({
+                "appointment_type_id": prepared.appointment_type_id,
+                "operatory_id": operatory_id,
+                "provider_id": provider_id,
+                "starts_at": prepared.local_text.0,
+                "ends_at": prepared.local_text.1,
+            })
+            .to_string(),
+        },
+    )?;
     Ok(double_booked)
 }
 
@@ -1139,6 +1222,22 @@ fn rebook(
     if next.status != stored.visit.status {
         insert_event(db, old_appointment_id, CANCELLED_EVENT, request, command_id)?;
         project_state(db, old_appointment_id)?;
+        domain_events::append_domain_event(
+            db,
+            command_id,
+            &NewDomainEvent {
+                event_type: DomainEventType::AppointmentCancelled,
+                entity_kind: APPOINTMENT_TABLE,
+                entity_id: old_appointment_id,
+                office_id: Some(&stored.office_id),
+                patient_id: Some(&stored.patient_id),
+                payload_json: serde_json::json!({
+                    "reason_code": Option::<&str>::None,
+                    "status": AppointmentStatus::Cancelled.as_str(),
+                })
+                .to_string(),
+            },
+        )?;
     }
     release_reservations(db, old_appointment_id, command_id)?;
     let new_appointment_id = new_ulid(db)?;
@@ -1652,6 +1751,23 @@ fn append_flow_event(
         Some(&stored.patient_id),
         command_id,
     )?;
+    if event_type == ARRIVED_EVENT {
+        domain_events::append_domain_event(
+            db,
+            command_id,
+            &NewDomainEvent {
+                event_type: DomainEventType::AppointmentArrived,
+                entity_kind: APPOINTMENT_TABLE,
+                entity_id: appointment_id,
+                office_id: Some(&stored.office_id),
+                patient_id: Some(&stored.patient_id),
+                payload_json: serde_json::json!({
+                    "flow": ARRIVED_EVENT,
+                })
+                .to_string(),
+            },
+        )?;
+    }
     Ok(event_id)
 }
 

@@ -567,6 +567,7 @@ pub const READ_PERMISSION_MAP: &[(&str, Permission)] = &[
     ("list_web_submissions", Permission::PatientView),
     ("get_web_submission", Permission::PatientView),
     ("list_tasks", Permission::ScheduleView),
+    ("read_domain_events", Permission::ScheduleView),
     ("list_patient_tasks", Permission::ScheduleView),
     ("list_patient_tasks", Permission::PatientView),
     ("get_task", Permission::ScheduleView),

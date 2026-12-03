@@ -7,6 +7,7 @@ use super::OVERRIDE_FILING_LIMIT;
 use super::SCHEMA_VERSION;
 use super::SUBMITTED_EVENT;
 use super::Submission;
+use super::claim_offices;
 use super::scrub;
 use super::scrub::Problem;
 use super::scrub::ProblemSeverity;
@@ -22,6 +23,9 @@ use crate::commands;
 use crate::commands::Command;
 use crate::commands::CommandRequest;
 use crate::db::Db;
+use crate::domain_events;
+use crate::domain_events::DomainEventType;
+use crate::domain_events::NewDomainEvent;
 use crate::messaging;
 use crate::messaging::CLAIM_SUBMISSION_KIND;
 use crate::messaging::CLEARINGHOUSE_DESTINATION;
@@ -107,6 +111,25 @@ pub(super) fn submit(
             command_id,
         )?;
     }
+    let offices = claim_offices(db, claim_id)?;
+    domain_events::append_domain_event(
+        db,
+        command_id,
+        &NewDomainEvent {
+            event_type: DomainEventType::ClaimSubmitted,
+            entity_kind: CLAIM_TABLE,
+            entity_id: claim_id,
+            office_id: offices.first().map(String::as_str),
+            patient_id: Some(&owner.patient_id),
+            payload_json: serde_json::json!({
+                "chart_id": claim.chart_id,
+                "coverage_id": claim.coverage_id,
+                "method": submission.method(),
+                "billed_cents": claim.fee_cents,
+            })
+            .to_string(),
+        },
+    )?;
     Ok(event_id)
 }
 

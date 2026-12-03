@@ -16,6 +16,7 @@ use crate::commands::{self, Command, CommandError, CommandRequest, ReadTarget, R
 use crate::coverage::{self, NewEstimate};
 use crate::dates::{SqlDate, parse_local_datetime};
 use crate::db::Db;
+use crate::domain_events::{self, DomainEventType, NewDomainEvent};
 use crate::fee_catalog::{self, NO_PROVIDER};
 use crate::finding_types::{AlloyGrade, Material};
 use crate::ids::new_ulid;
@@ -1224,6 +1225,32 @@ fn write_decision(
         Some(&owner.patient_id),
         command_id,
     )?;
+    if matches!(decision, Decision::Accept) {
+        let office_id: Option<String> = db
+            .conn()
+            .query_row(
+                "SELECT home_office_id FROM patient WHERE id = ?1",
+                [&owner.patient_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        domain_events::append_domain_event(
+            db,
+            command_id,
+            &NewDomainEvent {
+                event_type: DomainEventType::PlanAccepted,
+                entity_kind: PLAN_TABLE,
+                entity_id: &item.plan_id,
+                office_id: office_id.as_deref(),
+                patient_id: Some(&owner.patient_id),
+                payload_json: serde_json::json!({
+                    "chart_id": item.chart_id,
+                    "plan_item_id": plan_item_id,
+                })
+                .to_string(),
+            },
+        )?;
+    }
     Ok(plan_item_id.to_string())
 }
 

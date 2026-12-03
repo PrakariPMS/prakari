@@ -272,28 +272,102 @@ pub fn run_outbox_once(
 }
 
 pub fn store_inbox(db: &Db, message: &NewInboxMessage) -> rusqlite::Result<StoredInbox> {
-    let inserted = db.conn().execute(
-        "INSERT INTO inbox_message (id, source, external_id, kind, body, received_at) \
-         VALUES (?6, ?1, ?2, ?3, ?4, ?5) \
-         ON CONFLICT (source, external_id) DO NOTHING",
-        params![
+    if let Some(existing_id) = db
+        .conn()
+        .query_row(
+            "SELECT id FROM inbox_message WHERE source = ?1 AND external_id = ?2",
+            params![message.source, message.external_id],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()?
+    {
+        return Ok(StoredInbox {
+            id: existing_id,
+            newly_stored: false,
+        });
+    }
+    let key_digest = sha256_hex(
+        format!(
+            "{}:{}:{}",
+            message.source.len(),
             message.source,
-            message.external_id,
-            message.kind,
-            message.body,
-            SqlInstant(db.now_utc()),
-            new_ulid(db)?,
-        ],
-    )?;
-    let id = db.conn().query_row(
-        "SELECT id FROM inbox_message WHERE source = ?1 AND external_id = ?2",
-        params![message.source, message.external_id],
-        |row| row.get(0),
-    )?;
-    Ok(StoredInbox {
-        id,
-        newly_stored: inserted == 1,
-    })
+            message.external_id
+        )
+        .as_bytes(),
+    );
+    let idempotency_key = format!("store-inbox:{key_digest}");
+    let request_hash = sha256_hex(
+        format!(
+            "{}\0{}\0{}\0{}",
+            message.source, message.external_id, message.kind, message.body
+        )
+        .as_bytes(),
+    );
+    let mut newly_stored = false;
+    match commands::run_as_system(
+        db,
+        "store_inbox",
+        &idempotency_key,
+        &request_hash,
+        |db, _request, command| -> Result<String, rusqlite::Error> {
+            let new_id = new_ulid(db)?;
+            let inserted = db.conn().execute(
+                "INSERT INTO inbox_message (id, source, external_id, kind, body, received_at) \
+                 VALUES (?6, ?1, ?2, ?3, ?4, ?5) \
+                 ON CONFLICT (source, external_id) DO NOTHING",
+                params![
+                    message.source,
+                    message.external_id,
+                    message.kind,
+                    message.body,
+                    SqlInstant(db.now_utc()),
+                    new_id,
+                ],
+            )?;
+            let id: String = db.conn().query_row(
+                "SELECT id FROM inbox_message WHERE source = ?1 AND external_id = ?2",
+                params![message.source, message.external_id],
+                |row| row.get(0),
+            )?;
+            if inserted == 1 {
+                crate::domain_events::append_domain_event(
+                    db,
+                    command.id(),
+                    &crate::domain_events::NewDomainEvent {
+                        event_type: crate::domain_events::DomainEventType::InboxMessageReceived,
+                        entity_kind: "inbox_message",
+                        entity_id: &id,
+                        office_id: None,
+                        patient_id: None,
+                        payload_json: serde_json::json!({
+                            "channel": message.source,
+                            "kind": message.kind,
+                        })
+                        .to_string(),
+                    },
+                )?;
+                newly_stored = true;
+            }
+            Ok(id)
+        },
+    ) {
+        Ok(id) => Ok(StoredInbox { id, newly_stored }),
+        Err(CommandError::Database(error)) => Err(error),
+        Err(CommandError::IdempotencyKeyReused { .. }) => {
+            let id: String = db.conn().query_row(
+                "SELECT id FROM inbox_message WHERE source = ?1 AND external_id = ?2",
+                params![message.source, message.external_id],
+                |row| row.get(0),
+            )?;
+            Ok(StoredInbox {
+                id,
+                newly_stored: false,
+            })
+        }
+        Err(other) => Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
+            std::io::Error::other(format!("store_inbox failed: {other:?}")),
+        ))),
+    }
 }
 
 fn due_messages(db: &Db) -> rusqlite::Result<Vec<PendingMessage>> {

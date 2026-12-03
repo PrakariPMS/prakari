@@ -5,7 +5,15 @@ use std::thread;
 
 use prakari::backup::ServerLock;
 use prakari::db::{Clock, Db, DbError};
-use tokio::sync::{oneshot, watch};
+use tokio::sync::{broadcast, oneshot, watch};
+
+const CHANGE_CHANNEL_CAPACITY: usize = 256;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CommitSignal {
+    pub version: u64,
+    pub cursor: i64,
+}
 
 type Job = Box<dyn FnOnce(&mut Db) + Send>;
 type ReportJob = Box<dyn FnOnce(&ReportSource) + Send>;
@@ -16,7 +24,7 @@ enum WriterJob {
 }
 
 enum ReportSource {
-    File(Db),
+    File(Box<Db>),
     PrivateMemory(mpsc::Sender<WriterJob>),
 }
 
@@ -28,6 +36,8 @@ pub struct Store {
     jobs: mpsc::Sender<WriterJob>,
     reports: mpsc::Sender<ReportJob>,
     stopped: watch::Receiver<()>,
+    changes: broadcast::Sender<CommitSignal>,
+    latest_commit: watch::Receiver<CommitSignal>,
 }
 
 impl Store {
@@ -58,10 +68,17 @@ impl Store {
     }
 
     fn start(db: Db, reader: Option<Db>, lifetime: impl Send + Sync + 'static) -> Self {
+        let initial_cursor = db.latest_domain_event_cursor().unwrap_or(0);
+        let initial_signal = CommitSignal {
+            version: 0,
+            cursor: initial_cursor,
+        };
+        let (changes, _) = broadcast::channel(CHANGE_CHANNEL_CAPACITY);
+        let (commit_tx, latest_commit) = watch::channel(initial_signal);
         let (jobs, queue) = mpsc::channel();
         let (reports, report_queue) = mpsc::channel::<ReportJob>();
         let source = match reader {
-            Some(db) => ReportSource::File(db),
+            Some(db) => ReportSource::File(Box::new(db)),
             None => ReportSource::PrivateMemory(jobs.clone()),
         };
         let (signal_stop, stopped) = watch::channel(());
@@ -74,15 +91,26 @@ impl Store {
                 job(&source);
             }
         });
+        let writer_changes = changes.clone();
         thread::spawn(move || {
             let _hold = lifetime;
-            run_writer(db, queue);
+            run_writer(db, queue, writer_changes, commit_tx);
         });
         Store {
             jobs,
             reports,
             stopped,
+            changes,
+            latest_commit,
         }
+    }
+
+    pub fn commit_signal(&self) -> CommitSignal {
+        *self.latest_commit.borrow()
+    }
+
+    pub fn subscribe_changes(&self) -> broadcast::Receiver<CommitSignal> {
+        self.changes.subscribe()
     }
 
     pub fn workers_stopped(&self) -> impl Future<Output = ()> + use<> {
@@ -186,8 +214,14 @@ impl Store {
     }
 }
 
-fn run_writer(mut db: Db, queue: mpsc::Receiver<WriterJob>) {
+fn run_writer(
+    mut db: Db,
+    queue: mpsc::Receiver<WriterJob>,
+    changes: broadcast::Sender<CommitSignal>,
+    commit_tx: watch::Sender<CommitSignal>,
+) {
     let mut reports: VecDeque<Job> = VecDeque::new();
+    let mut version: u64 = 0;
     loop {
         let job = if reports.is_empty() {
             queue.recv().ok()
@@ -195,13 +229,38 @@ fn run_writer(mut db: Db, queue: mpsc::Receiver<WriterJob>) {
             queue.try_recv().ok()
         };
         match job {
-            Some(WriterJob::Office(job)) => job(&mut db),
+            Some(WriterJob::Office(job)) => {
+                run_writer_job(&mut db, job, &mut version, &changes, &commit_tx);
+            }
             Some(WriterJob::Report(job)) => reports.push_back(job),
             None => match reports.pop_front() {
-                Some(job) => job(&mut db),
+                Some(job) => {
+                    run_writer_job(&mut db, job, &mut version, &changes, &commit_tx);
+                }
                 None => break,
             },
         }
+    }
+}
+
+fn run_writer_job(
+    db: &mut Db,
+    job: Job,
+    version: &mut u64,
+    changes: &broadcast::Sender<CommitSignal>,
+    commit_tx: &watch::Sender<CommitSignal>,
+) {
+    let before = db.committed_commands();
+    job(db);
+    if db.committed_commands() != before {
+        *version += 1;
+        let cursor = db.latest_domain_event_cursor().unwrap_or(0);
+        let signal = CommitSignal {
+            version: *version,
+            cursor,
+        };
+        let _ = commit_tx.send(signal);
+        let _ = changes.send(signal);
     }
 }
 
@@ -330,5 +389,139 @@ mod tests {
         release.send(()).unwrap();
         done.recv_timeout(DEADLINE).unwrap();
         ServerLock::acquire(&path).unwrap();
+    }
+
+    #[tokio::test]
+    async fn outermost_commit_broadcasts_version_and_cursor_while_reads_replays_and_rollbacks_do_not()
+     {
+        use prakari::web_staging::{NewWebSubmission, WebSubmissionKind, stage_web_submission};
+        use tokio::sync::broadcast::error::TryRecvError;
+
+        let db =
+            Db::create_prakari_in_memory(Clock::Fixed("2026-11-04T02:00:00Z".parse().unwrap()))
+                .unwrap();
+        db.conn()
+            .execute_batch(
+                "INSERT INTO practice (id, name, timezone) VALUES ('P1', 'Test Dental', 'America/Denver');
+                 INSERT INTO building (id, street, city, region, postal_code, timezone)
+                   VALUES ('B1', '1 Main St', 'Denver', 'CO', '80202', 'America/Denver');
+                 INSERT INTO office (id, practice_id, building_id, name) VALUES ('O1', 'P1', 'B1', 'Denver');",
+            )
+            .unwrap();
+
+        let store = Store::spawn(db);
+        assert_eq!(
+            store.commit_signal(),
+            CommitSignal {
+                version: 0,
+                cursor: 0
+            }
+        );
+        let mut rx = store.subscribe_changes();
+
+        store
+            .call(|db| {
+                db.conn()
+                    .query_row("SELECT COUNT(*) FROM office", [], |row| {
+                        row.get::<_, i64>(0)
+                    })
+                    .unwrap()
+            })
+            .await
+            .unwrap();
+        assert!(matches!(rx.try_recv(), Err(TryRecvError::Empty)));
+
+        let refused = store
+            .call(|db| {
+                stage_web_submission(
+                    db,
+                    &NewWebSubmission {
+                        office_id: "NO-SUCH-OFFICE",
+                        source: "web-form",
+                        external_id: "ext-refused",
+                        kind: WebSubmissionKind::IntakeForm,
+                        raw_json: "{\"name\":\"Jane\"}",
+                    },
+                )
+            })
+            .await
+            .unwrap();
+        assert!(refused.is_err());
+        assert!(matches!(rx.try_recv(), Err(TryRecvError::Empty)));
+
+        let rolled_back: Result<(), &'static str> = store
+            .call(|db| {
+                let res: Result<(), DbError> = db.in_transaction(|db| {
+                    stage_web_submission(
+                        db,
+                        &NewWebSubmission {
+                            office_id: "O1",
+                            source: "web-form",
+                            external_id: "ext-rollback",
+                            kind: WebSubmissionKind::IntakeForm,
+                            raw_json: "{\"name\":\"Jane\"}",
+                        },
+                    )
+                    .unwrap();
+                    Err(DbError::InvalidQuery)
+                });
+                res.map_err(|_| "rolled_back")
+            })
+            .await
+            .unwrap();
+        assert!(rolled_back.is_err());
+        assert!(matches!(rx.try_recv(), Err(TryRecvError::Empty)));
+        assert_eq!(
+            store.commit_signal(),
+            CommitSignal {
+                version: 0,
+                cursor: 0
+            }
+        );
+
+        let staged = store
+            .call(|db| {
+                stage_web_submission(
+                    db,
+                    &NewWebSubmission {
+                        office_id: "O1",
+                        source: "web-form",
+                        external_id: "ext-commit-1",
+                        kind: WebSubmissionKind::IntakeForm,
+                        raw_json: "{\"name\":\"Jane\"}",
+                    },
+                )
+            })
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!staged.deduplicated);
+        let sig = tokio::time::timeout(DEADLINE, rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(sig.version, 1);
+        assert!(sig.cursor > 0);
+        assert_eq!(store.commit_signal(), sig);
+
+        let replayed = store
+            .call(|db| {
+                stage_web_submission(
+                    db,
+                    &NewWebSubmission {
+                        office_id: "O1",
+                        source: "web-form",
+                        external_id: "ext-commit-1",
+                        kind: WebSubmissionKind::IntakeForm,
+                        raw_json: "{\"name\":\"Jane\"}",
+                    },
+                )
+            })
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(replayed.deduplicated);
+        assert!(matches!(rx.try_recv(), Err(TryRecvError::Empty)));
+        assert_eq!(store.commit_signal(), sig);
     }
 }

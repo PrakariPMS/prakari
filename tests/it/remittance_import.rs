@@ -489,7 +489,7 @@ fn an_835_for_the_crown_claim_proposes_335_00_written_off_732_50_paid_and_732_50
     let after = row_counts(db);
     assert_eq!(
         tables_that_gained_rows(&before, &after),
-        ["audit_event", "inbox_message"]
+        ["audit_event", "command", "domain_event", "inbox_message"]
     );
     assert_eq!(imported.remittances.len(), 1);
     let remittance = &imported.remittances[0];
@@ -737,7 +737,7 @@ fn an_unmatched_claim_number_is_proposed_by_hand_naming_it_and_audits_no_patient
     let imported = import(&office, &text(CROWN, "\n"));
     assert_eq!(
         tables_that_gained_rows(&before, &row_counts(db)),
-        ["audit_event", "inbox_message"]
+        ["audit_event", "command", "domain_event", "inbox_message"]
     );
     let proposal = &imported.remittances[0].proposals[0];
     assert_eq!(
@@ -848,7 +848,7 @@ fn a_status_25_claim_proposes_a_predetermination_and_writes_no_journal_entry_cla
     let after = row_counts(db);
     assert_eq!(
         tables_that_gained_rows(&before, &after),
-        ["audit_event", "inbox_message"]
+        ["audit_event", "command", "domain_event", "inbox_message"]
     );
     let proposal = &imported.remittances[0].proposals[0];
     assert_eq!(

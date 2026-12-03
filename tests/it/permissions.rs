@@ -1963,6 +1963,10 @@ fn read_calls() -> Vec<(&'static str, ReadCall)> {
             prakari::tasks::list_tasks(&books.db, reader, &prakari::tasks::TaskFilter::default())
                 .map(drop)
         }),
+        ("read_domain_events", |books, reader| {
+            prakari::domain_events::read_domain_events(&books.db, reader, None, &[], None, 50)
+                .map(drop)
+        }),
         ("list_patient_tasks", |books, reader| {
             prakari::tasks::list_patient_tasks(&books.db, reader, &books.patient_id, None).map(drop)
         }),

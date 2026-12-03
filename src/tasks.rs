@@ -171,6 +171,9 @@ struct StoredTask {
     id: String,
     office_id: String,
     patient_id: Option<String>,
+    entity_kind: String,
+    entity_id: Option<String>,
+    priority: String,
     status: TaskState,
 }
 
@@ -547,6 +550,26 @@ pub(crate) fn create_task_tx(
         resolved_patient_id.as_deref(),
         command.id(),
     )?;
+    crate::domain_events::append_domain_event(
+        db,
+        command.id(),
+        &crate::domain_events::NewDomainEvent {
+            event_type: crate::domain_events::DomainEventType::TaskCreated,
+            entity_kind: STAFF_TASK_TABLE,
+            entity_id: &task_id,
+            office_id: Some(input.office_id),
+            patient_id: resolved_patient_id.as_deref(),
+            payload_json: serde_json::json!({
+                "linked_entity_kind": input.entity_kind.as_str(),
+                "linked_entity_id": entity_id,
+                "priority": input.priority.as_str(),
+                "due_on": input.due_on.map(|date| date.0.to_string()),
+                "assigned_user_id": input.assigned_user_id,
+                "assigned_role_id": input.assigned_role_id,
+            })
+            .to_string(),
+        },
+    )?;
     Ok(task_id)
 }
 
@@ -730,6 +753,23 @@ fn complete_task_tx(
         &stored.id,
         stored.patient_id.as_deref(),
         command.id(),
+    )?;
+    crate::domain_events::append_domain_event(
+        db,
+        command.id(),
+        &crate::domain_events::NewDomainEvent {
+            event_type: crate::domain_events::DomainEventType::TaskCompleted,
+            entity_kind: STAFF_TASK_TABLE,
+            entity_id: &stored.id,
+            office_id: Some(&stored.office_id),
+            patient_id: stored.patient_id.as_deref(),
+            payload_json: serde_json::json!({
+                "linked_entity_kind": stored.entity_kind,
+                "linked_entity_id": stored.entity_id,
+                "priority": stored.priority,
+            })
+            .to_string(),
+        },
     )?;
     Ok(stored.id)
 }
@@ -1058,7 +1098,8 @@ fn load_stored_task(db: &Db, task_id: &str) -> Result<Option<StoredTask>, TaskEr
     let row = db
         .conn()
         .query_row(
-            "SELECT id, office_id, patient_id, status FROM staff_task WHERE id = ?1",
+            "SELECT id, office_id, patient_id, entity_kind, entity_id, priority, status \
+             FROM staff_task WHERE id = ?1",
             [task_id],
             |row| {
                 Ok((
@@ -1066,16 +1107,19 @@ fn load_stored_task(db: &Db, task_id: &str) -> Result<Option<StoredTask>, TaskEr
                     row.get::<_, String>(1)?,
                     row.get::<_, Option<String>>(2)?,
                     row.get::<_, String>(3)?,
+                    row.get::<_, Option<String>>(4)?,
+                    row.get::<_, String>(5)?,
+                    row.get::<_, String>(6)?,
                 ))
             },
         )
         .optional()?;
     match row {
         None => Ok(None),
-        Some((id, office_id, patient_id, status_text)) => {
+        Some((id, office_id, patient_id, entity_kind, entity_id, priority, status_text)) => {
             let status = TaskState::parse(&status_text).ok_or_else(|| {
                 TaskError::Database(rusqlite::Error::InvalidColumnType(
-                    3,
+                    6,
                     "status".to_string(),
                     rusqlite::types::Type::Text,
                 ))
@@ -1084,6 +1128,9 @@ fn load_stored_task(db: &Db, task_id: &str) -> Result<Option<StoredTask>, TaskEr
                 id,
                 office_id,
                 patient_id,
+                entity_kind,
+                entity_id,
+                priority,
                 status,
             }))
         }

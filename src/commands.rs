@@ -641,6 +641,7 @@ fn execute<E: Into<CommandError>>(
         "UPDATE command SET result = ?1 WHERE id = ?2",
         params![result, command.id()],
     )?;
+    db.mark_command_written();
     Ok(result)
 }
 

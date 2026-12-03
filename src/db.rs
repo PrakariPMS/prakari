@@ -62,6 +62,8 @@ pub struct Db {
     id_source: IdSource,
     share_root: Option<PathBuf>,
     offline_mode: RefCell<Option<Box<OfflineMode>>>,
+    command_written: Cell<bool>,
+    committed_commands: Cell<u64>,
 }
 
 impl Db {
@@ -231,6 +233,8 @@ impl Db {
             id_source: IdSource::Random,
             share_root: None,
             offline_mode: RefCell::new(None),
+            command_written: Cell::new(false),
+            committed_commands: Cell::new(0),
         })
     }
 
@@ -254,25 +258,51 @@ impl Db {
         E: From<rusqlite::Error>,
     {
         let nested = !self.conn.is_autocommit();
+        let prior_written = self.command_written.get();
         self.conn.execute_batch("SAVEPOINT in_transaction")?;
         match panic::catch_unwind(AssertUnwindSafe(|| operation(self))) {
             Ok(Ok(value)) => match self.conn.execute_batch("RELEASE in_transaction") {
-                Ok(()) => Ok(value),
+                Ok(()) => {
+                    if !nested && self.command_written.replace(false) {
+                        self.committed_commands
+                            .set(self.committed_commands.get() + 1);
+                    }
+                    Ok(value)
+                }
                 Err(release_failure) => {
+                    self.command_written.set(prior_written);
                     self.roll_back(nested)?;
                     Err(release_failure.into())
                 }
             },
             Ok(Err(failure)) => {
+                self.command_written.set(prior_written);
                 self.roll_back(nested)?;
                 Err(failure)
             }
             Err(panic_payload) => {
+                self.command_written.set(prior_written);
                 self.roll_back(nested)
                     .expect("rolling back after a panic must succeed");
                 panic::resume_unwind(panic_payload)
             }
         }
+    }
+
+    pub(crate) fn mark_command_written(&self) {
+        self.command_written.set(true);
+    }
+
+    pub fn committed_commands(&self) -> u64 {
+        self.committed_commands.get()
+    }
+
+    pub fn latest_domain_event_cursor(&self) -> rusqlite::Result<i64> {
+        self.conn.query_row(
+            "SELECT COALESCE(MAX(cursor), 0) FROM domain_event",
+            [],
+            |row| row.get(0),
+        )
     }
 
     fn roll_back(&self, nested: bool) -> rusqlite::Result<()> {

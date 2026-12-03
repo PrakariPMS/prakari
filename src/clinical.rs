@@ -7,6 +7,7 @@ use crate::code_anatomy::{self, CodeAnatomyWarning};
 use crate::commands::{self, Command, CommandError, CommandRequest, ReadTarget, Reader};
 use crate::dates::SqlDate;
 use crate::db::Db;
+use crate::domain_events::{self, DomainEventType, NewDomainEvent};
 use crate::fee_catalog::{chosen_fee_cents_on, chosen_fee_schedule};
 use crate::finding_types::{AlloyGrade, FindingScope, FindingType, Material, MissingReason};
 use crate::ids::new_ulid;
@@ -720,6 +721,25 @@ pub(crate) fn complete(
             command_id,
         )?;
     }
+    domain_events::append_domain_event(
+        db,
+        command_id,
+        &NewDomainEvent {
+            event_type: DomainEventType::ProcedureCompleted,
+            entity_kind: PROCEDURE_TABLE,
+            entity_id: &procedure_id,
+            office_id: Some(procedure.office_id),
+            patient_id: Some(&owner.patient_id),
+            payload_json: serde_json::json!({
+                "chart_id": procedure.chart_id,
+                "procedure_code_id": procedure.procedure_code_id,
+                "service_date": procedure.service_date.to_string(),
+                "provider_id": procedure.provider_id,
+                "appointment_id": procedure.appointment_id,
+            })
+            .to_string(),
+        },
+    )?;
     Ok(procedure_id)
 }
 

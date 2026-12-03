@@ -239,6 +239,29 @@ pub(super) fn adjudicate(
             command_id,
         )?;
     }
+    let offices = claim_offices(db, claim_id)?;
+    let paid_cents: i64 = eob.iter().map(|line| line.insurer_cents).sum();
+    let patient_cents: i64 = eob.iter().map(|line| line.patient_cents).sum();
+    let write_off_cents: i64 = eob.iter().map(|line| line.write_off_cents).sum();
+    crate::domain_events::append_domain_event(
+        db,
+        command_id,
+        &crate::domain_events::NewDomainEvent {
+            event_type: crate::domain_events::DomainEventType::ClaimAdjudicated,
+            entity_kind: CLAIM_TABLE,
+            entity_id: claim_id,
+            office_id: offices.first().map(String::as_str),
+            patient_id: Some(&owner.patient_id),
+            payload_json: serde_json::json!({
+                "chart_id": claim.chart_id,
+                "coverage_id": claim.coverage_id,
+                "paid_cents": paid_cents,
+                "patient_cents": patient_cents,
+                "write_off_cents": write_off_cents,
+            })
+            .to_string(),
+        },
+    )?;
     Ok(event_id)
 }
 

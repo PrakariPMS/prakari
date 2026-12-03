@@ -966,7 +966,7 @@ fn submit_claim_paper_writes_no_outbox_message_and_only_event_command_and_audit_
     assert_eq!(outbox_rows(db), 0);
     assert_eq!(
         tables_that_gained_rows(&before, &after),
-        names(&["audit_event", "chart_event", "command"])
+        names(&["audit_event", "chart_event", "command", "domain_event"])
     );
 }
 
@@ -1865,7 +1865,7 @@ fn adjudication_with_no_write_off_appends_the_event_and_posts_no_money() {
     let after = row_counts(db);
     assert_eq!(
         tables_that_gained_rows(&before, &after),
-        names(&["audit_event", "chart_event", "command"])
+        names(&["audit_event", "chart_event", "command", "domain_event"])
     );
     assert_eq!(receivable_cents(db), FEE_CENTS);
 }
@@ -2556,7 +2556,13 @@ fn submit_claim_clearinghouse_writes_one_outbox_message_in_the_claim_transaction
     let after = row_counts(db);
     assert_eq!(
         tables_that_gained_rows(&before, &after),
-        names(&["audit_event", "chart_event", "command", "outbox_message"])
+        names(&[
+            "audit_event",
+            "chart_event",
+            "command",
+            "domain_event",
+            "outbox_message"
+        ])
     );
     let events = chart_events::read_stream(db, StreamType::Claim, &claim_id).unwrap();
     assert_eq!(events[1].id, event_id);
@@ -3038,7 +3044,7 @@ fn an_835_stored_as_an_inbox_message_leaves_the_journal_unchanged() {
     assert!(stored.newly_stored);
     assert_eq!(
         tables_that_gained_rows(&before, &after),
-        names(&["inbox_message"])
+        names(&["command", "domain_event", "inbox_message"])
     );
     assert_eq!(journal_rows(db), journal_before);
     assert_eq!(receivable_cents(db), receivable_before);

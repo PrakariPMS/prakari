@@ -271,6 +271,22 @@ pub fn stage_web_submission(
                 None,
                 command.id(),
             )?;
+            crate::domain_events::append_domain_event(
+                db,
+                command.id(),
+                &crate::domain_events::NewDomainEvent {
+                    event_type: crate::domain_events::DomainEventType::WebSubmissionStaged,
+                    entity_kind: WEB_SUBMISSION_TABLE,
+                    entity_id: &submission_id,
+                    office_id: Some(input.office_id),
+                    patient_id: None,
+                    payload_json: serde_json::json!({
+                        "kind": input.kind.as_str(),
+                        "source_channel": source,
+                    })
+                    .to_string(),
+                },
+            )?;
             inserted = true;
             Ok(submission_id)
         },

@@ -310,6 +310,7 @@ fn complete_procedure_appends_the_event_writes_the_procedure_and_one_target_and_
             "audit_event",
             "chart_event",
             "command",
+            "domain_event",
             "procedure"
         ]
     );

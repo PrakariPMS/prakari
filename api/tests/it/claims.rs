@@ -5084,7 +5084,10 @@ async fn importing_an_835_returns_the_exact_proposals_and_the_eob_route_posts_th
             },
         })
     );
-    assert_eq!(money_rows(&desk).await, before);
+    assert_eq!(
+        money_rows(&desk).await,
+        vec![before[0], before[1], before[2], before[3] + 1]
+    );
     let outcome = &proposals[0]["outcome"];
     let body = json!({
         "idempotency_key": proposals[0]["idempotency_key"],

@@ -374,6 +374,22 @@ fn execute_merge(
         Some(&target.patient_id),
         command_id,
     )?;
+    crate::domain_events::append_domain_event(
+        db,
+        command_id,
+        &crate::domain_events::NewDomainEvent {
+            event_type: crate::domain_events::DomainEventType::PatientMerged,
+            entity_kind: PATIENT_TABLE,
+            entity_id: &target.patient_id,
+            office_id: Some(&target.home_office_id),
+            patient_id: Some(&target.patient_id),
+            payload_json: serde_json::json!({
+                "source_patient_id": source.patient_id,
+                "surviving_patient_id": target.patient_id,
+            })
+            .to_string(),
+        },
+    )?;
     commands::record_changes(
         db,
         command_id,
