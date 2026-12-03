@@ -3653,3 +3653,49 @@ BEFORE DELETE ON worklist_batch_run
 BEGIN
   SELECT RAISE(ABORT, 'worklist batch run is immutable');
 END;
+
+CREATE TABLE domain_event (
+  cursor        INTEGER PRIMARY KEY AUTOINCREMENT,
+  event_id      TEXT NOT NULL UNIQUE CHECK (event_id <> ''),
+  event_type    TEXT NOT NULL CHECK (event_type IN (
+                  'appointment.booked',
+                  'appointment.confirmed',
+                  'appointment.arrived',
+                  'appointment.cancelled',
+                  'appointment.no_show',
+                  'procedure.completed',
+                  'plan.accepted',
+                  'claim.submitted',
+                  'claim.denied',
+                  'claim.adjudicated',
+                  'lab_case.overdue',
+                  'web_submission.staged',
+                  'task.created',
+                  'task.completed',
+                  'patient.merged',
+                  'inbox_message.received'
+                )),
+  entity_kind   TEXT NOT NULL CHECK (entity_kind <> ''),
+  entity_id     TEXT NOT NULL CHECK (entity_id <> ''),
+  office_id     TEXT REFERENCES office (id),
+  patient_id    TEXT REFERENCES patient (id),
+  command_id    TEXT NOT NULL REFERENCES command (id),
+  occurred_at   TEXT NOT NULL CHECK (occurred_at <> ''),
+  payload_json  TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(payload_json) AND json_type(payload_json) = 'object')
+) STRICT;
+CREATE INDEX domain_event_type_cursor ON domain_event (event_type, cursor);
+CREATE INDEX domain_event_office_cursor ON domain_event (office_id, cursor);
+CREATE INDEX domain_event_patient_cursor ON domain_event (patient_id, cursor);
+CREATE INDEX domain_event_command ON domain_event (command_id);
+
+CREATE TRIGGER domain_event_no_update
+BEFORE UPDATE ON domain_event
+BEGIN
+  SELECT RAISE(ABORT, 'domain event is immutable');
+END;
+
+CREATE TRIGGER domain_event_no_delete
+BEFORE DELETE ON domain_event
+BEGIN
+  SELECT RAISE(ABORT, 'domain event is immutable');
+END;

@@ -2525,6 +2525,14 @@ Reopening a `completed` task clears `completed_by`, `completed_at`, and `complet
 
 `src/tasks.rs` implements six single-transaction idempotent commands (`create_staff_task`, `assign_staff_task`, `snooze_staff_task`, `reopen_staff_task`, `complete_staff_task`, `cancel_staff_task`), each appending a `staff_task_event` and writing one `audit_event` atomically, plus three audited reads (`list_tasks`, `list_patient_tasks`, `get_task`). HTTP routes live under `/api/tasks`, `/api/tasks/{task_id}`, `/api/tasks/{task_id}/{assign,snooze,reopen,complete,cancel}`, and `/api/patients/{patient_id}/tasks`. `src/reports/overdue_tasks.rs` registers the `overdue_tasks` Worklist report (key `3`, `schedule.view`), listing actionable tasks whose `due_on < building_day` with patient names reading `Withheld` whenever the reader lacks `patient.view` for that patient.
 
+## Domain event log (ADR 0022)
+
+Committed business transitions are appended transactionally to `domain_event` inside the originating command's SQLite transaction ([ADR 0022](adr/0022-domain-event-log.md), amending [ADR 0009](adr/0009-day-book-live-updates.md)).
+
+- `domain_event` (`STRICT`) stores strictly monotonic `cursor INTEGER PRIMARY KEY AUTOINCREMENT`, unique ULID `event_id`, `event_type` constrained to the 16 canonical v1 dental event types (`appointment.booked`, `appointment.confirmed`, `appointment.arrived`, `appointment.cancelled`, `appointment.no_show`, `procedure.completed`, `plan.accepted`, `claim.submitted`, `claim.denied`, `claim.adjudicated`, `lab_case.overdue`, `web_submission.staged`, `task.created`, `task.completed`, `patient.merged`, `inbox_message.received`), `entity_kind`, `entity_id`, nullable `office_id` (`REFERENCES office (id)`), nullable `patient_id` (`REFERENCES patient (id)`), `command_id` (`REFERENCES command (id)`), `occurred_at`, and `payload_json` (validated JSON object holding only opaque IDs and non-PHI codes/dates/totals—never patient names, notes, or clinical text).
+- Indexes cover every query and foreign-key child column: `domain_event_type_cursor (event_type, cursor)`, `domain_event_office_cursor (office_id, cursor)`, `domain_event_patient_cursor (patient_id, cursor)`, and `domain_event_command (command_id)`.
+- Triggers `domain_event_no_update` and `domain_event_no_delete` enforce strict append-only immutability. Rolled-back savepoints and refused commands discard any uncommitted `domain_event` rows, idempotent command replays emit no duplicates, and outermost-commit signaling broadcasts the latest committed `cursor` alongside ADR 0009's `version`.
+
 ## Cross-row consistency
 
 A foreign key says a row exists. It does not say the rows belong together. Commands validate that the rows they link belong together, and the database does not use composite keys for it. Each command checks, in its transaction:
@@ -2541,7 +2549,7 @@ A foreign key says a row exists. It does not say the rows belong together. Comma
 
 - A posted line is immutable. Triggers abort any update or delete on `journal_entry` and `journal_line`. Reversals cannot exceed the amount still open on the original entry.
 - An estimate posts no money. Completing a procedure posts no money until the charge command runs. A finding of existing work posts no money.
-- `chart_event`, `appointment_event`, and `audit_event` are append-only. Triggers abort any update or delete. A signed note revision and a submitted claim version are immutable because their events are.
+- `chart_event`, `appointment_event`, `audit_event`, and `domain_event` are append-only. Triggers abort any update or delete. A signed note revision and a submitted claim version are immutable because their events are.
 - An allocation cannot exceed the target charge's open amount. A receipt's active allocations, refunds, and reversals never exceed its amount.
 - An insurer receipt's unapplied remainder credits unapplied payer funds, never patient credit. Accounts receivable is debited by a payment-side entry only when reversing an applied payment.
 - One patient has one office chart. One patient has at most one open responsible party, enforced by the partial unique index. Responsible-party intervals for one patient never overlap, enforced by the triggers.
