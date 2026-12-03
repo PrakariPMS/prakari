@@ -214,7 +214,14 @@ async fn mcp_enforces_scopes_acting_user_permissions_unknown_fields_rate_limit_a
     )
     .await;
     assert_eq!(list_no_scope.status, StatusCode::OK);
-    assert_eq!(list_no_scope.json()["result"]["tools"], json!([]));
+    let claim_only_body = list_no_scope.json();
+    let claim_only_names: Vec<&str> = claim_only_body["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t["name"].as_str())
+        .collect();
+    assert_eq!(claim_only_names, vec!["get_claim_followup_context"]);
 
     let call_forbidden = send(
         &app,
@@ -285,8 +292,11 @@ async fn mcp_enforces_scopes_acting_user_permissions_unknown_fields_rate_limit_a
         .as_array()
         .unwrap()
         .clone();
-    assert_eq!(tools.len(), 1);
-    assert_eq!(tools[0]["name"], json!("list_daily_exceptions"));
+    let tool_names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
+    assert_eq!(tool_names.len(), 3);
+    assert!(tool_names.contains(&"find_recall_candidates"));
+    assert!(tool_names.contains(&"find_openings"));
+    assert!(tool_names.contains(&"list_daily_exceptions"));
 
     let unknown_envelope = send(
         &app,
@@ -463,8 +473,11 @@ async fn stdio_proxy_forwards_jsonrpc_over_http_without_opening_sqlite() {
         json!("prakari-mcp")
     );
     assert_eq!(lines[1]["id"], json!(2));
-    assert_eq!(
-        lines[1]["result"]["tools"][0]["name"],
-        json!("list_daily_exceptions")
-    );
+    let stdio_names: Vec<&str> = lines[1]["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t["name"].as_str())
+        .collect();
+    assert!(stdio_names.contains(&"list_daily_exceptions"));
 }

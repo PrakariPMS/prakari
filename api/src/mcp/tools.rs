@@ -1,0 +1,1382 @@
+use prakari::adjustments::{self, NewPatientAdjustment};
+use prakari::api_clients::AuthenticatedApiClient;
+use prakari::chart_summary;
+use prakari::claims;
+use prakari::commands::{CommandError, CommandRequest, Reader};
+use prakari::dates::{SqlDate, parse_date};
+use prakari::db::Db;
+use prakari::estimates;
+use prakari::exceptions::{self, DailyExceptionsFilter, ExceptionKind, ExceptionSeverity};
+use prakari::lists;
+use prakari::local_time::LocalRange;
+use prakari::messaging::{self, MessagingChannel, MessagingPurpose, NewPatientMessage};
+use prakari::outreach::{self, ContactOutcome, ContactPurpose};
+use prakari::patients;
+use prakari::permissions::Permission;
+use prakari::reports::catalog;
+use prakari::reports::model::{Cell, ReportError, ReportRequest};
+use prakari::schedule::{
+    self, BookingError, BookingOpeningsQuery, ExamDentistChoice, NewAppointment, ProviderChoice,
+    ResourceSegment,
+};
+use prakari::sha256::sha256_hex;
+use prakari::tasks::{self, NewStaffTask, TaskEntityKind, TaskPriority};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::mcp::auth::caller_holds_all;
+use crate::mcp::protocol::{
+    CODE_CONFLICT, CODE_DOMAIN_REFUSAL, CODE_FORBIDDEN, CODE_INTERNAL_ERROR, CODE_INVALID_PARAMS,
+    JsonRpcResponse, McpToolAnnotations, McpToolSpec,
+};
+
+pub struct RegisteredTool {
+    pub spec: McpToolSpec,
+    pub required: &'static [Permission],
+    pub writes: bool,
+}
+
+pub enum ToolCallError {
+    InvalidParams(String),
+    Forbidden(String),
+    SandboxBlocked,
+    Conflict { code: &'static str, message: String },
+    DomainRefusal { code: &'static str, message: String },
+    Internal(String),
+}
+
+impl ToolCallError {
+    pub fn into_response(self, id: Value) -> JsonRpcResponse {
+        match self {
+            Self::InvalidParams(message) => {
+                JsonRpcResponse::err(id, CODE_INVALID_PARAMS, message, "invalid_params")
+            }
+            Self::Forbidden(message) => {
+                JsonRpcResponse::err(id, CODE_FORBIDDEN, message, "forbidden")
+            }
+            Self::SandboxBlocked => JsonRpcResponse::err(
+                id,
+                CODE_FORBIDDEN,
+                "Sandbox tokens cannot execute mutating tools.",
+                "sandbox_write_blocked",
+            ),
+            Self::Conflict { code, message } => {
+                JsonRpcResponse::err(id, CODE_CONFLICT, message, code)
+            }
+            Self::DomainRefusal { code, message } => {
+                JsonRpcResponse::err(id, CODE_DOMAIN_REFUSAL, message, code)
+            }
+            Self::Internal(message) => {
+                JsonRpcResponse::err(id, CODE_INTERNAL_ERROR, message, "internal_error")
+            }
+        }
+    }
+}
+
+fn read_annotations() -> McpToolAnnotations {
+    McpToolAnnotations {
+        read_only_hint: true,
+        destructive_hint: false,
+        idempotent_hint: true,
+    }
+}
+
+fn write_annotations() -> McpToolAnnotations {
+    McpToolAnnotations {
+        read_only_hint: false,
+        destructive_hint: false,
+        idempotent_hint: true,
+    }
+}
+
+pub fn registered_tools() -> Vec<RegisteredTool> {
+    vec![
+        RegisteredTool {
+            spec: McpToolSpec {
+                name: "find_recall_candidates",
+                description: "List due recall candidates within the caller's permitted offices.",
+                input_schema: json!({
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                        "limit": { "type": "integer", "minimum": 1, "maximum": 200 }
+                    }
+                }),
+                annotations: read_annotations(),
+            },
+            required: &[Permission::ScheduleView],
+            writes: false,
+        },
+        RegisteredTool {
+            spec: McpToolSpec {
+                name: "find_unscheduled_treatment",
+                description: "List patients with open unscheduled treatment plan items.",
+                input_schema: json!({
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                        "office_id": { "type": "string" },
+                        "limit": { "type": "integer", "minimum": 1, "maximum": 200 }
+                    }
+                }),
+                annotations: read_annotations(),
+            },
+            required: &[Permission::ChartView],
+            writes: false,
+        },
+        RegisteredTool {
+            spec: McpToolSpec {
+                name: "get_claim_followup_context",
+                description: "Read a patient's active claims, scrub problems, and allowed follow-up actions.",
+                input_schema: json!({
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["patient_id"],
+                    "properties": {
+                        "patient_id": { "type": "string" },
+                        "claim_id": { "type": "string" }
+                    }
+                }),
+                annotations: read_annotations(),
+            },
+            required: &[Permission::ClaimView],
+            writes: false,
+        },
+        RegisteredTool {
+            spec: McpToolSpec {
+                name: "get_patient_summary",
+                description: "Read a permission-scoped patient summary with identifiers masked unless phi.export is held.",
+                input_schema: json!({
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["patient_id"],
+                    "properties": {
+                        "patient_id": { "type": "string" }
+                    }
+                }),
+                annotations: read_annotations(),
+            },
+            required: &[Permission::PatientView],
+            writes: false,
+        },
+        RegisteredTool {
+            spec: McpToolSpec {
+                name: "calculate_treatment_estimate",
+                description: "Calculate open treatment plan estimates with structured Estimate / From EOB / Unknown basis and assumptions.",
+                input_schema: json!({
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["chart_id"],
+                    "properties": {
+                        "chart_id": { "type": "string" }
+                    }
+                }),
+                annotations: read_annotations(),
+            },
+            required: &[Permission::ChartView],
+            writes: false,
+        },
+        RegisteredTool {
+            spec: McpToolSpec {
+                name: "find_openings",
+                description: "Find available appointment openings respecting provider/operatory availability and appointment types.",
+                input_schema: json!({
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["office_id", "appointment_type_id", "patient_id", "minutes", "from", "through"],
+                    "properties": {
+                        "office_id": { "type": "string" },
+                        "appointment_type_id": { "type": "string" },
+                        "patient_id": { "type": "string" },
+                        "minutes": { "type": "integer", "minimum": 5, "maximum": 480 },
+                        "from": { "type": "string" },
+                        "through": { "type": "string" },
+                        "provider_id": { "type": "string" },
+                        "limit": { "type": "integer", "minimum": 1, "maximum": 100 }
+                    }
+                }),
+                annotations: read_annotations(),
+            },
+            required: &[Permission::ScheduleView],
+            writes: false,
+        },
+        RegisteredTool {
+            spec: McpToolSpec {
+                name: "list_daily_exceptions",
+                description: "List active daily operational exceptions scoped by office and caller permissions.",
+                input_schema: json!({
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                        "office_id": { "type": "string" },
+                        "severity": { "type": "string", "enum": ["fyi", "important", "urgent"] },
+                        "kind": { "type": "string" }
+                    }
+                }),
+                annotations: read_annotations(),
+            },
+            required: &[Permission::ScheduleView],
+            writes: false,
+        },
+        RegisteredTool {
+            spec: McpToolSpec {
+                name: "reserve_appointment",
+                description: "Atomically validate availability and book an appointment with an idempotency key.",
+                input_schema: json!({
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["idempotency_key", "patient_id", "office_id", "starts_local", "ends_local"],
+                    "properties": {
+                        "idempotency_key": { "type": "string" },
+                        "patient_id": { "type": "string" },
+                        "office_id": { "type": "string" },
+                        "starts_local": { "type": "string" },
+                        "ends_local": { "type": "string" },
+                        "operatory_id": { "type": "string" },
+                        "dentist_id": { "type": "string" },
+                        "hygienist_id": { "type": "string" },
+                        "appointment_type_id": { "type": "string" }
+                    }
+                }),
+                annotations: write_annotations(),
+            },
+            required: &[Permission::ScheduleBook],
+            writes: true,
+        },
+        RegisteredTool {
+            spec: McpToolSpec {
+                name: "queue_patient_message",
+                description: "Queue an outbound patient message after enforcing messaging consent and outreach-stop rules.",
+                input_schema: json!({
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["idempotency_key", "person_id", "channel", "purpose", "payload"],
+                    "properties": {
+                        "idempotency_key": { "type": "string" },
+                        "person_id": { "type": "string" },
+                        "channel": { "type": "string", "enum": ["sms", "email", "phone"] },
+                        "purpose": { "type": "string", "enum": ["appointment_reminders", "recall", "marketing"] },
+                        "payload": { "type": "string" }
+                    }
+                }),
+                annotations: write_annotations(),
+            },
+            required: &[Permission::PatientEdit],
+            writes: true,
+        },
+        RegisteredTool {
+            spec: McpToolSpec {
+                name: "create_staff_task",
+                description: "Create a human follow-up staff task with assignee, priority, and due date.",
+                input_schema: json!({
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["idempotency_key", "office_id", "title"],
+                    "properties": {
+                        "idempotency_key": { "type": "string" },
+                        "office_id": { "type": "string" },
+                        "patient_id": { "type": "string" },
+                        "entity_kind": { "type": "string", "enum": ["none", "patient", "appointment", "claim", "treatment_plan", "lab_case", "web_submission"] },
+                        "entity_id": { "type": "string" },
+                        "title": { "type": "string" },
+                        "notes": { "type": "string" },
+                        "priority": { "type": "string", "enum": ["fyi", "important", "urgent"] },
+                        "assigned_user_id": { "type": "string" },
+                        "assigned_role_id": { "type": "string" },
+                        "due_on": { "type": "string" }
+                    }
+                }),
+                annotations: write_annotations(),
+            },
+            required: &[Permission::PatientEdit],
+            writes: true,
+        },
+        RegisteredTool {
+            spec: McpToolSpec {
+                name: "record_recall_contact",
+                description: "Record a recall or treatment follow-up contact attempt for a patient.",
+                input_schema: json!({
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["idempotency_key", "patient_id", "purpose", "outcome"],
+                    "properties": {
+                        "idempotency_key": { "type": "string" },
+                        "patient_id": { "type": "string" },
+                        "purpose": { "type": "string", "enum": ["recall", "treatment"] },
+                        "outcome": { "type": "string", "enum": ["will_call", "left_message", "no_answer", "declined", "booked"] }
+                    }
+                }),
+                annotations: write_annotations(),
+            },
+            required: &[Permission::PatientEdit, Permission::ScheduleView],
+            writes: true,
+        },
+        RegisteredTool {
+            spec: McpToolSpec {
+                name: "prepare_claim_submission",
+                description: "Optionally attach claim documents and run the claim scrubber, returning structured problems and readiness.",
+                input_schema: json!({
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["idempotency_key", "claim_id"],
+                    "properties": {
+                        "idempotency_key": { "type": "string" },
+                        "claim_id": { "type": "string" },
+                        "document_ids": { "type": "array", "items": { "type": "string" } }
+                    }
+                }),
+                annotations: write_annotations(),
+            },
+            required: &[Permission::ClaimPrepare, Permission::ClaimView],
+            writes: true,
+        },
+        RegisteredTool {
+            spec: McpToolSpec {
+                name: "create_sales_tax_adjustment",
+                description: "Post a positive sales-tax charge adjustment on a patient ledger.",
+                input_schema: json!({
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["idempotency_key", "patient_id", "office_id", "amount_cents", "reason"],
+                    "properties": {
+                        "idempotency_key": { "type": "string" },
+                        "patient_id": { "type": "string" },
+                        "office_id": { "type": "string" },
+                        "amount_cents": { "type": "integer", "minimum": 1 },
+                        "reason": { "type": "string" }
+                    }
+                }),
+                annotations: write_annotations(),
+            },
+            required: &[Permission::MoneyAdjust],
+            writes: true,
+        },
+        RegisteredTool {
+            spec: McpToolSpec {
+                name: "create_discount_plan_adjustment",
+                description: "Post a credit discount-plan adjustment on a patient ledger.",
+                input_schema: json!({
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["idempotency_key", "patient_id", "office_id", "amount_cents", "reason"],
+                    "properties": {
+                        "idempotency_key": { "type": "string" },
+                        "patient_id": { "type": "string" },
+                        "office_id": { "type": "string" },
+                        "amount_cents": { "type": "integer", "minimum": 1 },
+                        "reason": { "type": "string" }
+                    }
+                }),
+                annotations: write_annotations(),
+            },
+            required: &[Permission::MoneyAdjust],
+            writes: true,
+        },
+    ]
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FindRecallCandidatesArgs {
+    #[serde(default)]
+    limit: Option<usize>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FindUnscheduledTreatmentArgs {
+    #[serde(default)]
+    office_id: Option<String>,
+    #[serde(default)]
+    limit: Option<usize>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GetClaimFollowupContextArgs {
+    patient_id: String,
+    #[serde(default)]
+    claim_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GetPatientSummaryArgs {
+    patient_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CalculateTreatmentEstimateArgs {
+    chart_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FindOpeningsArgs {
+    office_id: String,
+    appointment_type_id: String,
+    patient_id: String,
+    minutes: i64,
+    from: String,
+    through: String,
+    #[serde(default)]
+    provider_id: Option<String>,
+    #[serde(default)]
+    limit: Option<usize>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ListDailyExceptionsArgs {
+    #[serde(default)]
+    office_id: Option<String>,
+    #[serde(default)]
+    severity: Option<String>,
+    #[serde(default)]
+    kind: Option<String>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct ReserveAppointmentArgs {
+    idempotency_key: String,
+    patient_id: String,
+    office_id: String,
+    starts_local: String,
+    ends_local: String,
+    #[serde(default)]
+    operatory_id: Option<String>,
+    #[serde(default)]
+    dentist_id: Option<String>,
+    #[serde(default)]
+    hygienist_id: Option<String>,
+    #[serde(default)]
+    appointment_type_id: Option<String>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct QueuePatientMessageArgs {
+    idempotency_key: String,
+    person_id: String,
+    channel: String,
+    purpose: String,
+    payload: String,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct CreateStaffTaskArgs {
+    idempotency_key: String,
+    office_id: String,
+    #[serde(default)]
+    patient_id: Option<String>,
+    #[serde(default)]
+    entity_kind: Option<String>,
+    #[serde(default)]
+    entity_id: Option<String>,
+    title: String,
+    #[serde(default)]
+    notes: Option<String>,
+    #[serde(default)]
+    priority: Option<String>,
+    #[serde(default)]
+    assigned_user_id: Option<String>,
+    #[serde(default)]
+    assigned_role_id: Option<String>,
+    #[serde(default)]
+    due_on: Option<String>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct RecordRecallContactArgs {
+    idempotency_key: String,
+    patient_id: String,
+    purpose: String,
+    outcome: String,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct PrepareClaimSubmissionArgs {
+    idempotency_key: String,
+    claim_id: String,
+    #[serde(default)]
+    document_ids: Vec<String>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct PatientAdjustmentArgs {
+    idempotency_key: String,
+    patient_id: String,
+    office_id: String,
+    amount_cents: i64,
+    reason: String,
+}
+
+pub fn execute_tool(
+    db: &Db,
+    client: &AuthenticatedApiClient,
+    tool_name: &str,
+    arguments: Value,
+) -> Result<Value, ToolCallError> {
+    let args_value = if arguments.is_null() {
+        json!({})
+    } else {
+        arguments
+    };
+    match tool_name {
+        "find_recall_candidates" => run_find_recall_candidates(db, client, args_value),
+        "find_unscheduled_treatment" => run_find_unscheduled_treatment(db, client, args_value),
+        "get_claim_followup_context" => run_get_claim_followup_context(db, client, args_value),
+        "get_patient_summary" => run_get_patient_summary(db, client, args_value),
+        "calculate_treatment_estimate" => run_calculate_treatment_estimate(db, client, args_value),
+        "find_openings" => run_find_openings(db, client, args_value),
+        "list_daily_exceptions" => run_list_daily_exceptions(db, client, args_value),
+        "reserve_appointment" => run_reserve_appointment(db, client, args_value),
+        "queue_patient_message" => run_queue_patient_message(db, client, args_value),
+        "create_staff_task" => run_create_staff_task(db, client, args_value),
+        "record_recall_contact" => run_record_recall_contact(db, client, args_value),
+        "prepare_claim_submission" => run_prepare_claim_submission(db, client, args_value),
+        "create_sales_tax_adjustment" => run_patient_adjustment(db, client, args_value, true),
+        "create_discount_plan_adjustment" => run_patient_adjustment(db, client, args_value, false),
+        _ => Err(ToolCallError::InvalidParams(format!(
+            "Unknown MCP tool '{tool_name}'."
+        ))),
+    }
+}
+
+fn require_gate(
+    db: &Db,
+    client: &AuthenticatedApiClient,
+    required: &[Permission],
+    office_id: Option<&str>,
+    writes: bool,
+) -> Result<(), ToolCallError> {
+    if writes && client.sandbox {
+        return Err(ToolCallError::SandboxBlocked);
+    }
+    let allowed = caller_holds_all(db, client, required, office_id)
+        .map_err(|err| ToolCallError::Internal(err.to_string()))?;
+    if !allowed {
+        return Err(ToolCallError::Forbidden(
+            "Caller lacks required permission or office scope.".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+fn require_idempotency_key(raw: &str) -> Result<&str, ToolCallError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(ToolCallError::InvalidParams(
+            "idempotency_key must not be empty.".to_string(),
+        ));
+    }
+    Ok(trimmed)
+}
+
+fn request_hash_of<T: Serialize>(tool_name: &str, value: &T) -> Result<String, ToolCallError> {
+    let serialized = serde_json::to_string(value)
+        .map_err(|err| ToolCallError::Internal(format!("serialize hash: {err}")))?;
+    Ok(sha256_hex(format!("{tool_name}:{serialized}").as_bytes()))
+}
+
+fn parse_args<T: for<'de> Deserialize<'de>>(
+    tool_name: &str,
+    value: Value,
+) -> Result<T, ToolCallError> {
+    serde_json::from_value(value)
+        .map_err(|_| ToolCallError::InvalidParams(format!("Invalid arguments for {tool_name}.")))
+}
+
+fn run_find_recall_candidates(
+    db: &Db,
+    client: &AuthenticatedApiClient,
+    args_value: Value,
+) -> Result<Value, ToolCallError> {
+    let args: FindRecallCandidatesArgs = parse_args("find_recall_candidates", args_value)?;
+    require_gate(db, client, &[Permission::ScheduleView], None, false)?;
+    let reader = Reader {
+        user_id: &client.acting_user_id,
+    };
+    let rows = lists::due_recall(db, &reader).map_err(map_command_error)?;
+    let limit = args.limit.unwrap_or(50).clamp(1, 200);
+    let candidates: Vec<Value> = rows
+        .into_iter()
+        .take(limit)
+        .map(|row| {
+            json!({
+                "chart_id": row.chart_id,
+                "patient_id": row.patient_id,
+                "patient_name": row.patient_name,
+                "due_date": row.due_date.to_string(),
+                "months_overdue": row.months_overdue,
+                "interval_months": row.interval_months,
+                "bookable": row.bookable,
+                "next_visit_withheld": row.next_visit_withheld,
+            })
+        })
+        .collect();
+    Ok(json!({ "candidates": candidates }))
+}
+
+fn run_find_unscheduled_treatment(
+    db: &Db,
+    client: &AuthenticatedApiClient,
+    args_value: Value,
+) -> Result<Value, ToolCallError> {
+    let args: FindUnscheduledTreatmentArgs = parse_args("find_unscheduled_treatment", args_value)?;
+    let target_office = args.office_id.as_deref().or(client.office_id.as_deref());
+    require_gate(db, client, &[Permission::ChartView], target_office, false)?;
+    let reader = Reader {
+        user_id: &client.acting_user_id,
+    };
+    let req = ReportRequest {
+        office_id: target_office.map(ToString::to_string),
+        ..ReportRequest::default()
+    };
+    let report = catalog::run_report(db, &reader, "unscheduled_treatment", &req).map_err(
+        |err| match err {
+            ReportError::Command(cmd) => map_command_error(cmd),
+            other => ToolCallError::DomainRefusal {
+                code: "report_refused",
+                message: format!("{other:?}"),
+            },
+        },
+    )?;
+    let limit = args.limit.unwrap_or(50).clamp(1, 200);
+    let rows: Vec<Value> = report
+        .rows
+        .into_iter()
+        .take(limit)
+        .map(|row| {
+            let cells: Vec<Value> = row
+                .cells
+                .into_iter()
+                .map(|cell| match cell {
+                    Cell::Empty => Value::Null,
+                    Cell::Text(text) => Value::String(text),
+                    Cell::Number(num) => json!(num),
+                })
+                .collect();
+            json!({
+                "key": row.key,
+                "cells": cells,
+            })
+        })
+        .collect();
+    Ok(json!({
+        "title": report.title,
+        "columns": report.columns.into_iter().map(|col| col.label).collect::<Vec<_>>(),
+        "rows": rows,
+    }))
+}
+
+fn run_get_claim_followup_context(
+    db: &Db,
+    client: &AuthenticatedApiClient,
+    args_value: Value,
+) -> Result<Value, ToolCallError> {
+    let args: GetClaimFollowupContextArgs = parse_args("get_claim_followup_context", args_value)?;
+    require_gate(db, client, &[Permission::ClaimView], None, false)?;
+    let reader = Reader {
+        user_id: &client.acting_user_id,
+    };
+    let patient_claims =
+        claims::patient_claims(db, &reader, &args.patient_id).map_err(map_command_error)?;
+    let claims_json: Vec<Value> = patient_claims
+        .claims
+        .into_iter()
+        .filter(|card| {
+            args.claim_id
+                .as_deref()
+                .is_none_or(|cid| cid == card.claim_id)
+        })
+        .map(|card| {
+            let problems: Vec<Value> = card
+                .problems
+                .into_iter()
+                .map(|p| {
+                    json!({
+                        "code": p.code.as_str(),
+                        "severity": p.severity.as_str(),
+                        "message": p.message,
+                    })
+                })
+                .collect();
+            let allowed_actions: Vec<&'static str> = card
+                .allowed_actions
+                .into_iter()
+                .map(|a| a.as_str())
+                .collect();
+            json!({
+                "claim_id": card.claim_id,
+                "status": card.status,
+                "carrier": card.carrier,
+                "plan": card.plan,
+                "submitted_at": card.submitted_at,
+                "fee_cents": card.fee_cents,
+                "allowed_cents": card.allowed_cents,
+                "held_write_off_cents": card.held_write_off_cents,
+                "problems": problems,
+                "allowed_actions": allowed_actions,
+                "refusal": card.refusal.map(|r| json!({
+                    "code": r.code,
+                    "appeal_due_on": r.appeal_due_on.map(|d| d.to_string()),
+                })),
+            })
+        })
+        .collect();
+    Ok(json!({
+        "patient_id": args.patient_id,
+        "claims": claims_json,
+    }))
+}
+
+fn mask_identifier(raw: &str) -> String {
+    let chars: Vec<char> = raw.chars().collect();
+    if chars.len() <= 4 {
+        "****".to_string()
+    } else {
+        let tail: String = chars[chars.len() - 4..].iter().collect();
+        format!("****{tail}")
+    }
+}
+
+fn run_get_patient_summary(
+    db: &Db,
+    client: &AuthenticatedApiClient,
+    args_value: Value,
+) -> Result<Value, ToolCallError> {
+    let args: GetPatientSummaryArgs = parse_args("get_patient_summary", args_value)?;
+    require_gate(db, client, &[Permission::PatientView], None, false)?;
+    let reader = Reader {
+        user_id: &client.acting_user_id,
+    };
+    let Some(patient) =
+        patients::patient_by_id(db, &reader, &args.patient_id).map_err(map_command_error)?
+    else {
+        return Err(ToolCallError::DomainRefusal {
+            code: "unknown_patient",
+            message: "Patient not found.".to_string(),
+        });
+    };
+    if let Some(bound_office) = client.office_id.as_deref()
+        && bound_office != patient.home_office_id
+    {
+        return Err(ToolCallError::Forbidden(
+            "Patient belongs to an office outside the caller's scope.".to_string(),
+        ));
+    }
+    let can_export = caller_holds_all(db, client, &[Permission::PhiExport], None)
+        .map_err(|err| ToolCallError::Internal(err.to_string()))?;
+    let can_view_chart = caller_holds_all(
+        db,
+        client,
+        &[Permission::ChartView],
+        Some(&patient.home_office_id),
+    )
+    .map_err(|err| ToolCallError::Internal(err.to_string()))?;
+
+    let mut chart_section = Value::Null;
+    if can_view_chart && let Some(chart_id) = patient.chart_id.as_deref() {
+        let summary =
+            chart_summary::chart_summary(db, &reader, chart_id).map_err(map_command_error)?;
+        let estimate =
+            estimates::patient_estimate(db, &reader, chart_id).map_err(map_command_error)?;
+        let coverages: Vec<Value> = estimate
+            .coverages
+            .into_iter()
+            .map(|cov| {
+                let member_id = cov.member_id.map(|mid| {
+                    if can_export {
+                        mid
+                    } else {
+                        mask_identifier(&mid)
+                    }
+                });
+                json!({
+                    "coverage_id": cov.coverage_id,
+                    "carrier_name": cov.carrier_name,
+                    "plan_name": cov.plan_name,
+                    "member_id": member_id,
+                })
+            })
+            .collect();
+        chart_section = json!({
+            "chart_id": chart_id,
+            "coverages": coverages,
+            "open_plan_items": summary.plan.as_ref().map(|p| p.items.len()).unwrap_or(0),
+            "conditions_count": summary.conditions.len(),
+        });
+    }
+    Ok(json!({
+        "patient_id": patient.patient_id,
+        "display_name": patient.display_name,
+        "chart_number": patient.chart_number,
+        "home_office_id": patient.home_office_id,
+        "chart_id": patient.chart_id,
+        "identifiers_masked": !can_export,
+        "chart": chart_section,
+    }))
+}
+
+fn run_calculate_treatment_estimate(
+    db: &Db,
+    client: &AuthenticatedApiClient,
+    args_value: Value,
+) -> Result<Value, ToolCallError> {
+    let args: CalculateTreatmentEstimateArgs =
+        parse_args("calculate_treatment_estimate", args_value)?;
+    require_gate(db, client, &[Permission::ChartView], None, false)?;
+    let reader = Reader {
+        user_id: &client.acting_user_id,
+    };
+    let estimate =
+        estimates::patient_estimate(db, &reader, &args.chart_id).map_err(map_command_error)?;
+    let lines: Vec<Value> = estimate
+        .lines
+        .into_iter()
+        .map(|line| {
+            json!({
+                "plan_item_id": line.plan_item_id,
+                "code": line.code,
+                "label": line.label,
+                "target": line.target,
+                "phase": line.phase,
+                "fee_cents": line.fee_cents,
+                "allowed_cents": line.allowed_cents,
+                "writeoff_cents": line.writeoff_cents,
+                "insurer_cents": line.insurer_cents,
+                "patient_cents": line.patient_cents,
+                "basis_kind": line.basis.as_ref().map(|b| b.kind()),
+                "basis_assumptions": line.basis.as_ref().map(|b| b.note()),
+            })
+        })
+        .collect();
+    Ok(json!({
+        "chart_id": estimate.chart_id,
+        "patient_id": estimate.patient_id,
+        "calculated_at": estimate.calculated_at,
+        "totals": {
+            "fee_cents": estimate.totals.fee_cents,
+            "writeoff_cents": estimate.totals.writeoff_cents,
+            "insurer_cents": estimate.totals.insurer_cents,
+            "patient_cents": estimate.totals.patient_cents,
+        },
+        "lines": lines,
+    }))
+}
+
+fn run_find_openings(
+    db: &Db,
+    client: &AuthenticatedApiClient,
+    args_value: Value,
+) -> Result<Value, ToolCallError> {
+    let args: FindOpeningsArgs = parse_args("find_openings", args_value)?;
+    require_gate(
+        db,
+        client,
+        &[Permission::ScheduleView],
+        Some(&args.office_id),
+        false,
+    )?;
+    let Some(from) = parse_date(&args.from) else {
+        return Err(ToolCallError::InvalidParams(format!(
+            "Invalid from date '{}'.",
+            args.from
+        )));
+    };
+    let Some(through) = parse_date(&args.through) else {
+        return Err(ToolCallError::InvalidParams(format!(
+            "Invalid through date '{}'.",
+            args.through
+        )));
+    };
+    let provider = match args.provider_id.as_deref() {
+        Some(id) if !id.trim().is_empty() => ProviderChoice::Provider(id),
+        _ => ProviderChoice::FirstAvailable,
+    };
+    let reader = Reader {
+        user_id: &client.acting_user_id,
+    };
+    let openings = schedule::booking_openings(
+        db,
+        &reader,
+        &BookingOpeningsQuery {
+            office_id: &args.office_id,
+            appointment_type_id: &args.appointment_type_id,
+            patient_id: &args.patient_id,
+            minutes: args.minutes,
+            from,
+            through,
+            provider,
+            exam_dentist: ExamDentistChoice::None,
+            except_appointment_id: None,
+        },
+    )
+    .map_err(map_command_error)?;
+    let limit = args.limit.unwrap_or(25).clamp(1, 100);
+    let slots: Vec<Value> = openings
+        .slots
+        .into_iter()
+        .take(limit)
+        .map(|slot| {
+            json!({
+                "starts_local": slot.starts_local,
+                "provider_id": slot.provider_id,
+                "operatory_id": slot.operatory_id,
+                "exam_dentist_id": slot.exam_dentist_id,
+                "in_matching_zone": slot.in_matching_zone,
+            })
+        })
+        .collect();
+    Ok(json!({
+        "truncated": openings.truncated,
+        "slots": slots,
+    }))
+}
+
+fn run_list_daily_exceptions(
+    db: &Db,
+    client: &AuthenticatedApiClient,
+    args_value: Value,
+) -> Result<Value, ToolCallError> {
+    let args: ListDailyExceptionsArgs = parse_args("list_daily_exceptions", args_value)?;
+    let target_office = args.office_id.as_deref().or(client.office_id.as_deref());
+    require_gate(
+        db,
+        client,
+        &[Permission::ScheduleView],
+        target_office,
+        false,
+    )?;
+    let severity =
+        match args.severity.as_deref() {
+            None => None,
+            Some(raw) => Some(ExceptionSeverity::parse(raw).ok_or_else(|| {
+                ToolCallError::InvalidParams(format!("Invalid severity '{raw}'."))
+            })?),
+        };
+    let kind = match args.kind.as_deref() {
+        None => None,
+        Some(raw) => Some(
+            ExceptionKind::parse(raw)
+                .ok_or_else(|| ToolCallError::InvalidParams(format!("Invalid kind '{raw}'.")))?,
+        ),
+    };
+    let reader = Reader {
+        user_id: &client.acting_user_id,
+    };
+    let filter = DailyExceptionsFilter {
+        office_id: target_office,
+        severity,
+        kind,
+    };
+    let feed = exceptions::daily_exceptions(db, &reader, &filter).map_err(map_command_error)?;
+    let total = feed.fyi_count + feed.important_count + feed.urgent_count;
+    let items: Vec<Value> = feed
+        .items
+        .into_iter()
+        .map(|item| {
+            json!({
+                "kind": item.kind.as_str(),
+                "severity": item.severity.as_str(),
+                "office_id": item.office_id,
+                "patient_id": item.patient_id,
+                "target_kind": item.target_kind.as_str(),
+                "target_id": item.target_id,
+                "summary": item.summary,
+                "age_days": item.age_days,
+            })
+        })
+        .collect();
+    Ok(json!({
+        "counts": {
+            "fyi": feed.fyi_count,
+            "important": feed.important_count,
+            "urgent": feed.urgent_count,
+            "total": total,
+        },
+        "items": items,
+    }))
+}
+
+fn run_reserve_appointment(
+    db: &Db,
+    client: &AuthenticatedApiClient,
+    args_value: Value,
+) -> Result<Value, ToolCallError> {
+    let args: ReserveAppointmentArgs = parse_args("reserve_appointment", args_value)?;
+    let key = require_idempotency_key(&args.idempotency_key)?;
+    require_gate(
+        db,
+        client,
+        &[Permission::ScheduleBook],
+        Some(&args.office_id),
+        true,
+    )?;
+    let hash = request_hash_of("reserve_appointment", &args)?;
+    let range = LocalRange {
+        starts_local: Some(&args.starts_local),
+        ends_local: Some(&args.ends_local),
+        start_utc_offset: None,
+        end_utc_offset: None,
+    };
+    let request = CommandRequest {
+        user_id: &client.acting_user_id,
+        idempotency_key: key,
+        request_hash: &hash,
+    };
+    let booking = NewAppointment {
+        patient_id: &args.patient_id,
+        office_id: &args.office_id,
+        visit: range,
+        operatory: args
+            .operatory_id
+            .as_deref()
+            .map(|resource_id| ResourceSegment { resource_id, range }),
+        dentist: args
+            .dentist_id
+            .as_deref()
+            .map(|resource_id| ResourceSegment { resource_id, range }),
+        hygienist: args
+            .hygienist_id
+            .as_deref()
+            .map(|resource_id| ResourceSegment { resource_id, range }),
+        appointment_type_id: args.appointment_type_id.as_deref(),
+    };
+    let booked = schedule::book_appointment(db, &request, &booking).map_err(map_command_error)?;
+    Ok(json!({
+        "appointment_id": booked.appointment_id,
+        "event_id": booked.event_id,
+    }))
+}
+
+fn run_queue_patient_message(
+    db: &Db,
+    client: &AuthenticatedApiClient,
+    args_value: Value,
+) -> Result<Value, ToolCallError> {
+    let args: QueuePatientMessageArgs = parse_args("queue_patient_message", args_value)?;
+    let key = require_idempotency_key(&args.idempotency_key)?;
+    require_gate(db, client, &[Permission::PatientEdit], None, true)?;
+    let channel = match args.channel.as_str() {
+        "sms" => MessagingChannel::Sms,
+        "email" => MessagingChannel::Email,
+        "phone" => MessagingChannel::Phone,
+        other => {
+            return Err(ToolCallError::InvalidParams(format!(
+                "Invalid messaging channel '{other}'."
+            )));
+        }
+    };
+    let purpose = match args.purpose.as_str() {
+        "appointment_reminders" => MessagingPurpose::AppointmentReminders,
+        "recall" => MessagingPurpose::Recall,
+        "marketing" => MessagingPurpose::Marketing,
+        other => {
+            return Err(ToolCallError::InvalidParams(format!(
+                "Invalid messaging purpose '{other}'."
+            )));
+        }
+    };
+    let hash = request_hash_of("queue_patient_message", &args)?;
+    let request = CommandRequest {
+        user_id: &client.acting_user_id,
+        idempotency_key: key,
+        request_hash: &hash,
+    };
+    let outbox_id = messaging::queue_patient_message(
+        db,
+        &request,
+        &NewPatientMessage {
+            person_id: &args.person_id,
+            channel,
+            purpose,
+            payload: &args.payload,
+        },
+    )
+    .map_err(map_command_error)?;
+    Ok(json!({ "outbox_message_id": outbox_id }))
+}
+
+fn run_create_staff_task(
+    db: &Db,
+    client: &AuthenticatedApiClient,
+    args_value: Value,
+) -> Result<Value, ToolCallError> {
+    let args: CreateStaffTaskArgs = parse_args("create_staff_task", args_value)?;
+    let key = require_idempotency_key(&args.idempotency_key)?;
+    let entity_kind = match args.entity_kind.as_deref() {
+        None | Some("none") => TaskEntityKind::None,
+        Some("patient") => TaskEntityKind::Patient,
+        Some("appointment") => TaskEntityKind::Appointment,
+        Some("claim") => TaskEntityKind::Claim,
+        Some("treatment_plan") => TaskEntityKind::TreatmentPlan,
+        Some("lab_case") => TaskEntityKind::LabCase,
+        Some("web_submission") => TaskEntityKind::WebSubmission,
+        Some(other) => {
+            return Err(ToolCallError::InvalidParams(format!(
+                "Invalid entity_kind '{other}'."
+            )));
+        }
+    };
+    let priority = match args.priority.as_deref() {
+        None | Some("important") => TaskPriority::Important,
+        Some("fyi") => TaskPriority::Fyi,
+        Some("urgent") => TaskPriority::Urgent,
+        Some(other) => {
+            return Err(ToolCallError::InvalidParams(format!(
+                "Invalid priority '{other}'."
+            )));
+        }
+    };
+    let due_on = match args.due_on.as_deref() {
+        None => None,
+        Some(raw) => Some(SqlDate(parse_date(raw).ok_or_else(|| {
+            ToolCallError::InvalidParams(format!("Invalid due_on date '{raw}'."))
+        })?)),
+    };
+    if args.patient_id.is_some() || entity_kind != TaskEntityKind::None {
+        require_gate(
+            db,
+            client,
+            &[Permission::PatientEdit, Permission::PatientView],
+            Some(&args.office_id),
+            true,
+        )?;
+    } else {
+        require_gate(
+            db,
+            client,
+            &[Permission::PatientEdit],
+            Some(&args.office_id),
+            true,
+        )?;
+    }
+    let hash = request_hash_of("create_staff_task", &args)?;
+    let request = CommandRequest {
+        user_id: &client.acting_user_id,
+        idempotency_key: key,
+        request_hash: &hash,
+    };
+    let created = tasks::create_staff_task(
+        db,
+        &request,
+        &NewStaffTask {
+            office_id: &args.office_id,
+            patient_id: args.patient_id.as_deref(),
+            entity_kind,
+            entity_id: args.entity_id.as_deref(),
+            title: &args.title,
+            notes: args.notes.as_deref(),
+            priority,
+            assigned_user_id: args.assigned_user_id.as_deref(),
+            assigned_role_id: args.assigned_role_id.as_deref(),
+            due_on,
+        },
+    )
+    .map_err(map_command_error)?;
+    Ok(json!({
+        "task_id": created.task.id,
+        "status": created.task.status.as_str(),
+        "office_id": created.task.office_id,
+    }))
+}
+
+fn run_record_recall_contact(
+    db: &Db,
+    client: &AuthenticatedApiClient,
+    args_value: Value,
+) -> Result<Value, ToolCallError> {
+    let args: RecordRecallContactArgs = parse_args("record_recall_contact", args_value)?;
+    let key = require_idempotency_key(&args.idempotency_key)?;
+    require_gate(
+        db,
+        client,
+        &[Permission::PatientEdit, Permission::ScheduleView],
+        None,
+        true,
+    )?;
+    let purpose = match args.purpose.as_str() {
+        "recall" => ContactPurpose::Recall,
+        "treatment" => ContactPurpose::Treatment,
+        other => {
+            return Err(ToolCallError::InvalidParams(format!(
+                "Invalid contact purpose '{other}'."
+            )));
+        }
+    };
+    let outcome = match args.outcome.as_str() {
+        "will_call" => ContactOutcome::WillCall,
+        "left_message" => ContactOutcome::LeftMessage,
+        "no_answer" => ContactOutcome::NoAnswer,
+        "declined" => ContactOutcome::Declined,
+        "booked" => ContactOutcome::Booked,
+        other => {
+            return Err(ToolCallError::InvalidParams(format!(
+                "Invalid contact outcome '{other}'."
+            )));
+        }
+    };
+    let hash = request_hash_of("record_recall_contact", &args)?;
+    let request = CommandRequest {
+        user_id: &client.acting_user_id,
+        idempotency_key: key,
+        request_hash: &hash,
+    };
+    let contact_id =
+        outreach::record_recall_contact(db, &request, &args.patient_id, purpose, outcome)
+            .map_err(map_command_error)?;
+    Ok(json!({ "contact_id": contact_id }))
+}
+
+fn run_prepare_claim_submission(
+    db: &Db,
+    client: &AuthenticatedApiClient,
+    args_value: Value,
+) -> Result<Value, ToolCallError> {
+    let args: PrepareClaimSubmissionArgs = parse_args("prepare_claim_submission", args_value)?;
+    let key = require_idempotency_key(&args.idempotency_key)?;
+    require_gate(
+        db,
+        client,
+        &[Permission::ClaimPrepare, Permission::ClaimView],
+        None,
+        true,
+    )?;
+    let hash = request_hash_of("prepare_claim_submission", &args)?;
+    if !args.document_ids.is_empty() {
+        let request = CommandRequest {
+            user_id: &client.acting_user_id,
+            idempotency_key: key,
+            request_hash: &hash,
+        };
+        let doc_refs: Vec<&str> = args.document_ids.iter().map(String::as_str).collect();
+        claims::attach_claim_documents(db, &request, &args.claim_id, &doc_refs)
+            .map_err(map_command_error)?;
+    }
+    let reader = Reader {
+        user_id: &client.acting_user_id,
+    };
+    let Some(claim) =
+        claims::stored_claim(db, &reader, &args.claim_id).map_err(map_command_error)?
+    else {
+        return Err(ToolCallError::DomainRefusal {
+            code: "unknown_claim",
+            message: "Claim not found.".to_string(),
+        });
+    };
+    let problems = claims::scrub(db, &claim).map_err(|err| ToolCallError::DomainRefusal {
+        code: "claim_scrub_error",
+        message: format!("{err:?}"),
+    })?;
+    let ready_to_submit = problems.is_empty();
+    let problems_json: Vec<Value> = problems
+        .into_iter()
+        .map(|p| {
+            json!({
+                "code": p.code.as_str(),
+                "severity": p.severity.as_str(),
+                "line_number": p.line_number,
+                "procedure_id": p.procedure_id,
+                "field": p.field.map(|f| format!("{f:?}")),
+                "message": p.message,
+            })
+        })
+        .collect();
+    Ok(json!({
+        "claim_id": claim.id,
+        "status": claim.status,
+        "ready_to_submit": ready_to_submit,
+        "problems": problems_json,
+    }))
+}
+
+fn run_patient_adjustment(
+    db: &Db,
+    client: &AuthenticatedApiClient,
+    args_value: Value,
+    is_sales_tax: bool,
+) -> Result<Value, ToolCallError> {
+    let tool_name = if is_sales_tax {
+        "create_sales_tax_adjustment"
+    } else {
+        "create_discount_plan_adjustment"
+    };
+    let args: PatientAdjustmentArgs = parse_args(tool_name, args_value)?;
+    let key = require_idempotency_key(&args.idempotency_key)?;
+    if args.amount_cents <= 0 {
+        return Err(ToolCallError::InvalidParams(
+            "amount_cents must be a positive integer.".to_string(),
+        ));
+    }
+    require_gate(
+        db,
+        client,
+        &[Permission::MoneyAdjust],
+        Some(&args.office_id),
+        true,
+    )?;
+    let signed_amount = if is_sales_tax {
+        args.amount_cents
+    } else {
+        -args.amount_cents
+    };
+    let hash = request_hash_of(tool_name, &args)?;
+    let request = CommandRequest {
+        user_id: &client.acting_user_id,
+        idempotency_key: key,
+        request_hash: &hash,
+    };
+    let adjustment_id = adjustments::post_patient_adjustment(
+        db,
+        &request,
+        &NewPatientAdjustment {
+            patient_id: &args.patient_id,
+            office_id: &args.office_id,
+            amount_cents: signed_amount,
+            reason: &args.reason,
+        },
+    )
+    .map_err(map_command_error)?;
+    Ok(json!({
+        "adjustment_id": adjustment_id,
+        "amount_cents": signed_amount,
+    }))
+}
+
+pub fn map_command_error(err: CommandError) -> ToolCallError {
+    match err {
+        CommandError::Forbidden { permission } => ToolCallError::Forbidden(format!(
+            "Forbidden: missing permission '{}'.",
+            permission.as_str()
+        )),
+        CommandError::SystemUser | CommandError::UnknownUser | CommandError::Deactivated => {
+            ToolCallError::Forbidden("Acting user is unavailable.".to_string())
+        }
+        CommandError::IdempotencyKeyReused { .. } => ToolCallError::Conflict {
+            code: "idempotency_key_reused",
+            message: "That idempotency_key was already used with a different payload.".to_string(),
+        },
+        CommandError::Booking(
+            BookingError::ResourceAlreadyReserved { .. } | BookingError::SlotNoLongerFree { .. },
+        ) => ToolCallError::DomainRefusal {
+            code: "slot_conflict",
+            message: "Requested slot conflicts with an existing reservation.".to_string(),
+        },
+        CommandError::Messaging(inner) => ToolCallError::DomainRefusal {
+            code: "messaging_refused",
+            message: format!("{inner:?}"),
+        },
+        other => ToolCallError::DomainRefusal {
+            code: "domain_refusal",
+            message: format!("{other:?}"),
+        },
+    }
+}
