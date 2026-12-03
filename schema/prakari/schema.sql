@@ -50,7 +50,12 @@ CREATE TABLE office (
   building_id                   TEXT NOT NULL REFERENCES building (id),
   name                          TEXT NOT NULL,
   sales_tax_bp                  INTEGER NOT NULL DEFAULT 0 CHECK (sales_tax_bp >= 0),
-  daily_production_goal_cents   INTEGER CHECK (daily_production_goal_cents IS NULL OR daily_production_goal_cents > 0)
+  daily_production_goal_cents   INTEGER CHECK (daily_production_goal_cents IS NULL OR daily_production_goal_cents > 0),
+  billing_npi                   TEXT CHECK (billing_npi IS NULL
+                                            OR (length(billing_npi) = 10 AND billing_npi NOT GLOB '*[^0-9]*')),
+  tax_id                        TEXT CHECK (tax_id IS NULL OR tax_id <> ''),
+  require_inter_office_travel_minutes INTEGER CHECK (require_inter_office_travel_minutes IS NULL
+                                                     OR require_inter_office_travel_minutes >= 0)
 ) STRICT, WITHOUT ROWID;
 CREATE INDEX office_practice ON office (practice_id);
 CREATE INDEX office_building ON office (building_id);
@@ -1428,6 +1433,10 @@ ALTER TABLE practice ADD COLUMN default_fee_schedule_id TEXT REFERENCES fee_sche
 CREATE INDEX practice_default_fee_schedule
   ON practice (default_fee_schedule_id) WHERE default_fee_schedule_id IS NOT NULL;
 
+ALTER TABLE office ADD COLUMN default_fee_schedule_id TEXT REFERENCES fee_schedule (id);
+CREATE INDEX office_default_fee_schedule
+  ON office (default_fee_schedule_id) WHERE default_fee_schedule_id IS NOT NULL;
+
 ALTER TABLE provider ADD COLUMN fee_schedule_id TEXT REFERENCES fee_schedule (id);
 CREATE INDEX provider_fee_schedule
   ON provider (fee_schedule_id) WHERE fee_schedule_id IS NOT NULL;
@@ -2056,6 +2065,17 @@ CREATE INDEX insurance_plan_practice ON insurance_plan (practice_id);
 CREATE INDEX insurance_plan_carrier ON insurance_plan (carrier_id);
 CREATE INDEX insurance_plan_fee_schedule ON insurance_plan (fee_schedule_id) WHERE fee_schedule_id IS NOT NULL;
 CREATE INDEX insurance_plan_allowed_fee_schedule ON insurance_plan (allowed_fee_schedule_id) WHERE allowed_fee_schedule_id IS NOT NULL;
+
+CREATE TABLE insurance_plan_office_fee_schedule (
+  insurance_plan_id        TEXT NOT NULL REFERENCES insurance_plan (id),
+  office_id                TEXT NOT NULL REFERENCES office (id),
+  allowed_fee_schedule_id  TEXT NOT NULL REFERENCES fee_schedule (id),
+  PRIMARY KEY (insurance_plan_id, office_id)
+) STRICT, WITHOUT ROWID;
+CREATE INDEX insurance_plan_office_fee_schedule_office
+  ON insurance_plan_office_fee_schedule (office_id);
+CREATE INDEX insurance_plan_office_fee_schedule_schedule
+  ON insurance_plan_office_fee_schedule (allowed_fee_schedule_id);
 
 CREATE TABLE insurance_plan_frequency_limit (
   id                 INTEGER PRIMARY KEY,

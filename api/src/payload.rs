@@ -90,8 +90,8 @@ use prakari::demo::{DEMO_ROLE_USERS, DemoRoleUser};
 use prakari::documents::ListedDocument;
 use prakari::estimates::{EstimateCoverage, EstimateLine, EstimateTotals, PatientEstimate};
 use prakari::fee_catalog::{
-    FeeScheduleSummary, NetworkPlan, NetworkProvider, ProviderPlanNetworkStatus,
-    ProviderPlanNetworks,
+    FeeScheduleSummary, NetworkPlan, NetworkProvider, PlanOfficeFeeSchedule,
+    ProviderPlanNetworkStatus, ProviderPlanNetworks,
 };
 use prakari::finding_types::{AlloyGrade, FindingType, Material, MissingReason};
 use prakari::forms::{
@@ -105,7 +105,7 @@ use prakari::hours::StrandedVisit;
 use prakari::lab_cases::{LabCaseAction, LabCaseContactOutcome, VisitLabAction};
 use prakari::lists::{ChartRecall, DueRecall, NextVisit, RecallKind, ShortNotice, ShortNoticeItem};
 use prakari::notes::{ChartNote, NoteAction, NoteSigned};
-use prakari::organization::{OfficeSummary, OperatoryKind};
+use prakari::organization::{OfficeBillingSummary, OfficeSummary, OperatoryKind};
 use prakari::outreach::{
     ContactOutcome, ContactPurpose, LastContact, OutreachReason, OutreachStop,
 };
@@ -6682,6 +6682,70 @@ pub struct SetProviderPlanNetworkRequest {
     pub provider_id: String,
     pub insurance_plan_id: String,
     pub in_network: bool,
+}
+
+#[derive(Debug, Clone, Serialize, TS)]
+pub struct OfficeBillingConfigPayload {
+    pub office_id: String,
+    pub office_name: String,
+    pub billing_npi: Option<String>,
+    pub tax_id: Option<String>,
+    pub default_fee_schedule_id: Option<String>,
+    pub require_inter_office_travel_minutes: Option<i64>,
+}
+
+impl From<OfficeBillingSummary> for OfficeBillingConfigPayload {
+    fn from(summary: OfficeBillingSummary) -> Self {
+        Self {
+            office_id: summary.office_id,
+            office_name: summary.office_name,
+            billing_npi: summary.billing_npi,
+            tax_id: summary.tax_id,
+            default_fee_schedule_id: summary.default_fee_schedule_id,
+            require_inter_office_travel_minutes: summary.require_inter_office_travel_minutes,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct SetOfficeBillingConfigRequest {
+    pub idempotency_key: String,
+    #[serde(default)]
+    pub billing_npi: Option<String>,
+    #[serde(default)]
+    pub tax_id: Option<String>,
+    #[serde(default)]
+    pub default_fee_schedule_id: Option<String>,
+    #[serde(default)]
+    pub require_inter_office_travel_minutes: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, TS)]
+pub struct PlanOfficeFeeSchedulePayload {
+    pub insurance_plan_id: String,
+    pub office_id: String,
+    pub allowed_fee_schedule_id: String,
+}
+
+impl From<PlanOfficeFeeSchedule> for PlanOfficeFeeSchedulePayload {
+    fn from(row: PlanOfficeFeeSchedule) -> Self {
+        Self {
+            insurance_plan_id: row.insurance_plan_id,
+            office_id: row.office_id,
+            allowed_fee_schedule_id: row.allowed_fee_schedule_id,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct SetPlanOfficeFeeScheduleRequest {
+    pub idempotency_key: String,
+    pub insurance_plan_id: String,
+    pub office_id: String,
+    #[serde(default)]
+    pub allowed_fee_schedule_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]

@@ -5,7 +5,7 @@ use chrono::NaiveDate;
 use rusqlite::{OptionalExtension, params};
 
 use crate::access::{self, AccessError};
-use crate::commands::{self, Change, CommandError, CommandRequest};
+use crate::commands::{self, Change, CommandError, CommandRequest, ReadTarget, Reader};
 use crate::credentials::{self, CredentialError};
 use crate::dates::{SqlDate, date_text};
 use crate::db::{Clock, Db};
@@ -31,6 +31,8 @@ const SET_APPOINTMENT_TYPE_EMERGENCY: &str = "set_appointment_type_emergency";
 const SET_APPOINTMENT_TYPE_PROCEDURE_CODE: &str = "set_appointment_type_procedure_code";
 const SET_APPOINTMENT_TYPE_OPERATORY: &str = "set_appointment_type_operatory";
 const SET_OFFICE_PRODUCTION_GOAL: &str = "set_office_production_goal";
+const SET_OFFICE_BILLING_CONFIG: &str = "set_office_billing_config";
+const OFFICE_BILLING_CONFIG: &str = "office_billing_config";
 const SET_IDLE_LOCK_MINUTES: &str = "set_idle_lock_minutes";
 const INSTALL: &str = "install";
 const INSTALL_KEY: &str = "install";
@@ -81,6 +83,10 @@ pub enum SetupError {
     ClosureInPast,
     ClosureExists,
     IdleLockOutOfRange,
+    InvalidBillingNpi,
+    BlankTaxId,
+    UnknownFeeSchedule,
+    InvalidTravelMinutes,
 }
 
 impl SetupError {
@@ -105,6 +111,10 @@ impl SetupError {
             SetupError::ClosureInPast => "closure_in_past",
             SetupError::ClosureExists => "closure_exists",
             SetupError::IdleLockOutOfRange => "idle_lock_out_of_range",
+            SetupError::InvalidBillingNpi => "invalid_billing_npi",
+            SetupError::BlankTaxId => "blank_tax_id",
+            SetupError::UnknownFeeSchedule => "unknown_fee_schedule",
+            SetupError::InvalidTravelMinutes => "invalid_travel_minutes",
         }
     }
 
@@ -131,6 +141,12 @@ impl SetupError {
             SetupError::ClosureInPast => "Pick today or a later day.",
             SetupError::ClosureExists => "That day is already closed.",
             SetupError::IdleLockOutOfRange => "The idle lock must be between 1 and 30 minutes.",
+            SetupError::InvalidBillingNpi => "Billing NPI must be exactly 10 digits.",
+            SetupError::BlankTaxId => "Tax ID cannot be blank.",
+            SetupError::UnknownFeeSchedule => "No such fee schedule.",
+            SetupError::InvalidTravelMinutes => {
+                "Inter-office travel minutes must be between 0 and 480."
+            }
         }
     }
 }
@@ -930,6 +946,149 @@ pub fn set_office_production_goal(
             Ok(office_id.to_string())
         },
     )
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OfficeBillingConfig<'a> {
+    pub billing_npi: Option<&'a str>,
+    pub tax_id: Option<&'a str>,
+    pub default_fee_schedule_id: Option<&'a str>,
+    pub require_inter_office_travel_minutes: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OfficeBillingSummary {
+    pub office_id: String,
+    pub office_name: String,
+    pub billing_npi: Option<String>,
+    pub tax_id: Option<String>,
+    pub default_fee_schedule_id: Option<String>,
+    pub require_inter_office_travel_minutes: Option<i64>,
+}
+
+pub fn set_office_billing_config(
+    db: &Db,
+    request: &CommandRequest,
+    office_id: &str,
+    config: &OfficeBillingConfig<'_>,
+) -> Result<OfficeBillingSummary, CommandError> {
+    commands::run_refusable(
+        db,
+        SET_OFFICE_BILLING_CONFIG,
+        request,
+        Access {
+            permission: Permission::SetupOffice,
+            office_id: Some(office_id),
+        },
+        None,
+        |db, command_id| -> Result<String, CommandError> {
+            require_office(db, office_id)?;
+            let clean_npi = match config.billing_npi {
+                Some(raw) => {
+                    let trimmed = raw.trim();
+                    if trimmed.len() != 10 || !trimmed.bytes().all(|b| b.is_ascii_digit()) {
+                        return Err(SetupError::InvalidBillingNpi.into());
+                    }
+                    Some(trimmed)
+                }
+                None => None,
+            };
+            let clean_tax = match config.tax_id {
+                Some(raw) => {
+                    let trimmed = raw.trim();
+                    if trimmed.is_empty() {
+                        return Err(SetupError::BlankTaxId.into());
+                    }
+                    Some(trimmed)
+                }
+                None => None,
+            };
+            if let Some(schedule_id) = config.default_fee_schedule_id {
+                let exists: bool = db.conn().query_row(
+                    "SELECT EXISTS(SELECT 1 FROM fee_schedule WHERE id = ?1)",
+                    [schedule_id],
+                    |row| row.get(0),
+                )?;
+                if !exists {
+                    return Err(SetupError::UnknownFeeSchedule.into());
+                }
+            }
+            if let Some(minutes) = config.require_inter_office_travel_minutes
+                && !(0..=480).contains(&minutes)
+            {
+                return Err(SetupError::InvalidTravelMinutes.into());
+            }
+            db.conn().execute(
+                "UPDATE office \
+                 SET billing_npi = ?1, tax_id = ?2, default_fee_schedule_id = ?3, \
+                     require_inter_office_travel_minutes = ?4 \
+                 WHERE id = ?5",
+                params![
+                    clean_npi,
+                    clean_tax,
+                    config.default_fee_schedule_id,
+                    config.require_inter_office_travel_minutes,
+                    office_id,
+                ],
+            )?;
+            commands::audit_success(
+                db,
+                request,
+                SET_OFFICE_BILLING_CONFIG,
+                OFFICE_TABLE,
+                office_id,
+                None,
+                command_id,
+            )?;
+            Ok(office_id.to_string())
+        },
+    )?;
+    load_office_billing_summary(db, office_id)?.ok_or_else(|| SetupError::UnknownOffice.into())
+}
+
+pub fn office_billing_config(
+    db: &Db,
+    reader: &Reader,
+    office_id: &str,
+) -> Result<Option<OfficeBillingSummary>, CommandError> {
+    commands::read(
+        db,
+        reader,
+        OFFICE_BILLING_CONFIG,
+        Access {
+            permission: Permission::SetupOffice,
+            office_id: Some(office_id),
+        },
+        ReadTarget::Scope {
+            table: OFFICE_TABLE,
+            id: office_id,
+        },
+        |db| load_office_billing_summary(db, office_id),
+    )
+}
+
+fn load_office_billing_summary(
+    db: &Db,
+    office_id: &str,
+) -> rusqlite::Result<Option<OfficeBillingSummary>> {
+    db.conn()
+        .query_row(
+            "SELECT id, name, billing_npi, tax_id, default_fee_schedule_id, \
+                    require_inter_office_travel_minutes \
+             FROM office WHERE id = ?1",
+            [office_id],
+            |row| {
+                Ok(OfficeBillingSummary {
+                    office_id: row.get(0)?,
+                    office_name: row.get(1)?,
+                    billing_npi: row.get(2)?,
+                    tax_id: row.get(3)?,
+                    default_fee_schedule_id: row.get(4)?,
+                    require_inter_office_travel_minutes: row.get(5)?,
+                })
+            },
+        )
+        .optional()
 }
 
 fn require_office(db: &Db, office_id: &str) -> Result<(), CommandError> {

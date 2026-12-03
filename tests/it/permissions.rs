@@ -1884,6 +1884,13 @@ fn read_calls() -> Vec<(&'static str, ReadCall)> {
         ("list_provider_plan_networks", |books, reader| {
             prakari::fee_catalog::list_provider_plan_networks(&books.db, reader).map(drop)
         }),
+        ("list_plan_office_fee_schedules", |books, reader| {
+            prakari::fee_catalog::list_plan_office_fee_schedules(&books.db, reader).map(drop)
+        }),
+        ("office_billing_config", |books, reader| {
+            prakari::organization::office_billing_config(&books.db, reader, PRAKARI_OFFICE)
+                .map(drop)
+        }),
         ("list_procedure_codes", |books, reader| {
             procedure_codes::list_procedure_codes(&books.db, reader).map(drop)
         }),

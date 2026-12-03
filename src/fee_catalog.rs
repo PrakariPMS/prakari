@@ -17,6 +17,9 @@ const FEE_TABLE: &str = "fee";
 const LIST_PROVIDER_PLAN_NETWORKS: &str = "list_provider_plan_networks";
 const SET_PROVIDER_PLAN_NETWORK: &str = "set_provider_plan_network";
 const PROVIDER_PLAN_NETWORK_TABLE: &str = "provider_plan_network";
+const LIST_PLAN_OFFICE_FEE_SCHEDULES: &str = "list_plan_office_fee_schedules";
+const SET_PLAN_OFFICE_FEE_SCHEDULE: &str = "set_plan_office_fee_schedule";
+const PLAN_OFFICE_FEE_SCHEDULE_TABLE: &str = "insurance_plan_office_fee_schedule";
 const CREATE_DHMO_PLAN: &str = "create_dhmo_plan";
 const INSURANCE_PLAN_TABLE: &str = "insurance_plan";
 const CATALOG: Access = Access {
@@ -164,6 +167,139 @@ pub fn set_provider_plan_network(
         insurance_plan_id: insurance_plan_id.to_string(),
         in_network: effective,
     })
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlanOfficeFeeSchedule {
+    pub insurance_plan_id: String,
+    pub office_id: String,
+    pub allowed_fee_schedule_id: String,
+}
+
+pub fn list_plan_office_fee_schedules(
+    db: &Db,
+    reader: &Reader,
+) -> Result<Vec<PlanOfficeFeeSchedule>, CommandError> {
+    commands::read(
+        db,
+        reader,
+        LIST_PLAN_OFFICE_FEE_SCHEDULES,
+        CATALOG,
+        ReadTarget::Query,
+        |db| {
+            let mut stmt = db.conn().prepare(
+                "SELECT insurance_plan_id, office_id, allowed_fee_schedule_id \
+                 FROM insurance_plan_office_fee_schedule \
+                 ORDER BY insurance_plan_id, office_id",
+            )?;
+            stmt.query_map([], |row| {
+                Ok(PlanOfficeFeeSchedule {
+                    insurance_plan_id: row.get(0)?,
+                    office_id: row.get(1)?,
+                    allowed_fee_schedule_id: row.get(2)?,
+                })
+            })?
+            .collect()
+        },
+    )
+}
+
+pub fn set_plan_office_fee_schedule(
+    db: &Db,
+    request: &CommandRequest,
+    insurance_plan_id: &str,
+    office_id: &str,
+    allowed_fee_schedule_id: Option<&str>,
+) -> Result<Option<PlanOfficeFeeSchedule>, CommandError> {
+    let target = format!("{insurance_plan_id}:{office_id}");
+    commands::run_refusable(
+        db,
+        SET_PLAN_OFFICE_FEE_SCHEDULE,
+        request,
+        CATALOG,
+        None,
+        |db, command_id| -> Result<String, CommandError> {
+            let plan_exists: bool = db.conn().query_row(
+                "SELECT EXISTS(SELECT 1 FROM insurance_plan WHERE id = ?1)",
+                [insurance_plan_id],
+                |row| row.get(0),
+            )?;
+            if !plan_exists {
+                return Err(FeeCatalogError::UnknownInsurancePlan.into());
+            }
+            let office_exists: bool = db.conn().query_row(
+                "SELECT EXISTS(SELECT 1 FROM office WHERE id = ?1)",
+                [office_id],
+                |row| row.get(0),
+            )?;
+            if !office_exists {
+                return Err(FeeCatalogError::UnknownOffice.into());
+            }
+            match allowed_fee_schedule_id {
+                Some(schedule_id) => {
+                    let schedule_exists: bool = db.conn().query_row(
+                        "SELECT EXISTS(SELECT 1 FROM fee_schedule WHERE id = ?1)",
+                        [schedule_id],
+                        |row| row.get(0),
+                    )?;
+                    if !schedule_exists {
+                        return Err(FeeCatalogError::UnknownFeeSchedule.into());
+                    }
+                    db.conn().execute(
+                        "INSERT INTO insurance_plan_office_fee_schedule \
+                         (insurance_plan_id, office_id, allowed_fee_schedule_id) \
+                         VALUES (?1, ?2, ?3) \
+                         ON CONFLICT(insurance_plan_id, office_id) \
+                         DO UPDATE SET allowed_fee_schedule_id = excluded.allowed_fee_schedule_id",
+                        params![insurance_plan_id, office_id, schedule_id],
+                    )?;
+                }
+                None => {
+                    db.conn().execute(
+                        "DELETE FROM insurance_plan_office_fee_schedule \
+                         WHERE insurance_plan_id = ?1 AND office_id = ?2",
+                        params![insurance_plan_id, office_id],
+                    )?;
+                }
+            }
+            commands::audit_success(
+                db,
+                request,
+                SET_PLAN_OFFICE_FEE_SCHEDULE,
+                PLAN_OFFICE_FEE_SCHEDULE_TABLE,
+                &target,
+                None,
+                command_id,
+            )?;
+            Ok(target.clone())
+        },
+    )?;
+    Ok(
+        allowed_fee_schedule_id.map(|schedule_id| PlanOfficeFeeSchedule {
+            insurance_plan_id: insurance_plan_id.to_string(),
+            office_id: office_id.to_string(),
+            allowed_fee_schedule_id: schedule_id.to_string(),
+        }),
+    )
+}
+
+pub(crate) fn resolve_plan_allowed_fee_schedule_id(
+    db: &Db,
+    insurance_plan_id: &str,
+    office_id: &str,
+    fallback: Option<&str>,
+) -> rusqlite::Result<Option<String>> {
+    let override_id: Option<String> = db
+        .conn()
+        .query_row(
+            "SELECT allowed_fee_schedule_id \
+             FROM insurance_plan_office_fee_schedule \
+             WHERE insurance_plan_id = ?1 AND office_id = ?2",
+            params![insurance_plan_id, office_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(override_id.or_else(|| fallback.map(str::to_string)))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -618,6 +754,38 @@ pub(crate) fn plan_item_fee_cents_for(
     )
 }
 
+pub(crate) fn chosen_fee_schedule_in_office(
+    db: &Db,
+    chart_id: &str,
+    provider_id: &str,
+    office_id: &str,
+    service_date: NaiveDate,
+) -> rusqlite::Result<Option<String>> {
+    let chosen: Option<Option<String>> = db
+        .conn()
+        .query_row(
+            "SELECT COALESCE(chart.fee_schedule_override_id, \
+                    (SELECT plan.fee_schedule_id FROM coverage \
+                     JOIN insurance_plan plan ON plan.id = coverage.insurance_plan_id \
+                     WHERE coverage.chart_id = chart.id AND coverage.ordinal = 'primary' \
+                       AND plan.plan_kind <> 'dhmo' \
+                       AND coverage.effective_from <= ?3 \
+                       AND (coverage.effective_to IS NULL OR ?3 < coverage.effective_to)), \
+                    provider.fee_schedule_id, office.default_fee_schedule_id, \
+                    practice.default_fee_schedule_id) \
+             FROM chart \
+             JOIN patient ON patient.id = chart.patient_id \
+             JOIN practice ON practice.id = patient.practice_id \
+             LEFT JOIN provider ON provider.id = ?2 \
+             LEFT JOIN office ON office.id = ?4 \
+             WHERE chart.id = ?1",
+            params![chart_id, provider_id, SqlDate(service_date), office_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(chosen.flatten())
+}
+
 pub(crate) fn chosen_fee_cents_on(
     db: &Db,
     chart_id: &str,
@@ -627,7 +795,9 @@ pub(crate) fn chosen_fee_cents_on(
     coverage_date: NaiveDate,
     fee_date: NaiveDate,
 ) -> rusqlite::Result<Option<i64>> {
-    let Some(schedule) = chosen_fee_schedule(db, chart_id, provider_id, coverage_date)? else {
+    let Some(schedule) =
+        chosen_fee_schedule_in_office(db, chart_id, provider_id, office_id, coverage_date)?
+    else {
         return Ok(None);
     };
     let Some(base_fee) = find_fee_cents(
@@ -664,7 +834,7 @@ fn in_network_allowed_fee_cents(
     coverage_date: NaiveDate,
     fee_date: NaiveDate,
 ) -> rusqlite::Result<Option<i64>> {
-    let row: Option<(String, String)> = db
+    let row: Option<(String, Option<String>)> = db
         .conn()
         .query_row(
             "SELECT plan.id, plan.allowed_fee_schedule_id \
@@ -677,13 +847,17 @@ fn in_network_allowed_fee_cents(
                AND plan.plan_kind <> 'dhmo' \
                AND coverage.ordinal = 'primary' \
                AND coverage.effective_from <= ?2 \
-               AND (coverage.effective_to IS NULL OR ?2 < coverage.effective_to) \
-               AND plan.allowed_fee_schedule_id IS NOT NULL",
+               AND (coverage.effective_to IS NULL OR ?2 < coverage.effective_to)",
             params![chart_id, SqlDate(coverage_date)],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .optional()?;
-    let Some((plan_id, allowed_schedule_id)) = row else {
+    let Some((plan_id, fallback_allowed)) = row else {
+        return Ok(None);
+    };
+    let Some(allowed_schedule_id) =
+        resolve_plan_allowed_fee_schedule_id(db, &plan_id, office_id, fallback_allowed.as_deref())?
+    else {
         return Ok(None);
     };
     if !provider_is_in_network(db, provider_id, &plan_id, Some(&allowed_schedule_id))? {

@@ -401,7 +401,12 @@ fn dhmo_write_off_cents(
     let schedules: Option<(Option<String>, Option<String>)> = db
         .conn()
         .query_row(
-            "SELECT plan.allowed_fee_schedule_id, plan.fee_schedule_id \
+            "SELECT COALESCE((SELECT ipofs.allowed_fee_schedule_id \
+                              FROM insurance_plan_office_fee_schedule ipofs \
+                              WHERE ipofs.insurance_plan_id = plan.id \
+                                AND ipofs.office_id = ?5), \
+                             plan.allowed_fee_schedule_id), \
+                    plan.fee_schedule_id \
              FROM coverage \
              JOIN insurance_plan plan ON plan.id = coverage.insurance_plan_id \
              WHERE coverage.chart_id = ?1 \
@@ -415,6 +420,7 @@ fn dhmo_write_off_cents(
                 PRIMARY_ORDINAL,
                 DHMO_PLAN_KIND,
                 SqlDate(procedure.service_date),
+                procedure.office_id,
             ],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )

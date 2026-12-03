@@ -4,13 +4,15 @@ use axum::extract::{Path, State};
 use prakari::commands::{CommandError, CommandRequest, Reader};
 use prakari::dates::{date_text, parse_date};
 use prakari::fee_catalog::{self, FeeCatalogError, NewDhmoPlan, NewFee};
+use prakari::organization::{self, OfficeBillingConfig};
 use prakari::procedure_codes;
 
 use super::{ApiError, AppState, Authenticated, nonempty, payload_hash, refusal, zone_failure};
 use crate::payload::{
     CreateDhmoPlanRequest, FeeScheduleSummaryPayload, FeeSetPayload, InsurancePlanPayload,
-    ProcedureCodeSummaryPayload, ProviderPlanNetworkStatusPayload, ProviderPlanNetworksPayload,
-    SetFeeRequest, SetProviderPlanNetworkRequest,
+    OfficeBillingConfigPayload, PlanOfficeFeeSchedulePayload, ProcedureCodeSummaryPayload,
+    ProviderPlanNetworkStatusPayload, ProviderPlanNetworksPayload, SetFeeRequest,
+    SetOfficeBillingConfigRequest, SetPlanOfficeFeeScheduleRequest, SetProviderPlanNetworkRequest,
 };
 
 pub(super) async fn read_fee_schedules(
@@ -255,5 +257,136 @@ fn fee_catalog_refusal(error: FeeCatalogError) -> ApiError {
             "negative_capitation",
             "Monthly capitation cannot be less than zero.",
         ),
+    }
+}
+
+pub(super) async fn read_office_billing_config(
+    State(app): State<AppState>,
+    caller: Authenticated,
+    Path(office_id): Path<String>,
+) -> Result<Json<OfficeBillingConfigPayload>, ApiError> {
+    let user_id = caller.user_id;
+    let summary = app
+        .store
+        .call(move |db| {
+            organization::office_billing_config(db, &Reader { user_id: &user_id }, &office_id)
+                .map_err(office_billing_failure)
+        })
+        .await
+        .map_err(ApiError::internal)??
+        .ok_or(ApiError::NotFound)?;
+    Ok(Json(OfficeBillingConfigPayload::from(summary)))
+}
+
+pub(super) async fn put_office_billing_config(
+    State(app): State<AppState>,
+    caller: Authenticated,
+    Path(office_id): Path<String>,
+    body: Result<Json<SetOfficeBillingConfigRequest>, JsonRejection>,
+) -> Result<Json<OfficeBillingConfigPayload>, ApiError> {
+    let Json(body) = body.map_err(|_| ApiError::MalformedBody)?;
+    if body.idempotency_key.trim().is_empty() {
+        return Err(ApiError::EmptyIdempotencyKey);
+    }
+    let user_id = caller.user_id;
+    let updated = app
+        .store
+        .call(move |db| {
+            let request_hash = payload_hash(&body)?;
+            let request = CommandRequest {
+                user_id: &user_id,
+                idempotency_key: &body.idempotency_key,
+                request_hash: &request_hash,
+            };
+            let config = OfficeBillingConfig {
+                billing_npi: body.billing_npi.as_deref(),
+                tax_id: body.tax_id.as_deref(),
+                default_fee_schedule_id: body.default_fee_schedule_id.as_deref(),
+                require_inter_office_travel_minutes: body.require_inter_office_travel_minutes,
+            };
+            organization::set_office_billing_config(db, &request, &office_id, &config)
+                .map(OfficeBillingConfigPayload::from)
+                .map_err(office_billing_failure)
+        })
+        .await
+        .map_err(ApiError::internal)??;
+    Ok(Json(updated))
+}
+
+pub(super) async fn read_plan_office_fee_schedules(
+    State(app): State<AppState>,
+    caller: Authenticated,
+) -> Result<Json<Vec<PlanOfficeFeeSchedulePayload>>, ApiError> {
+    let user_id = caller.user_id;
+    let rows = app
+        .store
+        .call(move |db| {
+            fee_catalog::list_plan_office_fee_schedules(db, &Reader { user_id: &user_id })
+                .map(|list| {
+                    list.into_iter()
+                        .map(PlanOfficeFeeSchedulePayload::from)
+                        .collect()
+                })
+                .map_err(fee_failure)
+        })
+        .await
+        .map_err(ApiError::internal)??;
+    Ok(Json(rows))
+}
+
+pub(super) async fn put_plan_office_fee_schedule(
+    State(app): State<AppState>,
+    caller: Authenticated,
+    body: Result<Json<SetPlanOfficeFeeScheduleRequest>, JsonRejection>,
+) -> Result<Json<Option<PlanOfficeFeeSchedulePayload>>, ApiError> {
+    let Json(body) = body.map_err(|_| ApiError::MalformedBody)?;
+    if body.idempotency_key.trim().is_empty() {
+        return Err(ApiError::EmptyIdempotencyKey);
+    }
+    let user_id = caller.user_id;
+    let updated = app
+        .store
+        .call(move |db| {
+            let request_hash = payload_hash(&body)?;
+            let request = CommandRequest {
+                user_id: &user_id,
+                idempotency_key: &body.idempotency_key,
+                request_hash: &request_hash,
+            };
+            fee_catalog::set_plan_office_fee_schedule(
+                db,
+                &request,
+                &body.insurance_plan_id,
+                &body.office_id,
+                body.allowed_fee_schedule_id.as_deref(),
+            )
+            .map(|opt| opt.map(PlanOfficeFeeSchedulePayload::from))
+            .map_err(dhmo_plan_failure)
+        })
+        .await
+        .map_err(ApiError::internal)??;
+    Ok(Json(updated))
+}
+
+fn office_billing_failure(failure: CommandError) -> ApiError {
+    match failure {
+        CommandError::SystemUser | CommandError::UnknownUser | CommandError::Deactivated => {
+            ApiError::Unauthenticated
+        }
+        CommandError::Forbidden { .. } => ApiError::Forbidden,
+        CommandError::IdempotencyKeyReused { .. } => ApiError::Conflict("idempotency_key_reused"),
+        CommandError::OfflineClockSkewExceeded {
+            office_pc_id,
+            skew_ms,
+            limit_ms,
+        } => ApiError::offline_clock_skew_exceeded(office_pc_id, skew_ms, limit_ms),
+        CommandError::Setup(error) => match error {
+            organization::SetupError::UnknownOffice => ApiError::NotFound,
+            organization::SetupError::UnknownFeeSchedule => {
+                ApiError::UnknownResource("unknown_fee_schedule")
+            }
+            other => refusal(other.code(), other.sentence()),
+        },
+        other => ApiError::internal(other),
     }
 }

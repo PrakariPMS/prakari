@@ -2407,13 +2407,15 @@ async fn every_get_route_without_a_query_struct_refuses_any_parameter_as_malform
             .replace("{submission_id}", &ids.web_submission)
             .replace("{task_id}", &ids.staff_task)
             .replace("{rule_id}", MISSING_DOCUMENT)
-            .replace("{run_id}", MISSING_DOCUMENT);
+            .replace("{run_id}", MISSING_DOCUMENT)
+            .replace("{office_id}", prakari::demo::DEMO_OFFICE_ID);
         let accepted = send(&app, get(&path, Some(&cookie))).await;
         let manager_forbidden = path.ends_with("/claims/attachable-documents")
             || path == "/api/api-clients"
             || path == "/api/integrations"
             || path == "/api/hosted/replication-status"
-            || path.starts_with("/api/workflows/");
+            || path.starts_with("/api/workflows/")
+            || path.ends_with("/billing-config");
         let v1_bearer_only = path == "/api/v1/sandbox/status" || path == "/api/v1/integrations";
         if manager_forbidden {
             assert_eq!(accepted.status, StatusCode::FORBIDDEN, "{path}");

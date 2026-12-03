@@ -234,6 +234,10 @@ use crate::payload::{
 };
 use crate::payload::{MenuOverlayPayload, SetMenuOverlayRequest};
 use crate::payload::{
+    OfficeBillingConfigPayload, PlanOfficeFeeSchedulePayload, SetOfficeBillingConfigRequest,
+    SetPlanOfficeFeeScheduleRequest,
+};
+use crate::payload::{
     PerioComparedExamPayload, PerioComparedSitePayload, PerioComparedToothPayload,
     PerioComparisonCountsPayload, PerioComparisonPayload, PerioDepthStatePayload,
 };
@@ -906,6 +910,10 @@ pub fn render() -> String {
         WorkflowAlertPayload::decl(&config),
         RulePackImportPreviewPayload::decl(&config),
         RulePackImportResultPayload::decl(&config),
+        OfficeBillingConfigPayload::decl(&config),
+        SetOfficeBillingConfigRequest::decl(&config),
+        PlanOfficeFeeSchedulePayload::decl(&config),
+        SetPlanOfficeFeeScheduleRequest::decl(&config),
     ];
     declarations
         .iter()

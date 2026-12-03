@@ -11,6 +11,7 @@ use crate::dates::{SqlDate, SqlInstant, add_years, date_text, short_date_text};
 use crate::db::Db;
 use crate::fee_catalog::{
     NO_PROVIDER, chosen_fee_cents_on, find_fee_cents, provider_is_in_network,
+    resolve_plan_allowed_fee_schedule_id,
 };
 use crate::frequency_limit::{self, LimitHit, Subject, Target};
 use crate::ids::new_ulid;
@@ -1101,7 +1102,17 @@ fn active_primary_coverage(
     db: &Db,
     estimate: &NewEstimate,
 ) -> rusqlite::Result<Option<ActiveCoverage>> {
-    active_primary_coverage_on(db, estimate.chart_id, estimate.service_date)
+    let Some(mut cov) = active_primary_coverage_on(db, estimate.chart_id, estimate.service_date)?
+    else {
+        return Ok(None);
+    };
+    cov.allowed_fee_schedule_id = resolve_plan_allowed_fee_schedule_id(
+        db,
+        &cov.insurance_plan_id,
+        estimate.office_id,
+        cov.allowed_fee_schedule_id.as_deref(),
+    )?;
+    Ok(Some(cov))
 }
 
 const ACTIVE_COVERAGE_SELECT: &str = "SELECT coverage.id, plan.id, plan.allowed_fee_schedule_id, \
@@ -1254,12 +1265,18 @@ fn allowed_cents(
     fee_cents: i64,
     fee_date: NaiveDate,
 ) -> Result<i64, CoverageError> {
-    let Some(allowed_fee_schedule_id) = &coverage.allowed_fee_schedule_id else {
+    let Some(allowed_fee_schedule_id) = resolve_plan_allowed_fee_schedule_id(
+        db,
+        &coverage.insurance_plan_id,
+        estimate.office_id,
+        coverage.allowed_fee_schedule_id.as_deref(),
+    )?
+    else {
         return Ok(fee_cents);
     };
     find_fee_cents(
         db,
-        allowed_fee_schedule_id,
+        &allowed_fee_schedule_id,
         estimate.procedure_code_id,
         estimate.office_id,
         estimate.provider_id,

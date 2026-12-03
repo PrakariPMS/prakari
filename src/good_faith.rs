@@ -368,7 +368,8 @@ fn visit_facts(db: &Db, appointment_id: &str) -> rusqlite::Result<Option<VisitFa
             "SELECT appointment.chart_id, appointment.office_id, appointment.status, \
                     substr(appointment.starts_local, 1, 10), appointment_type.name, \
                     person.first_name || ' ' || person.last_name, person.birth_date, \
-                    practice.name, practice.billing_npi, practice.tax_id, \
+                    practice.name, COALESCE(office.billing_npi, practice.billing_npi), \
+                    COALESCE(office.tax_id, practice.tax_id), \
                     building.street || ', ' || building.city || ', ' || building.region \
                       || ' ' || building.postal_code \
              FROM appointment \

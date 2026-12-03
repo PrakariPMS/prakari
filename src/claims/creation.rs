@@ -39,7 +39,9 @@ use crate::coverage::expected_insurer_cents;
 use crate::dates::SqlDate;
 use crate::db::Db;
 use crate::documents::{DocumentKind, load_document};
-use crate::fee_catalog::{find_fee_cents, provider_is_in_network};
+use crate::fee_catalog::{
+    find_fee_cents, provider_is_in_network, resolve_plan_allowed_fee_schedule_id,
+};
 use crate::ids::new_ulid;
 use crate::perio;
 use crate::perio_rules;
@@ -67,7 +69,10 @@ const COVERAGE_JSON: &str = "SELECT json_object(\
     'plan_kind', plan.plan_kind, 'monthly_capitation_cents', plan.monthly_capitation_cents, \
     'carrier_id', carrier.id, 'carrier_name', carrier.name, \
     'fee_schedule_id', plan.fee_schedule_id, \
-    'allowed_fee_schedule_id', plan.allowed_fee_schedule_id, \
+    'allowed_fee_schedule_id', COALESCE(\
+      (SELECT ipofs.allowed_fee_schedule_id FROM insurance_plan_office_fee_schedule ipofs \
+       WHERE ipofs.insurance_plan_id = plan.id AND ipofs.office_id = ?2), \
+      plan.allowed_fee_schedule_id), \
     'deductible', json_object('kind', plan.deductible_kind, 'cents', plan.deductible_cents), \
     'coinsurance', json_object('kind', plan.coinsurance_kind, 'percent', plan.coinsurance_percent), \
     'annual_max', json_object('kind', plan.annual_max_kind, 'cents', plan.annual_max_cents), \
@@ -79,9 +84,13 @@ const COVERAGE_JSON: &str = "SELECT json_object(\
     WHERE coverage.id = ?1";
 
 const BILLING_JSON: &str = "SELECT json_object(\
-    'billing_npi', practice.billing_npi, 'tax_id', practice.tax_id, 'place_of_service', ?2) \
+    'billing_npi', COALESCE(office.billing_npi, practice.billing_npi), \
+    'tax_id', COALESCE(office.tax_id, practice.tax_id), \
+    'place_of_service', ?2) \
     FROM chart JOIN patient ON patient.id = chart.patient_id \
-    JOIN practice ON practice.id = patient.practice_id WHERE chart.id = ?1";
+    JOIN practice ON practice.id = patient.practice_id \
+    LEFT JOIN office ON office.id = ?3 \
+    WHERE chart.id = ?1";
 
 const LINE_JSON: &str = "SELECT json_object(\
     'procedure_id', procedure.id, 'procedure_code_id', procedure.procedure_code_id, \
@@ -681,6 +690,12 @@ fn freeze(
         return Err(ClaimError::CoverageNotInForce);
     }
     let allowed_cents = allowed_cents(db, coverage, procedure, fee_cents)?;
+    let effective_allowed_schedule = resolve_plan_allowed_fee_schedule_id(
+        db,
+        &coverage.insurance_plan_id,
+        &procedure.office_id,
+        coverage.allowed_fee_schedule_id.as_deref(),
+    )?;
     let in_network = if coverage.is_dhmo() {
         true
     } else {
@@ -688,7 +703,7 @@ fn freeze(
             db,
             &procedure.provider_id,
             &coverage.insurance_plan_id,
-            coverage.allowed_fee_schedule_id.as_deref(),
+            effective_allowed_schedule.as_deref(),
         )?
     };
     let description = revision_as_of(db, &procedure.procedure_code_id, procedure.service_date)?
@@ -941,12 +956,18 @@ fn allowed_cents(
         )?
         .unwrap_or(fee_cents));
     }
-    let Some(allowed_fee_schedule_id) = &coverage.allowed_fee_schedule_id else {
+    let Some(allowed_fee_schedule_id) = resolve_plan_allowed_fee_schedule_id(
+        db,
+        &coverage.insurance_plan_id,
+        &procedure.office_id,
+        coverage.allowed_fee_schedule_id.as_deref(),
+    )?
+    else {
         return Ok(fee_cents);
     };
     find_fee_cents(
         db,
-        allowed_fee_schedule_id,
+        &allowed_fee_schedule_id,
         &procedure.procedure_code_id,
         &procedure.office_id,
         &procedure.provider_id,
@@ -1011,17 +1032,30 @@ fn created_payload(
     fee_cents: i64,
     predetermination: Option<&(String, String)>,
 ) -> rusqlite::Result<String> {
+    let service_office_id: Option<String> = match claim.procedure_ids.first() {
+        Some(procedure_id) => db
+            .conn()
+            .query_row(
+                "SELECT office_id FROM procedure WHERE id = ?1",
+                [procedure_id],
+                |row| row.get(0),
+            )
+            .optional()?,
+        None => None,
+    };
     let identity: String = db
         .conn()
         .query_row(IDENTITY_JSON, [claim.chart_id], |row| row.get(0))?;
-    let coverage: String = db
-        .conn()
-        .query_row(COVERAGE_JSON, [claim.coverage_id], |row| row.get(0))?;
+    let coverage: String = db.conn().query_row(
+        COVERAGE_JSON,
+        params![claim.coverage_id, service_office_id],
+        |row| row.get(0),
+    )?;
     let lines_json = format!("[{}]", lines.join(","));
     let attachments_json = format!("[{}]", attachments.join(","));
     let billing: String = db.conn().query_row(
         BILLING_JSON,
-        params![claim.chart_id, PLACE_OF_SERVICE],
+        params![claim.chart_id, PLACE_OF_SERVICE, service_office_id],
         |row| row.get(0),
     )?;
     let payload: String = db.conn().query_row(

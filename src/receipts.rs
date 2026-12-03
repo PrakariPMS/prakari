@@ -2609,7 +2609,12 @@ fn active_claim_lines(db: &Db) -> rusqlite::Result<Vec<ActiveClaimLine>> {
         "SELECT claim.id, claim.submitted_at, claim.status, claim.follows_claim_id, \
                 claim.next_coverage_id, line.procedure_id, line.open_cents, line.fee_cents, \
                 line.allowed_cents, line.expected_cents, procedure.provider_id, \
-                coverage.insurance_plan_id, plan.allowed_fee_schedule_id, \
+                coverage.insurance_plan_id, \
+                COALESCE((SELECT ipofs.allowed_fee_schedule_id \
+                          FROM insurance_plan_office_fee_schedule ipofs \
+                          WHERE ipofs.insurance_plan_id = plan.id \
+                            AND ipofs.office_id = procedure.office_id), \
+                         plan.allowed_fee_schedule_id), \
                 plan.plan_kind = 'dhmo' \
          FROM claim \
          JOIN claim_line line ON line.claim_id = claim.id \

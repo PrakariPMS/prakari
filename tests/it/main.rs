@@ -51,6 +51,7 @@ mod membership;
 mod messaging_consent;
 mod migrations;
 mod money;
+mod multi_location;
 mod network_fees;
 mod no_external_pms;
 mod offline_clock;

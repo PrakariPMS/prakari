@@ -586,6 +586,10 @@ fn close_office_day_body(key: &str) -> Value {
     json!({ "idempotency_key": key, "on": "2099-01-01", "name": "Staff training" })
 }
 
+fn office_billing_config_body(key: &str) -> Value {
+    json!({ "idempotency_key": key, "billing_npi": "1234567890", "tax_id": "12-3456789" })
+}
+
 fn chart_commands(key: &str, commands: Value) -> Value {
     json!({ "idempotency_key": key, "commands": commands })
 }
@@ -602,6 +606,18 @@ macro_rules! route {
 }
 
 static ROUTES: &[Route] = &[
+    route!(
+        "GET",
+        "/offices/{office_id}/billing-config",
+        ["setup.office"],
+        None
+    ),
+    route!(
+        "PUT",
+        "/offices/{office_id}/billing-config",
+        ["setup.office"],
+        Some(office_billing_config_body)
+    ),
     route!(
         "POST",
         "/offices/{office_id}/closures",

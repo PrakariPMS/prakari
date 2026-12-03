@@ -104,8 +104,10 @@ use self::exceptions::{
     put_exception_thresholds, read_daily_exceptions, read_exception_thresholds,
 };
 use self::fees::{
-    post_dhmo_plan, post_fee, post_provider_plan_network, read_fee_schedules, read_procedure_codes,
-    read_provider_plan_networks, read_report_procedure_codes,
+    post_dhmo_plan, post_fee, post_provider_plan_network, put_office_billing_config,
+    put_plan_office_fee_schedule, read_fee_schedules, read_office_billing_config,
+    read_plan_office_fee_schedules, read_procedure_codes, read_provider_plan_networks,
+    read_report_procedure_codes,
 };
 use self::flow::{
     cancel_appointment, check_out, confirm_appointment, leave_message, mark_arrived, mark_no_show,
@@ -360,6 +362,14 @@ pub fn router(state: AppState, ui_directory: Option<PathBuf>) -> Router {
             post(post_clear_second_factor),
         )
         .route("/offices", get(list_offices))
+        .route(
+            "/offices/{office_id}/billing-config",
+            get(read_office_billing_config).put(put_office_billing_config),
+        )
+        .route(
+            "/plan-office-fee-schedules",
+            get(read_plan_office_fee_schedules).put(put_plan_office_fee_schedule),
+        )
         .route("/permissions", get(read_permissions))
         .route("/patients/{patient_id}/break-glass", post(post_breakglass))
         .route("/break-glass/reviews", get(read_breakglass_reviews))

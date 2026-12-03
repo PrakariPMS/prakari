@@ -1277,3 +1277,11 @@ export type WorkflowAlertPayload = { id: string, rule_id: string, run_id: string
 export type RulePackImportPreviewPayload = { schema_valid: boolean, valid_rule_count: number, warnings: Array<string>, conflicts: Array<string>, missing_dependencies: Array<string>, };
 
 export type RulePackImportResultPayload = { imported_rule_ids: Array<string>, warnings: Array<string>, conflicts: Array<string>, missing_dependencies: Array<string>, };
+
+export type OfficeBillingConfigPayload = { office_id: string, office_name: string, billing_npi: string | null, tax_id: string | null, default_fee_schedule_id: string | null, require_inter_office_travel_minutes: number | null, };
+
+export type SetOfficeBillingConfigRequest = { idempotency_key: string, billing_npi: string | null, tax_id: string | null, default_fee_schedule_id: string | null, require_inter_office_travel_minutes: number | null, };
+
+export type PlanOfficeFeeSchedulePayload = { insurance_plan_id: string, office_id: string, allowed_fee_schedule_id: string, };
+
+export type SetPlanOfficeFeeScheduleRequest = { idempotency_key: string, insurance_plan_id: string, office_id: string, allowed_fee_schedule_id: string | null, };

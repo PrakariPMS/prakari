@@ -567,7 +567,12 @@ pub(crate) fn active_line_figure(
 ) -> rusqlite::Result<Option<(Option<PayerAmounts>, Basis)>> {
     let sql = format!(
         "SELECT line.fee_cents, line.allowed_cents, line.expected_cents, \
-                procedure.provider_id, coverage.insurance_plan_id, plan.allowed_fee_schedule_id, \
+                procedure.provider_id, coverage.insurance_plan_id, \
+                COALESCE((SELECT ipofs.allowed_fee_schedule_id \
+                          FROM insurance_plan_office_fee_schedule ipofs \
+                          WHERE ipofs.insurance_plan_id = plan.id \
+                            AND ipofs.office_id = procedure.office_id), \
+                         plan.allowed_fee_schedule_id), \
                 plan.plan_kind \
          FROM claim_line line \
          JOIN claim ON claim.id = line.claim_id \
