@@ -112,6 +112,7 @@ mod verifications;
 mod waitlist_policy;
 mod web_staging;
 mod workflow_lifecycles;
+mod workflow_packs;
 mod workflows;
 mod worklist_batch;
 

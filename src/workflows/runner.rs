@@ -50,7 +50,6 @@ pub(crate) struct CohortCandidate {
     pub office_id: Option<String>,
     pub patient_id: Option<String>,
     pub appointment_id: Option<String>,
-    #[allow(dead_code)]
     pub entity_kind: String,
     pub entity_id: String,
     pub context: ContextBag,
@@ -1346,7 +1345,6 @@ pub(crate) fn load_schedule_cohort(
     Ok(out)
 }
 
-#[allow(dead_code)]
 pub(crate) fn preview_candidates_for_spec(
     db: &Db,
     spec: &RuleSpec,

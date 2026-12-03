@@ -145,6 +145,7 @@ pub(super) fn money_failure(failure: CommandError) -> ApiError {
         CommandError::SavedWorklist(inner) => {
             ApiError::internal(CommandError::SavedWorklist(inner))
         }
+        CommandError::Workflow(inner) => ApiError::internal(CommandError::Workflow(inner)),
         CommandError::WorklistBatch(inner) => {
             ApiError::internal(CommandError::WorklistBatch(inner))
         }

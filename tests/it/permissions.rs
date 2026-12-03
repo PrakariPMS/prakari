@@ -1999,6 +1999,47 @@ fn read_calls() -> Vec<(&'static str, ReadCall)> {
         ("get_workflow_run", |books, reader| {
             prakari::workflows::get_workflow_run(&books.db, reader, MISSING_ID).map(drop)
         }),
+        ("list_workflow_rules", |books, reader| {
+            prakari::workflows::list_workflow_rules(&books.db, reader).map(drop)
+        }),
+        ("list_workflow_rule_versions", |books, reader| {
+            prakari::workflows::list_workflow_rule_versions(&books.db, reader, MISSING_ID).map(drop)
+        }),
+        ("list_workflow_approvals", |books, reader| {
+            prakari::workflows::list_workflow_approvals(&books.db, reader, true).map(drop)
+        }),
+        ("preview_workflow_rule", |books, reader| {
+            let spec = prakari::workflows::criteria::RuleSpec {
+                trigger: prakari::workflows::criteria::TriggerSpec::DomainEvent {
+                    event_types: vec!["task.created".to_string()],
+                },
+                criteria: prakari::workflows::criteria::CriteriaNode::All { all: vec![] },
+                actions: vec![prakari::workflows::criteria::ActionSpec::InAppAlert {
+                    severity: prakari::workflows::criteria::AlertSeverity::Fyi,
+                    title: "Preview".to_string(),
+                    body: "Preview body".to_string(),
+                    delay_minutes: None,
+                }],
+            };
+            prakari::workflows::preview::preview_workflow_rule(&books.db, reader, &spec, None, 5)
+                .map(drop)
+        }),
+        ("export_rule_pack", |books, reader| {
+            prakari::workflows::packs::export_rule_pack(&books.db, reader, "pack", &[]).map(drop)
+        }),
+        ("preview_rule_pack_import", |books, reader| {
+            let pack = prakari::workflows::packs::RulePack {
+                schema_version: prakari::workflows::packs::RULE_PACK_SCHEMA_VERSION.to_string(),
+                pack_name: "p".to_string(),
+                description: None,
+                exported_at: "2026-12-01T00:00:00.000Z".to_string(),
+                rules: vec![],
+                saved_worklists: vec![],
+                templates: vec![],
+                dependencies: Default::default(),
+            };
+            prakari::workflows::packs::preview_rule_pack_import(&books.db, reader, &pack).map(drop)
+        }),
         ("list_workflow_alerts", |books, reader| {
             prakari::workflows::actions::list_workflow_alerts(&books.db, reader, None, None, true)
                 .map(drop)

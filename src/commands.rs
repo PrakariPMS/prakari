@@ -57,6 +57,7 @@ use crate::users::{self, SignInError};
 use crate::verifications::VerificationError;
 use crate::waitlist_policy::WaitlistPolicyError;
 use crate::web_staging::WebStagingError;
+use crate::workflows::WorkflowError;
 use crate::worklist_batch::WorklistBatchError;
 
 const COMMAND_TABLE: &str = "command";
@@ -266,6 +267,7 @@ pub enum CommandError {
     Task(TaskError),
     Exception(ExceptionError),
     SavedWorklist(SavedWorklistError),
+    Workflow(WorkflowError),
     WorklistBatch(WorklistBatchError),
     Database(rusqlite::Error),
     FailureNotAudited {
@@ -1203,6 +1205,7 @@ fn audit_failure(
         | CommandError::Task(_)
         | CommandError::Exception(_)
         | CommandError::SavedWorklist(_)
+        | CommandError::Workflow(_)
         | CommandError::WorklistBatch(_)
         | CommandError::Database(_) => FailureOutcome::Failed,
     };

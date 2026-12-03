@@ -52,4 +52,5 @@ mod sign_in;
 mod tasks;
 mod users;
 mod waitlist_policy;
+mod workflows;
 mod worklist_batch;

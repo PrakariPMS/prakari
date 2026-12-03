@@ -1868,6 +1868,18 @@ fn query_routes(ids: &DemoIds) -> Vec<(&'static str, String)> {
         ("WaitlistQuery", format!("/api/waitlist?{office}")),
         ("TasksQuery", format!("/api/tasks?{office}")),
         (
+            "WorkflowRunsQuery",
+            "/api/workflows/runs?limit=10".to_string(),
+        ),
+        (
+            "WorkflowApprovalsQuery",
+            "/api/workflows/approvals?pending_only=true".to_string(),
+        ),
+        (
+            "WorkflowAlertsQuery",
+            format!("/api/workflows/alerts?{office}&active_only=true"),
+        ),
+        (
             "DailyExceptionsQuery",
             format!("/api/daily-exceptions?{office}"),
         ),
@@ -2339,7 +2351,7 @@ async fn every_get_route_with_a_query_struct_refuses_an_undeclared_parameter_as_
                     .unwrap(),
             )
             .await
-        } else if path.starts_with("/api/offline/") {
+        } else if path.starts_with("/api/offline/") || path.starts_with("/api/workflows/") {
             send(&app, get(&path, Some(&owner_cookie))).await
         } else {
             send(&app, get(&path, Some(&cookie))).await
@@ -2356,7 +2368,7 @@ async fn every_get_route_with_a_query_struct_refuses_an_undeclared_parameter_as_
                     .unwrap(),
             )
             .await
-        } else if path.starts_with("/api/offline/") {
+        } else if path.starts_with("/api/offline/") || path.starts_with("/api/workflows/") {
             send(
                 &app,
                 get(&format!("{path}&misspelt=1"), Some(&owner_cookie)),
@@ -2393,12 +2405,15 @@ async fn every_get_route_without_a_query_struct_refuses_any_parameter_as_malform
             .replace("{coverage_id}", MISSING_DOCUMENT)
             .replace("{form_signature_id}", MISSING_DOCUMENT)
             .replace("{submission_id}", &ids.web_submission)
-            .replace("{task_id}", &ids.staff_task);
+            .replace("{task_id}", &ids.staff_task)
+            .replace("{rule_id}", MISSING_DOCUMENT)
+            .replace("{run_id}", MISSING_DOCUMENT);
         let accepted = send(&app, get(&path, Some(&cookie))).await;
         let manager_forbidden = path.ends_with("/claims/attachable-documents")
             || path == "/api/api-clients"
             || path == "/api/integrations"
-            || path == "/api/hosted/replication-status";
+            || path == "/api/hosted/replication-status"
+            || path.starts_with("/api/workflows/");
         let v1_bearer_only = path == "/api/v1/sandbox/status" || path == "/api/v1/integrations";
         if manager_forbidden {
             assert_eq!(accepted.status, StatusCode::FORBIDDEN, "{path}");

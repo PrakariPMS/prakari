@@ -73,6 +73,7 @@ mod users;
 mod v1;
 mod waitlist_policy;
 mod web_staging;
+mod workflows;
 use self::booking::{
     list_appointment_types, post_appointment, post_rebook, post_reschedule, post_shift,
     read_booking_openings, read_booking_providers, read_day_book, read_gap_candidates,
@@ -193,6 +194,15 @@ use self::waitlist_policy::{
 use self::web_staging::{
     post_decline_web_submission, post_process_web_submission, post_stage_web_submission,
     read_web_submission, read_web_submissions,
+};
+use self::workflows::{
+    post_acknowledge_workflow_alert, post_activate_workflow_rule, post_create_workflow_rule,
+    post_dismiss_workflow_alert, post_export_rule_pack, post_global_automation_pause,
+    post_import_rule_pack, post_pause_workflow_rule, post_preview_rule_pack_import,
+    post_preview_workflow_rule, post_resolve_workflow_approval, post_resume_workflow_rule,
+    post_rollback_workflow_rule, post_save_workflow_rule_version, post_submit_workflow_rule,
+    read_workflow_alerts, read_workflow_approvals, read_workflow_rule_versions,
+    read_workflow_rules, read_workflow_run, read_workflow_runs,
 };
 
 const INDEX_FILE: &str = "index.html";
@@ -600,6 +610,61 @@ pub fn router(state: AppState, ui_directory: Option<PathBuf>) -> Router {
         .route("/tasks/{task_id}/cancel", post(post_cancel_staff_task))
         .route("/patients/{patient_id}/tasks", get(read_patient_tasks))
         .route(
+            "/workflows/rules",
+            get(read_workflow_rules).post(post_create_workflow_rule),
+        )
+        .route(
+            "/workflows/rules/{rule_id}/versions",
+            get(read_workflow_rule_versions).post(post_save_workflow_rule_version),
+        )
+        .route(
+            "/workflows/rules/{rule_id}/submit",
+            post(post_submit_workflow_rule),
+        )
+        .route(
+            "/workflows/rules/{rule_id}/activate",
+            post(post_activate_workflow_rule),
+        )
+        .route(
+            "/workflows/rules/{rule_id}/pause",
+            post(post_pause_workflow_rule),
+        )
+        .route(
+            "/workflows/rules/{rule_id}/resume",
+            post(post_resume_workflow_rule),
+        )
+        .route(
+            "/workflows/rules/{rule_id}/rollback",
+            post(post_rollback_workflow_rule),
+        )
+        .route("/workflows/preview", post(post_preview_workflow_rule))
+        .route(
+            "/workflows/global-pause",
+            post(post_global_automation_pause),
+        )
+        .route("/workflows/runs", get(read_workflow_runs))
+        .route("/workflows/runs/{run_id}", get(read_workflow_run))
+        .route("/workflows/approvals", get(read_workflow_approvals))
+        .route(
+            "/workflows/approvals/{approval_id}/resolve",
+            post(post_resolve_workflow_approval),
+        )
+        .route("/workflows/alerts", get(read_workflow_alerts))
+        .route(
+            "/workflows/alerts/{alert_id}/acknowledge",
+            post(post_acknowledge_workflow_alert),
+        )
+        .route(
+            "/workflows/alerts/{alert_id}/dismiss",
+            post(post_dismiss_workflow_alert),
+        )
+        .route("/workflows/packs/export", post(post_export_rule_pack))
+        .route(
+            "/workflows/packs/preview-import",
+            post(post_preview_rule_pack_import),
+        )
+        .route("/workflows/packs/import", post(post_import_rule_pack))
+        .route(
             "/waitlist/{waitlist_entry_id}/remove",
             post(post_remove_waitlist_entry),
         )
@@ -757,7 +822,7 @@ pub fn router(state: AppState, ui_directory: Option<PathBuf>) -> Router {
     }
 }
 
-const ROUTES_WITH_QUERY_STRUCT: [&str; 39] = [
+const ROUTES_WITH_QUERY_STRUCT: [&str; 42] = [
     "/api/permissions",
     "/api/people",
     "/api/persons",
@@ -797,6 +862,9 @@ const ROUTES_WITH_QUERY_STRUCT: [&str; 39] = [
     "/api/v1/appointments",
     "/api/offline/clock-status",
     "/api/offline/commands",
+    "/api/workflows/runs",
+    "/api/workflows/approvals",
+    "/api/workflows/alerts",
 ];
 
 fn refuse_undeclared_queries(routes: Router) -> Router {

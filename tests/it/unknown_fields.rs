@@ -351,7 +351,7 @@ fn every_get_query_struct_is_scanned_and_rejects_unknown_parameters() {
         .into_iter()
         .filter(|item| item.file.starts_with("api/src/app") && item.name.ends_with("Query"))
         .collect();
-    assert_eq!(queries.len(), 32);
+    assert_eq!(queries.len(), 35);
     assert!(queries.iter().all(denies));
 }
 

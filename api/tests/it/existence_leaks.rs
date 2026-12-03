@@ -71,6 +71,32 @@ fn waitlist_action_body(key: &str) -> Value {
     json!({ "idempotency_key": key })
 }
 
+fn workflow_version_body(key: &str) -> Value {
+    json!({
+        "idempotency_key": key,
+        "spec": {
+            "trigger": { "kind": "domain_event", "event_types": ["task.created"] },
+            "criteria": { "all": [] },
+            "actions": [
+                {
+                    "kind": "in_app_alert",
+                    "severity": "fyi",
+                    "title": "Leak check",
+                    "body": "Leak check body"
+                }
+            ]
+        }
+    })
+}
+
+fn workflow_rollback_body(key: &str) -> Value {
+    json!({ "idempotency_key": key, "target_version_number": 1 })
+}
+
+fn workflow_approval_body(key: &str) -> Value {
+    json!({ "idempotency_key": key, "approve": false, "note": "Reject" })
+}
+
 fn accept_web_intake_body(key: &str) -> Value {
     json!({
         "idempotency_key": key,
@@ -1425,6 +1451,67 @@ static ROUTES: &[Route] = &[
         Some(waitlist_action_body)
     ),
     route!(
+        "GET",
+        "/workflows/rules/{rule_id}/versions",
+        ["setup.office"],
+        None
+    ),
+    route!(
+        "POST",
+        "/workflows/rules/{rule_id}/versions",
+        ["setup.office"],
+        Some(workflow_version_body)
+    ),
+    route!(
+        "POST",
+        "/workflows/rules/{rule_id}/submit",
+        ["setup.office"],
+        Some(waitlist_action_body)
+    ),
+    route!(
+        "POST",
+        "/workflows/rules/{rule_id}/activate",
+        ["setup.office"],
+        Some(waitlist_action_body)
+    ),
+    route!(
+        "POST",
+        "/workflows/rules/{rule_id}/pause",
+        ["setup.office"],
+        Some(waitlist_action_body)
+    ),
+    route!(
+        "POST",
+        "/workflows/rules/{rule_id}/resume",
+        ["setup.office"],
+        Some(waitlist_action_body)
+    ),
+    route!(
+        "POST",
+        "/workflows/rules/{rule_id}/rollback",
+        ["setup.office"],
+        Some(workflow_rollback_body)
+    ),
+    route!("GET", "/workflows/runs/{run_id}", ["setup.office"], None),
+    route!(
+        "POST",
+        "/workflows/approvals/{approval_id}/resolve",
+        ["setup.office"],
+        Some(workflow_approval_body)
+    ),
+    route!(
+        "POST",
+        "/workflows/alerts/{alert_id}/acknowledge",
+        ["patient.view"],
+        Some(waitlist_action_body)
+    ),
+    route!(
+        "POST",
+        "/workflows/alerts/{alert_id}/dismiss",
+        ["patient.view"],
+        Some(waitlist_action_body)
+    ),
+    route!(
         "POST",
         "/charts/{chart_id}/commands#plan_items",
         ["plan.write"],
@@ -1938,6 +2025,13 @@ impl World {
             self.first_id("SELECT id FROM integration ORDER BY id LIMIT 1")
                 .await,
         );
+        let (rule_id, run_id, approval_id, alert_id) = self
+            .seed_workflow_entities(&ids["office_id"], &ids["patient_id"])
+            .await;
+        ids.insert("rule_id".to_string(), rule_id);
+        ids.insert("run_id".to_string(), run_id);
+        ids.insert("approval_id".to_string(), approval_id);
+        ids.insert("alert_id".to_string(), alert_id);
         ids
     }
 
@@ -1966,6 +2060,96 @@ impl World {
                 )
                 .unwrap()
                 .id
+            })
+            .await
+            .unwrap()
+    }
+
+    async fn seed_workflow_entities(
+        &self,
+        office_id: &str,
+        patient_id: &str,
+    ) -> (String, String, String, String) {
+        let office_id = office_id.to_string();
+        let patient_id = patient_id.to_string();
+        self.store
+            .call(move |db| {
+                let owner = prakari::users::owner_user_id(db).unwrap().unwrap();
+                let spec = prakari::workflows::criteria::RuleSpec {
+                    trigger: prakari::workflows::criteria::TriggerSpec::DomainEvent {
+                        event_types: vec!["task.created".to_string()],
+                    },
+                    criteria: prakari::workflows::criteria::CriteriaNode::All { all: vec![] },
+                    actions: vec![prakari::workflows::criteria::ActionSpec::InAppAlert {
+                        severity: prakari::workflows::criteria::AlertSeverity::Fyi,
+                        title: "Leak Alert".to_string(),
+                        body: "Seeded alert".to_string(),
+                        delay_minutes: None,
+                    }],
+                };
+                let rule = prakari::workflows::create_workflow_rule_draft(
+                    db,
+                    &prakari::commands::CommandRequest {
+                        user_id: &owner,
+                        idempotency_key: "el-seed-wf-rule",
+                        request_hash: "el-seed-wf-rule",
+                    },
+                    &prakari::workflows::NewWorkflowRuleDraft {
+                        slug: "el-seed-wf-rule",
+                        name: "Leak Seed Rule",
+                        description: None,
+                        office_id: Some(&office_id),
+                        debounce_seconds: 0,
+                        max_recursion_depth: 3,
+                        spec: &spec,
+                    },
+                )
+                .unwrap();
+                let ver_id: String = db
+                    .conn()
+                    .query_row(
+                        "SELECT id FROM workflow_rule_version WHERE rule_id = ?1 LIMIT 1",
+                        [&rule.id],
+                        |row| row.get(0),
+                    )
+                    .unwrap();
+                let run_id = "01ELWFRUN00000000000000001".to_string();
+                let step_id = "01ELWFSTEP0000000000000001".to_string();
+                let approval_id = "01ELWFAPPR0000000000000001".to_string();
+                let alert_id = "01ELWFALRT0000000000000001".to_string();
+                db.conn()
+                    .execute(
+                        "INSERT INTO workflow_run \
+                         (id, rule_id, rule_version_id, office_id, patient_id, dedupe_key, recursion_depth, status, trace_json, started_at) \
+                         VALUES (?1, ?2, ?3, ?4, ?5, 'el-dedupe', 0, 'awaiting_approval', '{}', '2026-12-01T00:00:00.000Z')",
+                        [&run_id, &rule.id, &ver_id, &office_id, &patient_id],
+                    )
+                    .unwrap();
+                db.conn()
+                    .execute(
+                        "INSERT INTO workflow_step \
+                         (id, run_id, step_index, action_kind, status, attempts, max_attempts, input_json, output_json, idempotency_key, updated_at) \
+                         VALUES (?1, ?2, 0, 'propose_record_write', 'completed', 1, 3, '{}', '{}', 'el-step-key', '2026-12-01T00:00:00.000Z')",
+                        [&step_id, &run_id],
+                    )
+                    .unwrap();
+                db.conn()
+                    .execute(
+                        "INSERT INTO workflow_approval \
+                         (id, run_id, step_id, rule_id, office_id, patient_id, proposed_action, proposed_payload_json, summary, status, requested_at) \
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'note', '{}', 'Seed approval', 'pending', '2026-12-01T00:00:00.000Z')",
+                        [&approval_id, &run_id, &step_id, &rule.id, &office_id, &patient_id],
+                    )
+                    .unwrap();
+                db.conn()
+                    .execute(
+                        "INSERT INTO workflow_in_app_alert \
+                         (id, rule_id, run_id, office_id, patient_id, severity, title, body, status, created_at) \
+                         VALUES (?1, ?2, ?3, ?4, ?5, 'fyi', 'Seed alert', 'Seed body', 'active', '2026-12-01T00:00:00.000Z')",
+                        [&alert_id, &rule.id, &run_id, &office_id, &patient_id],
+                    )
+                    .unwrap();
+                (rule.id, run_id, approval_id, alert_id)
             })
             .await
             .unwrap()
