@@ -1,0 +1,159 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release semver (e.g. 1.0.0)'
+        required: true
+        type: string
+      channel:
+        description: 'Release channel'
+        required: true
+        default: 'stable'
+        type: choice
+        options:
+          - stable
+          - beta
+      release_seq:
+        description: 'Global monotonic release_seq integer'
+        required: true
+        type: string
+  schedule:
+    - cron: '0 6 * * 1'
+
+permissions:
+  contents: write
+
+jobs:
+  build-ui:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+      - run: cd ui && npm ci && npm run build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ui-dist
+          path: ui/dist
+
+  build-server:
+    needs: build-ui
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: windows-x86_64
+            rust_target: x86_64-pc-windows-msvc
+            os: windows-2022
+            archive_ext: zip
+          - target: macos-aarch64
+            rust_target: aarch64-apple-darwin
+            os: macos-15
+            archive_ext: tar.gz
+          - target: macos-x86_64
+            rust_target: x86_64-apple-darwin
+            os: macos-15
+            archive_ext: tar.gz
+          - target: linux-x86_64
+            rust_target: x86_64-unknown-linux-gnu
+            os: ubuntu-24.04
+            archive_ext: tar.gz
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust_target }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: ui-dist
+          path: ui/dist
+      - name: Build prakari-server and prakari-admin
+        shell: bash
+        run: |
+          cargo build --release --target ${{ matrix.rust_target }} --manifest-path api/Cargo.toml --bin prakari-server --bin prakari-admin
+      - name: Package self-contained server bundle
+        shell: bash
+        run: |
+          mkdir -p dist-bundle/ui
+          cp -R ui/dist dist-bundle/ui/dist
+          if [ "${{ matrix.target }}" = "windows-x86_64" ]; then
+            cp target/${{ matrix.rust_target }}/release/prakari-server.exe dist-bundle/
+            cp target/${{ matrix.rust_target }}/release/prakari-admin.exe dist-bundle/
+            powershell -Command "Compress-Archive -Path dist-bundle/* -DestinationPath prakari-server-${{ matrix.target }}.zip"
+          else
+            cp target/${{ matrix.rust_target }}/release/prakari-server dist-bundle/
+            cp target/${{ matrix.rust_target }}/release/prakari-admin dist-bundle/
+            tar -czf prakari-server-${{ matrix.target }}.tar.gz -C dist-bundle .
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bundle-${{ matrix.target }}
+          path: prakari-server-${{ matrix.target }}.${{ matrix.archive_ext }}
+
+  sign-and-publish:
+    needs: build-server
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: bundle-*
+          merge-multiple: true
+          path: release-artifacts
+      - name: Build signed ADR 0017 manifest
+        env:
+          CI_SIGNING_PUB_JSON: ${{ secrets.PRAKARI_CI_SIGNING_PUB_JSON }}
+          CI_SIGNING_KEY_PEM: ${{ secrets.PRAKARI_CI_SIGNING_KEY_PEM }}
+          DELEGATION_JSON: ${{ secrets.PRAKARI_DELEGATION_JSON }}
+          DELEGATION_SIG_JSON: ${{ secrets.PRAKARI_DELEGATION_SIG_JSON }}
+          ROOT_PUB_JSON: ${{ secrets.PRAKARI_ROOT_PUB_JSON }}
+        run: |
+          if [ -z "$CI_SIGNING_KEY_PEM" ]; then
+            echo "Signing secrets not configured; skipping live publish."
+            exit 0
+          fi
+          mkdir -p .signing release-out
+          printf '%s' "$CI_SIGNING_PUB_JSON" > .signing/ci.pub.json
+          printf '%s' "$CI_SIGNING_KEY_PEM" > .signing/ci.key.pem
+          printf '%s' "$ROOT_PUB_JSON" > .signing/root.pub.json
+          printf '%s' "$DELEGATION_JSON" > release-out/delegation.json
+          printf '%s' "$DELEGATION_SIG_JSON" > release-out/delegation.json.sig
+          VERSION="${{ inputs.version || github.ref_name }}"
+          VERSION="${VERSION#v}"
+          CHANNEL="${{ inputs.channel || 'stable' }}"
+          SEQ="${{ inputs.release_seq || github.run_number }}"
+          node scripts/release.cjs build-manifest \
+            --channel "$CHANNEL" \
+            --version "$VERSION" \
+            --schema-version 0 \
+            --release-seq "$SEQ" \
+            --artifacts-dir release-artifacts \
+            --ci-pub .signing/ci.pub.json \
+            --ci-key .signing/ci.key.pem \
+            --out-dir release-out
+          node scripts/release.cjs verify \
+            --root-pub .signing/root.pub.json \
+            --delegation release-out/delegation.json \
+            --delegation-sig release-out/delegation.json.sig \
+            --manifest "release-out/${CHANNEL}/manifest.json" \
+            --manifest-sig "release-out/${CHANNEL}/manifest.json.sig" \
+            --channel "$CHANNEL" \
+            --artifacts-dir release-artifacts
+          rm -rf .signing
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: signed-manifests
+          path: release-out

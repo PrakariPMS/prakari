@@ -46,7 +46,27 @@ See [CONTEXT.md](./CONTEXT.md) for the domain glossary and [DESIGN.md](./DESIGN.
 
 ---
 
-## Quick Start (Demo Office)
+## Quick Install
+
+Install a signed, verified Prakari release with no Rust or Node.js prerequisites — or download the native installer for your platform at [prakari.com](https://prakari.com/#open-source):
+
+**macOS & Linux**
+
+```sh
+curl -fsSL https://prakari.com/install.sh | sh
+```
+
+**Windows (PowerShell)**
+
+```powershell
+irm https://prakari.com/install.ps1 | iex
+```
+
+See [docs/operations/release-and-install.md](./docs/operations/release-and-install.md) for the signed release manifest contract, SHA-256 / Ed25519 verification instructions, and direct installer URLs.
+
+---
+
+## Quick Start (Build from Source)
 
 ### Prerequisites
 
