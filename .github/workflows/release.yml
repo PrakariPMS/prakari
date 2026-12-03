@@ -94,10 +94,28 @@ jobs:
             cp target/${{ matrix.rust_target }}/release/prakari-admin dist-bundle/
             tar -czf prakari-server-${{ matrix.target }}.tar.gz -C dist-bundle .
           fi
+      - name: Build native macOS installer (.dmg and server .pkg)
+        if: startsWith(matrix.target, 'macos-')
+        shell: bash
+        env:
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_INSTALLER_IDENTITY: ${{ secrets.APPLE_INSTALLER_IDENTITY }}
+          APPLE_NOTARY_PROFILE: ${{ secrets.APPLE_NOTARY_PROFILE }}
+          PRAKARI_SERVER_BIN: target/${{ matrix.rust_target }}/release/prakari-server
+          PRAKARI_ADMIN_BIN: target/${{ matrix.rust_target }}/release/prakari-admin
+        run: |
+          ARCH="${{ matrix.target }}"
+          ARCH="${ARCH#macos-}"
+          VERSION="${{ inputs.version || github.ref_name }}"
+          VERSION="${VERSION#v}"
+          sh packaging/macos/build-macos-installer.sh "$VERSION" "$ARCH" dist-macos
+          cp dist-macos/Prakari-macos-${ARCH}.dmg .
       - uses: actions/upload-artifact@v4
         with:
           name: bundle-${{ matrix.target }}
-          path: prakari-server-${{ matrix.target }}.${{ matrix.archive_ext }}
+          path: |
+            prakari-server-${{ matrix.target }}.${{ matrix.archive_ext }}
+            Prakari-macos-*.dmg
 
   sign-and-publish:
     needs: build-server
