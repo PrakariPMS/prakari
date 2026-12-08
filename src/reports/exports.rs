@@ -156,13 +156,8 @@ fn entries(db: &Db, zone: Tz) -> rusqlite::Result<Vec<ExportEntry>> {
     Ok(result)
 }
 
-fn format_columns(db: &Db, columns_json: &str) -> rusqlite::Result<String> {
-    let mut statement = db
-        .conn()
-        .prepare("SELECT value FROM json_each(?1) ORDER BY CAST(key AS INTEGER)")?;
-    let labels: Vec<String> = statement
-        .query_map([columns_json], |row| row.get(0))?
-        .collect::<rusqlite::Result<_>>()?;
+fn format_columns(_db: &Db, columns_json: &str) -> rusqlite::Result<String> {
+    let labels: Vec<String> = crate::db::from_json(columns_json)?;
     Ok(labels.join(", "))
 }
 

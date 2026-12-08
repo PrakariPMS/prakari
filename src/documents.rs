@@ -3,7 +3,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use chrono::{NaiveDate, NaiveDateTime};
-use rusqlite::{OptionalExtension, params, params_from_iter};
+use rusqlite::OptionalExtension;
 
 use crate::chart_events::{self, NewEvent, StreamType};
 use crate::clinical::{ClinicalError, patient_of_chart, writable_chart};
@@ -512,22 +512,62 @@ pub(crate) fn load_document(
         .transpose()
 }
 
-pub(crate) fn teeth_in(db: &Db, json: &str, path: &str) -> rusqlite::Result<Vec<String>> {
-    let mut statement = db
-        .conn()
-        .prepare("SELECT value FROM json_each(?1, ?2) WHERE value IS NOT NULL ORDER BY key")?;
-    statement
-        .query_map(params![json, path], |row| row.get(0))?
+fn registered_document_payload(
+    document: &NewDocument,
+    checksum: &str,
+    media_type: &str,
+) -> rusqlite::Result<String> {
+    #[derive(serde::Serialize)]
+    struct RegisteredPayload<'a> {
+        relative_path: &'a str,
+        checksum: &'a str,
+        kind: &'a str,
+        media_type: &'a str,
+        teeth: Option<&'a [&'a str]>,
+        procedure_id: Option<&'a str>,
+        provider_id: Option<&'a str>,
+        acquired_on: Option<String>,
+    }
+    crate::db::to_json(&RegisteredPayload {
+        relative_path: document.relative_path,
+        checksum,
+        kind: document.kind.as_str(),
+        media_type,
+        teeth: (!document.teeth.is_empty()).then_some(document.teeth),
+        procedure_id: document.procedure_id,
+        provider_id: document.provider_id,
+        acquired_on: document.acquired_on.map(date_text),
+    })
+}
+
+pub(crate) fn teeth_in(_db: &Db, json: &str, path: &str) -> rusqlite::Result<Vec<String>> {
+    let value: serde_json::Value = crate::db::from_json(json)?;
+    let target = match path {
+        "$" => Some(value),
+        other => other
+            .strip_prefix("$.")
+            .and_then(|key| value.get(key).cloned()),
+    };
+    let Some(serde_json::Value::Array(items)) = target else {
+        return Ok(Vec::new());
+    };
+    items
+        .into_iter()
+        .filter(|item| !item.is_null())
+        .map(|item| match item {
+            serde_json::Value::String(text) => Ok(text),
+            other => Err(rusqlite::Error::FromSqlConversionFailure(
+                0,
+                rusqlite::types::Type::Text,
+                format!("unexpected JSON tooth value: {other}").into(),
+            )),
+        })
         .collect()
 }
 
-pub(crate) fn teeth_json<S: AsRef<str>>(db: &Db, teeth: &[S]) -> rusqlite::Result<String> {
-    let placeholders = vec!["?"; teeth.len()].join(", ");
-    db.conn().query_row(
-        &format!("SELECT json_array({placeholders})"),
-        params_from_iter(teeth.iter().map(AsRef::as_ref)),
-        |row| row.get(0),
-    )
+pub(crate) fn teeth_json<S: AsRef<str>>(_db: &Db, teeth: &[S]) -> rusqlite::Result<String> {
+    let items: Vec<&str> = teeth.iter().map(AsRef::as_ref).collect();
+    crate::db::to_json(&items)
 }
 
 fn require_links(db: &Db, document: &NewDocument) -> Result<(), DocumentError> {
@@ -600,26 +640,7 @@ pub(crate) fn append_generated_document(
     }
     let checksum = sha256_hex(bytes);
     let document_id = new_ulid(db)?;
-    let teeth = if document.teeth.is_empty() {
-        None
-    } else {
-        Some(teeth_json(db, document.teeth)?)
-    };
-    let payload: String = db.conn().query_row(
-        "SELECT json_object('relative_path', ?1, 'checksum', ?2, 'kind', ?3, 'media_type', ?4, \
-                            'teeth', json(?5), 'procedure_id', ?6, 'provider_id', ?7, 'acquired_on', ?8)",
-        params![
-            document.relative_path,
-            checksum,
-            document.kind.as_str(),
-            media_type,
-            teeth,
-            document.procedure_id,
-            document.provider_id,
-            document.acquired_on.map(date_text)
-        ],
-        |row| row.get(0),
-    )?;
+    let payload = registered_document_payload(document, &checksum, media_type)?;
     chart_events::append_event(
         db,
         command_id,
@@ -658,26 +679,7 @@ pub(crate) fn append_registered_document(
     let checksum = sha256_hex(&bytes);
     let media_type = detect_media_type(&bytes);
     let document_id = new_ulid(db)?;
-    let teeth = if document.teeth.is_empty() {
-        None
-    } else {
-        Some(teeth_json(db, document.teeth)?)
-    };
-    let payload: String = db.conn().query_row(
-        "SELECT json_object('relative_path', ?1, 'checksum', ?2, 'kind', ?3, 'media_type', ?4, \
-                            'teeth', json(?5), 'procedure_id', ?6, 'provider_id', ?7, 'acquired_on', ?8)",
-        params![
-            document.relative_path,
-            checksum,
-            document.kind.as_str(),
-            media_type,
-            teeth,
-            document.procedure_id,
-            document.provider_id,
-            document.acquired_on.map(date_text)
-        ],
-        |row| row.get(0),
-    )?;
+    let payload = registered_document_payload(document, &checksum, media_type)?;
     chart_events::append_event(
         db,
         command_id,

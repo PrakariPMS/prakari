@@ -743,11 +743,17 @@ fn frozen_attachment_on_chart(
     if document.status != REGISTERED_STATUS {
         return Err(ClaimError::DocumentNotRegistered);
     }
-    Ok(db.conn().query_row(
-        "SELECT json_object('document_id', ?1, 'relative_path', ?2, 'checksum', ?3)",
-        params![document.id, document.relative_path, document.checksum],
-        |row| row.get(0),
-    )?)
+    #[derive(serde::Serialize)]
+    struct AttachmentPayload<'a> {
+        document_id: &'a str,
+        relative_path: &'a str,
+        checksum: &'a str,
+    }
+    Ok(crate::db::to_json(&AttachmentPayload {
+        document_id: &document.id,
+        relative_path: &document.relative_path,
+        checksum: &document.checksum,
+    })?)
 }
 
 pub(super) fn attach_documents(
@@ -1155,16 +1161,17 @@ pub(crate) fn refreeze_line(
         if claimed.procedure_id == procedure_id {
             line_json = Some(line.json(db, *expected_line)?);
         } else {
-            shared_expected.push(db.conn().query_row(
-                "SELECT json_object('procedure_id', ?1, 'expected_cents', ?2, \
-                                    'expected_deductible_cents', ?3)",
-                params![
-                    claimed.procedure_id,
-                    expected_line.expected_cents,
-                    expected_line.expected_deductible_cents,
-                ],
-                |row| row.get::<_, String>(0),
-            )?);
+            #[derive(serde::Serialize)]
+            struct SharedExpectedPayload<'a> {
+                procedure_id: &'a str,
+                expected_cents: Option<i64>,
+                expected_deductible_cents: Option<i64>,
+            }
+            shared_expected.push(crate::db::to_json(&SharedExpectedPayload {
+                procedure_id: &claimed.procedure_id,
+                expected_cents: expected_line.expected_cents,
+                expected_deductible_cents: expected_line.expected_deductible_cents,
+            })?);
         }
     }
     let payload: String = db.conn().query_row(

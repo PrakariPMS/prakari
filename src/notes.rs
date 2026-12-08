@@ -1,4 +1,4 @@
-use rusqlite::{OptionalExtension, params, params_from_iter};
+use rusqlite::OptionalExtension;
 
 use crate::chart_events::{self, NewEvent, StreamType};
 use crate::clinical::{ClinicalError, patient_of_chart, writable_chart};
@@ -466,11 +466,17 @@ fn write_signature(
         NoteSigning::NewerRevisionSigned => return Err(ClinicalError::NoteNewerRevisionSigned),
         NoteSigning::Unsigned | NoteSigning::CorrectedUnsigned => {}
     }
-    let payload: String = db.conn().query_row(
-        "SELECT json_object('revision_event_id', ?1, 'revision_hash', ?2, 'hash_alg', ?3)",
-        params![revision_event_id, signature.revision_hash, hash_alg],
-        |row| row.get(0),
-    )?;
+    #[derive(serde::Serialize)]
+    struct SignedPayload<'a> {
+        revision_event_id: &'a str,
+        revision_hash: &'a str,
+        hash_alg: &'a str,
+    }
+    let payload = crate::db::to_json(&SignedPayload {
+        revision_event_id: &revision_event_id,
+        revision_hash: signature.revision_hash,
+        hash_alg: &hash_alg,
+    })?;
     let event_id = chart_events::append_event(
         db,
         command_id,
@@ -532,30 +538,27 @@ fn revision_payload(
         require_reason(details.reason.unwrap_or_default())?;
     }
     let procedure_ids = match details.appointment_id {
-        Some(appointment_id) => {
-            let ids = visit_procedure_ids(db, chart_id, appointment_id)?;
-            Some(json_array_text(db, &ids)?)
-        }
+        Some(appointment_id) => Some(visit_procedure_ids(db, chart_id, appointment_id)?),
         None => None,
     };
-    let teeth = if details.teeth.is_empty() {
-        None
-    } else {
-        Some(json_array_text(db, details.teeth)?)
-    };
-    Ok(db.conn().query_row(
-        "SELECT json_object('body', ?1, 'corrects_signed_event_id', ?2, 'appointment_id', ?3, \
-                            'procedure_ids', json(?4), 'teeth', json(?5), 'reason', ?6)",
-        params![
-            body,
-            corrects_signed_event_id,
-            details.appointment_id,
-            procedure_ids,
-            teeth,
-            details.reason
-        ],
-        |row| row.get(0),
-    )?)
+    let teeth = (!details.teeth.is_empty()).then_some(details.teeth);
+    #[derive(serde::Serialize)]
+    struct RevisionPayload<'a> {
+        body: &'a str,
+        corrects_signed_event_id: Option<&'a str>,
+        appointment_id: Option<&'a str>,
+        procedure_ids: Option<Vec<String>>,
+        teeth: Option<&'a [&'a str]>,
+        reason: Option<&'a str>,
+    }
+    Ok(crate::db::to_json(&RevisionPayload {
+        body,
+        corrects_signed_event_id,
+        appointment_id: details.appointment_id,
+        procedure_ids,
+        teeth,
+        reason: details.reason,
+    })?)
 }
 
 fn visit_procedure_ids(
@@ -579,15 +582,6 @@ fn visit_procedure_ids(
             appointment_id,
         )?),
     }
-}
-
-fn json_array_text<S: AsRef<str>>(db: &Db, items: &[S]) -> rusqlite::Result<String> {
-    let placeholders = vec!["?"; items.len()].join(", ");
-    db.conn().query_row(
-        &format!("SELECT json_array({placeholders})"),
-        params_from_iter(items.iter().map(AsRef::as_ref)),
-        |row| row.get(0),
-    )
 }
 
 fn audit(

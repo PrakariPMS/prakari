@@ -7,6 +7,8 @@ use std::time::Duration;
 use chrono::{DateTime, FixedOffset, Local, NaiveDateTime, TimeDelta};
 use rusqlite::backup::Backup;
 use rusqlite::{Connection, OpenFlags, ffi};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
 
 use crate::migrations::{self, MigrationError, Step};
 use crate::permissions;
@@ -425,6 +427,17 @@ fn pre_migration_copy(path: &Path, first_pending_version: i64) -> PathBuf {
     let mut name = path.as_os_str().to_os_string();
     name.push(format!(".pre-v{first_pending_version}"));
     PathBuf::from(name)
+}
+
+pub(crate) fn to_json<T: Serialize + ?Sized>(value: &T) -> rusqlite::Result<String> {
+    serde_json::to_string(value)
+        .map_err(|failure| rusqlite::Error::ToSqlConversionFailure(Box::new(failure)))
+}
+
+pub(crate) fn from_json<T: DeserializeOwned>(json: &str) -> rusqlite::Result<T> {
+    serde_json::from_str(json).map_err(|failure| {
+        rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(failure))
+    })
 }
 
 pub(crate) fn require_balanced_journal(conn: &Connection) -> rusqlite::Result<()> {

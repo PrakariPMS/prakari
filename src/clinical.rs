@@ -5,7 +5,6 @@ use crate::chart_events::{self, NewEvent, StreamType};
 use crate::chart_state;
 use crate::code_anatomy::{self, CodeAnatomyWarning};
 use crate::commands::{self, Command, CommandError, CommandRequest, ReadTarget, Reader};
-use crate::dates::SqlDate;
 use crate::db::Db;
 use crate::domain_events::{self, DomainEventType, NewDomainEvent};
 use crate::fee_catalog::{chosen_fee_cents_on, chosen_fee_schedule};
@@ -69,11 +68,7 @@ const RECORD_CHART: Access = Access {
     office_id: None,
 };
 
-pub(crate) const TARGET_JSON: &str = "json(CASE WHEN :has_target THEN json_object(\
-    'numbering_system', :numbering_system, 'tooth', :tooth, 'surfaces', :surfaces, \
-    'region_kind', :region_kind, 'region', :region) END)";
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 pub struct AnatomicalTargetInput<'a> {
     pub numbering_system: Option<&'a str>,
     pub tooth: Option<&'a str>,
@@ -1099,65 +1094,61 @@ pub(crate) fn completed_payload(
     let edition = procedure_codes::edition_in_force(db, &practice_id, procedure.service_date)?
         .ok_or(ClinicalError::NoCodeEdition)?;
     let code_edition = edition.to_string();
-    let target = &procedure.target;
-    Ok(db.conn().query_row(
-        &format!(
-            "SELECT json_object('procedure_code_id', :procedure_code_id, \
-                    'code_edition', :code_edition, 'service_date', :service_date, \
-                    'provider_id', :provider_id, 'office_id', :office_id, \
-                    'fee_cents', :fee_cents, 'plan_item_id', :plan_item_id, \
-                    'material', :material, 'alloy', :alloy, \
-                    'missing_tooth_override', :missing_tooth_override, 'target', {TARGET_JSON})"
-        ),
-        rusqlite::named_params! {
-            ":procedure_code_id": procedure.procedure_code_id,
-            ":code_edition": code_edition,
-            ":service_date": SqlDate(procedure.service_date),
-            ":provider_id": procedure.provider_id,
-            ":office_id": procedure.office_id,
-            ":fee_cents": fee_cents,
-            ":plan_item_id": procedure.plan_item_id,
-            ":material": procedure.material.map(Material::as_str),
-            ":alloy": procedure.alloy.map(AlloyGrade::as_str),
-            ":missing_tooth_override": procedure.missing_tooth_override,
-            ":has_target": true,
-            ":numbering_system": target.numbering_system,
-            ":tooth": target.tooth,
-            ":surfaces": target.surfaces,
-            ":region_kind": target.region_kind,
-            ":region": target.region,
-        },
-        |row| row.get(0),
-    )?)
+    #[derive(serde::Serialize)]
+    struct ProcedurePayload<'a> {
+        procedure_code_id: &'a str,
+        code_edition: &'a str,
+        service_date: String,
+        provider_id: &'a str,
+        office_id: &'a str,
+        fee_cents: Option<i64>,
+        plan_item_id: Option<&'a str>,
+        material: Option<&'a str>,
+        alloy: Option<&'a str>,
+        missing_tooth_override: Option<&'a str>,
+        target: AnatomicalTargetInput<'a>,
+    }
+    Ok(crate::db::to_json(&ProcedurePayload {
+        procedure_code_id: procedure.procedure_code_id,
+        code_edition: &code_edition,
+        service_date: crate::dates::date_text(procedure.service_date),
+        provider_id: procedure.provider_id,
+        office_id: procedure.office_id,
+        fee_cents,
+        plan_item_id: procedure.plan_item_id,
+        material: procedure.material.map(Material::as_str),
+        alloy: procedure.alloy.map(AlloyGrade::as_str),
+        missing_tooth_override: procedure.missing_tooth_override,
+        target: procedure.target,
+    })?)
 }
 
-pub(crate) fn finding_payload(db: &Db, finding: &RecordedFinding) -> Result<String, ClinicalError> {
+pub(crate) fn finding_payload(
+    _db: &Db,
+    finding: &RecordedFinding,
+) -> Result<String, ClinicalError> {
     require_entry_date(finding.observed_on)?;
-    let target = finding.target.as_ref();
-    Ok(db.conn().query_row(
-        &format!(
-            "SELECT json_object('finding_type', :finding_type, \
-                    'observed_on', :observed_on, 'material', :material, 'alloy', :alloy, \
-                    'label', :label, 'missing_reason', :missing_reason, \
-                    'missing_tooth_override', :missing_tooth_override, 'target', {TARGET_JSON})"
-        ),
-        rusqlite::named_params! {
-            ":finding_type": finding.finding_type,
-            ":observed_on": SqlDate(finding.observed_on),
-            ":material": finding.material.map(Material::as_str),
-            ":alloy": finding.alloy.map(AlloyGrade::as_str),
-            ":label": finding.label,
-            ":missing_reason": finding.missing_reason.map(MissingReason::as_str),
-            ":missing_tooth_override": finding.missing_tooth_override,
-            ":has_target": target.is_some(),
-            ":numbering_system": target.and_then(|target| target.numbering_system),
-            ":tooth": target.and_then(|target| target.tooth),
-            ":surfaces": target.and_then(|target| target.surfaces),
-            ":region_kind": target.and_then(|target| target.region_kind),
-            ":region": target.and_then(|target| target.region),
-        },
-        |row| row.get(0),
-    )?)
+    #[derive(serde::Serialize)]
+    struct FindingPayload<'a> {
+        finding_type: &'a str,
+        observed_on: String,
+        material: Option<&'a str>,
+        alloy: Option<&'a str>,
+        label: Option<&'a str>,
+        missing_reason: Option<&'a str>,
+        missing_tooth_override: Option<&'a str>,
+        target: Option<AnatomicalTargetInput<'a>>,
+    }
+    Ok(crate::db::to_json(&FindingPayload {
+        finding_type: finding.finding_type,
+        observed_on: crate::dates::date_text(finding.observed_on),
+        material: finding.material.map(Material::as_str),
+        alloy: finding.alloy.map(AlloyGrade::as_str),
+        label: finding.label,
+        missing_reason: finding.missing_reason.map(MissingReason::as_str),
+        missing_tooth_override: finding.missing_tooth_override,
+        target: finding.target,
+    })?)
 }
 
 pub fn procedure_chart(db: &Db, procedure_id: &str) -> rusqlite::Result<Option<String>> {

@@ -947,14 +947,16 @@ pub fn stage_perio_exam(
                 exam_context(db, exam_id)?,
             )?;
             let owner = writable_chart(db, &chart_id).map_err(PerioError::from)?;
-            let payload: String = db
-                .conn()
-                .query_row(
-                    "SELECT json_object('stage', ?1, 'grade', ?2)",
-                    params![stage, grade.as_str()],
-                    |row| row.get(0),
-                )
-                .map_err(PerioError::from)?;
+            #[derive(Serialize)]
+            struct StagePayload<'a> {
+                stage: u8,
+                grade: &'a str,
+            }
+            let payload = crate::db::to_json(&StagePayload {
+                stage,
+                grade: grade.as_str(),
+            })
+            .map_err(PerioError::from)?;
             clinical::append(
                 db,
                 command_id,
@@ -1008,14 +1010,12 @@ pub fn record_bone_loss(
                 exam_context(db, exam_id)?,
             )?;
             let owner = writable_chart(db, &chart_id).map_err(PerioError::from)?;
-            let payload: String = db
-                .conn()
-                .query_row(
-                    "SELECT json_object('bone_loss_pct', ?1)",
-                    [bone_loss_pct],
-                    |row| row.get(0),
-                )
-                .map_err(PerioError::from)?;
+            #[derive(Serialize)]
+            struct BoneLossPayload {
+                bone_loss_pct: i64,
+            }
+            let payload =
+                crate::db::to_json(&BoneLossPayload { bone_loss_pct }).map_err(PerioError::from)?;
             clinical::append(
                 db,
                 command_id,
@@ -1078,15 +1078,18 @@ pub fn finish_perio_exam(
                 .into());
             }
             let acknowledged = incomplete && acknowledge_incomplete;
-            let payload: String = db
-                .conn()
-                .query_row(
-                    "SELECT json_object('sites_assessed', ?1, 'sites_eligible', ?2, \
-                                        'acknowledged_incomplete', json(?3))",
-                    params![sites_assessed, sites_eligible, acknowledged.to_string()],
-                    |row| row.get(0),
-                )
-                .map_err(PerioError::from)?;
+            #[derive(Serialize)]
+            struct FinishPayload {
+                sites_assessed: u32,
+                sites_eligible: u32,
+                acknowledged_incomplete: bool,
+            }
+            let payload = crate::db::to_json(&FinishPayload {
+                sites_assessed,
+                sites_eligible,
+                acknowledged_incomplete: acknowledged,
+            })
+            .map_err(PerioError::from)?;
             clinical::append(
                 db,
                 command_id,
@@ -1270,37 +1273,41 @@ fn carried_from(reading: &PerioSiteReading) -> Option<CarriedSite> {
 }
 
 fn carried_payload(
-    db: &Db,
+    _db: &Db,
     exam: &CarriedPerioExam,
     sites: &[CarriedSite],
 ) -> Result<String, PerioError> {
-    let items: Vec<String> = sites
+    #[derive(Serialize)]
+    struct CarriedSitePayload<'a> {
+        tooth: u8,
+        site: &'a str,
+        depth_mm: Option<u8>,
+        under_threshold: bool,
+        bleeding: bool,
+        recession_mm: Option<i8>,
+    }
+    #[derive(Serialize)]
+    struct CarriedPayload<'a> {
+        exam_on: String,
+        from_exam_id: &'a str,
+        sites: Vec<CarriedSitePayload<'a>>,
+    }
+    let sites = sites
         .iter()
-        .map(|carried| {
-            format!(
-                "{{\"tooth\":{},\"site\":\"{}\",\"depth_mm\":{},\"under_threshold\":{},\"bleeding\":{},\"recession_mm\":{}}}",
-                carried.tooth,
-                carried.site.as_str(),
-                carried
-                    .depth_mm
-                    .map_or("null".to_string(), |depth_mm| depth_mm.to_string()),
-                carried.under_threshold,
-                carried.bleeding,
-                carried
-                    .recession_mm
-                    .map_or("null".to_string(), |recession_mm| recession_mm.to_string()),
-            )
+        .map(|carried| CarriedSitePayload {
+            tooth: carried.tooth,
+            site: carried.site.as_str(),
+            depth_mm: carried.depth_mm,
+            under_threshold: carried.under_threshold,
+            bleeding: carried.bleeding,
+            recession_mm: carried.recession_mm,
         })
         .collect();
-    Ok(db.conn().query_row(
-        "SELECT json_object('exam_on', ?1, 'from_exam_id', ?2, 'sites', json(?3))",
-        params![
-            SqlDate(exam.exam_on),
-            exam.from_exam_id,
-            format!("[{}]", items.join(","))
-        ],
-        |row| row.get(0),
-    )?)
+    Ok(crate::db::to_json(&CarriedPayload {
+        exam_on: date_text(exam.exam_on),
+        from_exam_id: exam.from_exam_id,
+        sites,
+    })?)
 }
 
 #[derive(Debug)]
@@ -1677,11 +1684,17 @@ fn write_surface_recession(
             }
         }
     };
-    let payload: String = db.conn().query_row(
-        "SELECT json_object('tooth', ?1, 'surface', ?2, 'max_recession_mm', ?3)",
-        params![input.tooth, input.surface.as_str(), max_recession_mm],
-        |row| row.get(0),
-    )?;
+    #[derive(Serialize)]
+    struct SurfaceRecessionPayload<'a> {
+        tooth: u8,
+        surface: &'a str,
+        max_recession_mm: i8,
+    }
+    let payload = crate::db::to_json(&SurfaceRecessionPayload {
+        tooth: input.tooth,
+        surface: input.surface.as_str(),
+        max_recession_mm,
+    })?;
     clinical::append(
         db,
         command_id,
@@ -2608,79 +2621,79 @@ fn with_absent_teeth(
     }))
 }
 
-fn entries_json(entries: &[PerioEntry]) -> Result<String, PerioError> {
-    let items: Vec<String> = entries
+#[derive(Serialize)]
+struct PerioEntryPayload<'a> {
+    first_tooth: u8,
+    last_tooth: u8,
+    sites: Vec<&'a str>,
+    depth_mm: Option<u8>,
+    under_threshold: bool,
+    bleeding: Option<bool>,
+    suppuration: Option<bool>,
+    recession_mm: Option<i8>,
+    mobility: Option<u8>,
+    furcation: Option<u8>,
+    mgj_mm: Option<u8>,
+    mucogingival_defect: Option<bool>,
+    plaque: Option<bool>,
+    calculus: Option<bool>,
+}
+
+fn entry_payloads<'a>(entries: &'a [PerioEntry]) -> Result<Vec<PerioEntryPayload<'a>>, PerioError> {
+    entries
         .iter()
         .map(|entry| {
-            let sites: Vec<String> = entry
-                .sites
-                .iter()
-                .map(|site| format!("\"{}\"", site.as_str()))
-                .collect();
-            Ok(format!(
-                "{{\"first_tooth\":{},\"last_tooth\":{},\"sites\":[{}],\"depth_mm\":{},\"under_threshold\":{},\"bleeding\":{},\"suppuration\":{},\"recession_mm\":{},\"mobility\":{},\"furcation\":{},\"mgj_mm\":{},\"mucogingival_defect\":{},\"plaque\":{},\"calculus\":{}}}",
-                entry.teeth.first,
-                entry.teeth.last,
-                sites.join(","),
-                entry
-                    .depth_mm
-                    .map_or("null".to_string(), |depth_mm| depth_mm.to_string()),
-                entry.under_threshold,
-                entry
-                    .bleeding
-                    .map_or("null".to_string(), |bleeding| bleeding.to_string()),
-                entry
-                    .suppuration
-                    .map_or("null".to_string(), |suppuration| suppuration.to_string()),
-                checked_recession(entry.recession_mm)?
-                    .map_or("null".to_string(), |recession_mm| recession_mm.to_string()),
-                entry
-                    .mobility
-                    .map_or("null".to_string(), |mobility| mobility.to_string()),
-                entry
-                    .furcation
-                    .map_or("null".to_string(), |furcation| furcation.to_string()),
-                entry
-                    .mgj_mm
-                    .map_or("null".to_string(), |mgj_mm| mgj_mm.to_string()),
-                entry
-                    .mucogingival_defect
-                    .map_or("null".to_string(), |defect| defect.to_string()),
-                entry
-                    .plaque
-                    .map_or("null".to_string(), |plaque| plaque.to_string()),
-                entry
-                    .calculus
-                    .map_or("null".to_string(), |calculus| calculus.to_string()),
-            ))
+            Ok(PerioEntryPayload {
+                first_tooth: entry.teeth.first,
+                last_tooth: entry.teeth.last,
+                sites: entry.sites.iter().map(|site| site.as_str()).collect(),
+                depth_mm: entry.depth_mm,
+                under_threshold: entry.under_threshold,
+                bleeding: entry.bleeding,
+                suppuration: entry.suppuration,
+                recession_mm: checked_recession(entry.recession_mm)?,
+                mobility: entry.mobility,
+                furcation: entry.furcation,
+                mgj_mm: entry.mgj_mm,
+                mucogingival_defect: entry.mucogingival_defect,
+                plaque: entry.plaque,
+                calculus: entry.calculus,
+            })
         })
-        .collect::<Result<_, PerioError>>()?;
-    Ok(format!("[{}]", items.join(",")))
+        .collect()
 }
 
 fn recorded_payload(
-    db: &Db,
+    _db: &Db,
     exam_on: NaiveDate,
     entries: &[PerioEntry],
 ) -> Result<String, PerioError> {
-    Ok(db.conn().query_row(
-        "SELECT json_object('exam_on', ?1, 'entries', json(?2))",
-        params![SqlDate(exam_on), entries_json(entries)?],
-        |row| row.get(0),
-    )?)
+    #[derive(Serialize)]
+    struct RecordedPayload<'a> {
+        exam_on: String,
+        entries: Vec<PerioEntryPayload<'a>>,
+    }
+    Ok(crate::db::to_json(&RecordedPayload {
+        exam_on: date_text(exam_on),
+        entries: entry_payloads(entries)?,
+    })?)
 }
 
 fn readings_payload(
-    db: &Db,
+    _db: &Db,
     entries: &[PerioEntry],
     reason: Option<&str>,
 ) -> Result<String, PerioError> {
-    Ok(db.conn().query_row(
-        "SELECT CASE WHEN ?2 IS NULL THEN json_object('entries', json(?1)) \
-                ELSE json_object('entries', json(?1), 'reason', ?2) END",
-        params![entries_json(entries)?, reason],
-        |row| row.get(0),
-    )?)
+    #[derive(Serialize)]
+    struct ReadingsPayload<'a> {
+        entries: Vec<PerioEntryPayload<'a>>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        reason: Option<&'a str>,
+    }
+    Ok(crate::db::to_json(&ReadingsPayload {
+        entries: entry_payloads(entries)?,
+        reason,
+    })?)
 }
 
 pub fn exam_chart(db: &Db, exam_id: &str) -> rusqlite::Result<Option<String>> {
