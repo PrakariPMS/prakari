@@ -558,12 +558,13 @@ fn read_day(
     office_id: &str,
     date: NaiveDate,
 ) -> Result<DayBook, DayBookError> {
+    let zone = local_time::building_zone(db, office_id)?;
     let day = Day {
         db,
         office_id,
-        zone: local_time::building_zone(db, office_id)?,
+        zone,
         date,
-        today: local_time::local_today(db, office_id)?,
+        today: local_time::today_for_zone(db, zone),
         reader_id,
     };
     let (office_name, goal_cents): (String, Option<i64>) = db.conn().query_row(
@@ -731,6 +732,16 @@ fn read_day(
 }
 
 fn cancelled_production_cents(day: &Day) -> Result<i64, CommandError> {
+    let window_start = day
+        .date
+        .checked_sub_days(Days::new(1))
+        .unwrap_or(day.date)
+        .and_time(NaiveTime::MIN);
+    let window_end = day
+        .date
+        .checked_add_days(Days::new(2))
+        .unwrap_or(day.date)
+        .and_time(NaiveTime::MIN);
     let mut statement = day.db.conn().prepare(
         "SELECT appointment.id, live_cancel.occurred_at \
          FROM appointment \
@@ -745,6 +756,8 @@ fn cancelled_production_cents(day: &Day) -> Result<i64, CommandError> {
              ORDER BY candidate.position DESC LIMIT 1) \
          WHERE appointment.office_id = ?1 \
            AND appointment.status = ?2 \
+           AND live_cancel.occurred_at >= ?5 \
+           AND live_cancel.occurred_at < ?6 \
            AND NOT EXISTS ( \
                SELECT 1 FROM appointment replacement \
                WHERE replacement.replaces_appointment_id = appointment.id)",
@@ -755,6 +768,8 @@ fn cancelled_production_cents(day: &Day) -> Result<i64, CommandError> {
             AppointmentStatus::Cancelled.as_str(),
             VisitAction::Cancel.stored_event(),
             UNDONE_EVENT,
+            SqlInstant(window_start),
+            SqlInstant(window_end),
         ],
         |row| Ok((row.get::<_, String>(0)?, row.get::<_, SqlInstant>(1)?.0)),
     )?;
@@ -820,13 +835,14 @@ fn permits_at(day: &Day, permission: Permission) -> rusqlite::Result<bool> {
 }
 
 fn card_gates(day: &Day) -> rusqlite::Result<CardGates> {
+    let patient_view = permits_at(day, Permission::PatientView)?;
     Ok(CardGates {
-        birth_date: permits_at(day, Permission::PatientView)?,
-        plan_name: permits_at(day, Permission::PatientView)?,
+        birth_date: patient_view,
+        plan_name: patient_view,
         balance_cents: permits_at(day, Permission::MoneyViewLedger)?,
         lab: permits_at(day, Permission::ScheduleView)?,
         alerts: permits_at(day, DAY_BOOK_ALERTS_PERMISSION)?,
-        patient_view: permits_at(day, Permission::PatientView)?,
+        patient_view,
     })
 }
 
@@ -1114,7 +1130,7 @@ fn items_by_appointment(
         let fee_date = match row.plan_item_id.as_deref() {
             Some(plan_item_id) => {
                 let recorded_at = chart_events::plan::item_recorded_at(day.db, plan_item_id)?;
-                local_time::local_date_at(day.db, day.office_id, recorded_at.0)?
+                day.local(recorded_at.0).date()
             }
             None => day.date,
         };
@@ -2504,8 +2520,8 @@ fn read_month_open_slot_counts(
     let next_month = first_day
         .checked_add_months(Months::new(1))
         .ok_or(CommandError::Booking(BookingError::InvalidSearch))?;
-    let _zone = local_time::building_zone(db, office_id)?;
-    let today = local_time::local_today(db, office_id)?;
+    let zone = local_time::building_zone(db, office_id)?;
+    let today = local_time::today_for_zone(db, zone);
     let chairs: Vec<(String, Option<NaiveDate>)> = {
         let mut statement = db.conn().prepare(
             "SELECT id, terminated_on FROM operatory \
@@ -2574,7 +2590,7 @@ fn read_month_open_slot_counts(
             }
             has_open_hours = true;
             if date < today {
-                continue;
+                break;
             }
             let busy = busy_by_chair
                 .get(chair_id)

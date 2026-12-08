@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use chrono::NaiveDate;
 use rusqlite::{OptionalExtension, params};
 
@@ -624,11 +626,28 @@ fn load_provider_plan_networks(db: &Db) -> Result<ProviderPlanNetworks, CommandE
             ))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut network_stmt = db.conn().prepare(
+        "SELECT ppn.provider_id, ppn.insurance_plan_id, ppn.in_network \
+         FROM provider_plan_network ppn \
+         JOIN insurance_plan plan ON plan.id = ppn.insurance_plan_id \
+         WHERE plan.practice_id = ?1",
+    )?;
+    let network_overrides: BTreeMap<(String, String), bool> = network_stmt
+        .query_map([&practice_id], |row| {
+            Ok((
+                (row.get::<_, String>(0)?, row.get::<_, String>(1)?),
+                row.get::<_, i64>(2)? != 0,
+            ))
+        })?
+        .collect::<rusqlite::Result<BTreeMap<_, _>>>()?;
     let mut statuses = Vec::with_capacity(providers.len() * raw_plans.len());
     for provider in &providers {
         for (plan_id, _, _, allowed_schedule) in &raw_plans {
-            let in_network =
-                provider_is_in_network(db, &provider.id, plan_id, allowed_schedule.as_deref())?;
+            let in_network = allowed_schedule.is_some()
+                && network_overrides
+                    .get(&(provider.id.clone(), plan_id.clone()))
+                    .copied()
+                    .unwrap_or(true);
             statuses.push(ProviderPlanNetworkStatus {
                 provider_id: provider.id.clone(),
                 insurance_plan_id: plan_id.clone(),

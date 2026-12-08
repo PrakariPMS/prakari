@@ -947,6 +947,7 @@ CREATE TABLE appointment (
 ) STRICT, WITHOUT ROWID;
 CREATE INDEX appointment_chart ON appointment (chart_id);
 CREATE INDEX appointment_office ON appointment (office_id);
+CREATE INDEX appointment_office_status ON appointment (office_id, status);
 CREATE INDEX appointment_replaces
   ON appointment (replaces_appointment_id) WHERE replaces_appointment_id IS NOT NULL;
 
@@ -1114,6 +1115,8 @@ CREATE TABLE appointment_event (
     END)
 ) STRICT, WITHOUT ROWID;
 CREATE INDEX appointment_event_appointment ON appointment_event (appointment_id);
+CREATE INDEX appointment_event_appointment_type_position
+  ON appointment_event (appointment_id, type, position);
 CREATE INDEX appointment_event_user ON appointment_event (user_id);
 CREATE INDEX appointment_event_command ON appointment_event (command_id);
 CREATE UNIQUE INDEX appointment_event_undoes

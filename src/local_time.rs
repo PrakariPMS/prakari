@@ -122,6 +122,23 @@ pub(crate) fn the_practice_id(db: &Db) -> Result<String, ZoneError> {
         .ok_or(ZoneError::UnknownPractice)
 }
 
+pub(crate) fn the_practice_zone(db: &Db) -> Result<Tz, ZoneError> {
+    let timezone: String = db
+        .conn()
+        .query_row("SELECT timezone FROM practice", [], |row| row.get(0))
+        .optional()?
+        .ok_or(ZoneError::UnknownPractice)?;
+    parse_zone(&timezone)
+}
+
+pub(crate) fn date_in_zone(zone: Tz, instant_utc: NaiveDateTime) -> NaiveDate {
+    zone.from_utc_datetime(&instant_utc).date_naive()
+}
+
+pub(crate) fn today_for_zone(db: &Db, zone: Tz) -> NaiveDate {
+    date_in(db, zone)
+}
+
 pub fn practice_today(db: &Db, practice_id: &str) -> Result<NaiveDate, ZoneError> {
     practice_zone(db, practice_id).map(|zone| date_in(db, zone))
 }
@@ -131,18 +148,18 @@ pub fn practice_date_at(
     practice_id: &str,
     instant_utc: NaiveDateTime,
 ) -> Result<NaiveDate, ZoneError> {
-    practice_zone(db, practice_id).map(|zone| zone.from_utc_datetime(&instant_utc).date_naive())
+    practice_zone(db, practice_id).map(|zone| date_in_zone(zone, instant_utc))
 }
 
 pub(crate) fn the_practice_today(db: &Db) -> Result<NaiveDate, ZoneError> {
-    practice_today(db, &the_practice_id(db)?)
+    the_practice_zone(db).map(|zone| date_in(db, zone))
 }
 
 pub(crate) fn the_practice_date_at(
     db: &Db,
     instant_utc: NaiveDateTime,
 ) -> Result<NaiveDate, ZoneError> {
-    practice_date_at(db, &the_practice_id(db)?, instant_utc)
+    the_practice_zone(db).map(|zone| date_in_zone(zone, instant_utc))
 }
 
 pub fn local_today(db: &Db, office_id: &str) -> Result<NaiveDate, ZoneError> {
@@ -158,7 +175,7 @@ pub fn local_date_at(
     office_id: &str,
     instant_utc: NaiveDateTime,
 ) -> Result<NaiveDate, ZoneError> {
-    building_zone(db, office_id).map(|zone| zone.from_utc_datetime(&instant_utc).date_naive())
+    building_zone(db, office_id).map(|zone| date_in_zone(zone, instant_utc))
 }
 
 pub fn today_in_zone(db: &Db, timezone: &str) -> Result<NaiveDate, ZoneError> {

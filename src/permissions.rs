@@ -1345,17 +1345,13 @@ fn effective_permissions(
     user_id: &str,
     office_id: &str,
 ) -> rusqlite::Result<BTreeSet<Permission>> {
-    let mut held = BTreeSet::new();
-    for permission in Permission::ALL {
-        let access = Access {
-            permission,
-            office_id: Some(office_id),
-        };
-        if would_permit(db, user_id, &access)? {
-            held.insert(permission);
-        }
-    }
-    Ok(held)
+    let holdings = holdings(db, user_id, |permission, assigned_office| {
+        assignment_covers(permission, assigned_office, Some(office_id))
+    })?;
+    Ok(Permission::ALL
+        .into_iter()
+        .filter(|&permission| holdings.satisfies(permission))
+        .collect())
 }
 
 fn permission_holders(db: &Db) -> rusqlite::Result<BTreeMap<String, Vec<String>>> {
@@ -1459,8 +1455,9 @@ impl Authorship {
             return Ok(false);
         }
         for office_id in &self.office_ids {
-            let entered_on = local_time::local_date_at(db, office_id, self.recorded_at)?;
-            if entered_on != local_time::local_today(db, office_id)? {
+            let zone = local_time::building_zone(db, office_id)?;
+            let entered_on = local_time::date_in_zone(zone, self.recorded_at);
+            if entered_on != local_time::today_for_zone(db, zone) {
                 return Ok(false);
             }
         }
@@ -1530,21 +1527,42 @@ pub(crate) fn offices_permitting(
     user_id: &str,
     permission: Permission,
 ) -> rusqlite::Result<BTreeSet<String>> {
+    if users::is_deactivated(db, user_id)? {
+        return Ok(BTreeSet::new());
+    }
     let mut statement = db.conn().prepare("SELECT id FROM office ORDER BY id")?;
     let offices = statement
         .query_map([], |row| row.get::<_, String>(0))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    let mut held = BTreeSet::new();
-    for office_id in offices {
-        let access = Access {
-            permission,
-            office_id: Some(&office_id),
-        };
-        if permits(db, user_id, &access)? {
-            held.insert(office_id);
+    let assigned = assigned_permissions(db, user_id)?;
+    let overrides = unexpired_overrides(db, user_id)?;
+    let mut override_granted = BTreeSet::new();
+    let mut denied = BTreeSet::new();
+    for (override_perm, effect) in overrides {
+        match effect {
+            OverrideEffect::Grant => override_granted.extend([override_perm]),
+            OverrideEffect::Deny => denied.extend([override_perm]),
         }
     }
-    Ok(held)
+    Ok(offices
+        .into_iter()
+        .filter(|office_id| {
+            let mut granted = override_granted.clone();
+            granted.extend(
+                assigned
+                    .iter()
+                    .filter(|(perm, assigned_office)| {
+                        assignment_covers(*perm, assigned_office.as_deref(), Some(office_id))
+                    })
+                    .map(|(perm, _)| *perm),
+            );
+            Holdings {
+                granted,
+                denied: denied.clone(),
+            }
+            .satisfies(permission)
+        })
+        .collect())
 }
 
 pub(crate) fn patient_visible_in_offices(
