@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use chrono::{DateTime, FixedOffset, Local, NaiveDateTime, TimeDelta};
 use rusqlite::backup::Backup;
-use rusqlite::{Connection, OpenFlags, ffi};
+use rusqlite::{Connection, OpenFlags, Params, Row, ffi};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -169,7 +169,7 @@ impl Db {
     pub fn auth_reader(&self, path: &Path) -> rusqlite::Result<Self> {
         self.use_write_ahead_log()?;
         let mut reader = Self::open_prakari_read_only(path, self.clock.get())?;
-        reader.atoz_root.clone_from(&self.atoz_root);
+        reader.share_root.clone_from(&self.share_root);
         reader.tune_for_auth_reader()?;
         Ok(reader)
     }
@@ -288,6 +288,21 @@ impl Db {
                 "journal_mode stayed {mode} instead of switching to wal"
             )),
         ))
+    }
+
+    pub(crate) fn query_cached_all<T, P, F>(
+        &self,
+        sql: &str,
+        params: P,
+        f: F,
+    ) -> rusqlite::Result<Vec<T>>
+    where
+        P: Params,
+        F: FnMut(&Row<'_>) -> rusqlite::Result<T>,
+    {
+        let mut statement = self.conn.prepare_cached(sql)?;
+        let rows = statement.query_map(params, f)?;
+        rows.collect()
     }
 
     pub fn in_transaction<T, E>(&self, operation: impl FnOnce(&Db) -> Result<T, E>) -> Result<T, E>

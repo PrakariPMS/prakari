@@ -3,8 +3,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{Days, Duration, Months, NaiveDate, NaiveDateTime, NaiveTime, TimeZone};
 use chrono_tz::Tz;
-use rusqlite::types::{Type, Value};
-use rusqlite::{OptionalExtension, params, params_from_iter};
+use rusqlite::types::Type;
+use rusqlite::{OptionalExtension, params};
 
 use crate::availability::{self, AvailabilityColumn, Segment};
 use crate::chart_events::{self, StreamType};
@@ -1001,16 +1001,8 @@ fn primary_plan_networks(
     if chart_ids.is_empty() {
         return Ok(BTreeMap::new());
     }
-    let placeholders = (3..3 + chart_ids.len())
-        .map(|index| format!("?{index}"))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let mut bound = vec![
-        Value::Text(CoverageOrdinal::Primary.as_str().to_string()),
-        Value::Text(date_text(on)),
-    ];
-    bound.extend(chart_ids.iter().cloned().map(Value::Text));
-    let mut statement = db.conn().prepare(&format!(
+    let ids_json = crate::db::to_json(chart_ids)?;
+    let rows = db.query_cached_all(
         "SELECT coverage.chart_id, plan.id, carrier.name, plan.name, plan.allowed_fee_schedule_id \
          FROM coverage \
          JOIN insurance_plan plan ON plan.id = coverage.insurance_plan_id \
@@ -1018,11 +1010,10 @@ fn primary_plan_networks(
          WHERE coverage.ordinal = ?1 \
            AND coverage.effective_from <= ?2 \
            AND (coverage.effective_to IS NULL OR ?2 < coverage.effective_to) \
-           AND coverage.chart_id IN ({placeholders}) \
-         ORDER BY coverage.id"
-    ))?;
-    let rows = statement
-        .query_map(params_from_iter(bound), |row| {
+           AND coverage.chart_id IN (SELECT value FROM json_each(?3)) \
+         ORDER BY coverage.id",
+        params![CoverageOrdinal::Primary.as_str(), date_text(on), ids_json],
+        |row| {
             Ok((
                 row.get::<_, String>(0)?,
                 row.get::<_, String>(1)?,
@@ -1030,8 +1021,8 @@ fn primary_plan_networks(
                 row.get::<_, String>(3)?,
                 row.get::<_, Option<String>>(4)?,
             ))
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
+        },
+    )?;
     let mut plans = BTreeMap::new();
     for (chart_id, plan_id, carrier_name, plan_name, allowed_fee_schedule_id) in rows {
         let display_name = fee_catalog::plan_display_name(&carrier_name, &plan_name);
@@ -1052,33 +1043,24 @@ fn upcoming_primary_plans(
     if chart_ids.is_empty() {
         return Ok(BTreeMap::new());
     }
-    let placeholders = (3..3 + chart_ids.len())
-        .map(|index| format!("?{index}"))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let mut bound = vec![
-        Value::Text(CoverageOrdinal::Primary.as_str().to_string()),
-        Value::Text(date_text(on)),
-    ];
-    bound.extend(chart_ids.iter().cloned().map(Value::Text));
-    let mut statement = db.conn().prepare(&format!(
+    let ids_json = crate::db::to_json(chart_ids)?;
+    let rows = db.query_cached_all(
         "SELECT coverage.chart_id, insurance_plan.name, coverage.effective_from \
          FROM coverage \
          JOIN insurance_plan ON insurance_plan.id = coverage.insurance_plan_id \
          WHERE coverage.ordinal = ?1 \
            AND coverage.effective_from > ?2 \
-           AND coverage.chart_id IN ({placeholders}) \
-         ORDER BY coverage.effective_from ASC, coverage.id ASC"
-    ))?;
-    let rows = statement
-        .query_map(params_from_iter(bound), |row| {
+           AND coverage.chart_id IN (SELECT value FROM json_each(?3)) \
+         ORDER BY coverage.effective_from ASC, coverage.id ASC",
+        params![CoverageOrdinal::Primary.as_str(), date_text(on), ids_json],
+        |row| {
             Ok((
                 row.get::<_, String>(0)?,
                 row.get::<_, String>(1)?,
                 row.get::<_, SqlDate>(2)?.0,
             ))
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
+        },
+    )?;
     let mut plans = BTreeMap::new();
     for (chart_id, plan_name, effective_from) in rows {
         plans.entry(chart_id).or_insert(UpcomingCoverage {
@@ -1094,29 +1076,25 @@ fn charts_to_verify(
     chart_ids: &[String],
     on: NaiveDate,
 ) -> rusqlite::Result<BTreeSet<String>> {
-    let placeholders = (3..3 + chart_ids.len())
-        .map(|index| format!("?{index}"))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let mut bound = vec![
-        Value::Text(CoverageOrdinal::Primary.as_str().to_string()),
-        Value::Text(date_text(on)),
-    ];
-    bound.extend(chart_ids.iter().cloned().map(Value::Text));
-    let mut statement = db.conn().prepare(&format!(
+    if chart_ids.is_empty() {
+        return Ok(BTreeSet::new());
+    }
+    let ids_json = crate::db::to_json(chart_ids)?;
+    let rows = db.query_cached_all(
         "SELECT DISTINCT coverage.chart_id FROM coverage \
          WHERE coverage.ordinal = ?1 \
            AND coverage.effective_from <= ?2 \
            AND (coverage.effective_to IS NULL OR ?2 < coverage.effective_to) \
-           AND coverage.chart_id IN ({placeholders}) \
+           AND coverage.chart_id IN (SELECT value FROM json_each(?3)) \
            AND NOT EXISTS (SELECT 1 FROM coverage_verification \
                            WHERE coverage_verification.coverage_id = coverage.id) \
            AND EXISTS (SELECT 1 FROM coverage ended \
                        WHERE ended.chart_id = coverage.chart_id \
-                         AND ended.ordinal = ?1 AND ended.effective_to <= ?2)"
-    ))?;
-    let rows = statement.query_map(params_from_iter(bound), |row| row.get::<_, String>(0))?;
-    rows.collect()
+                         AND ended.ordinal = ?1 AND ended.effective_to <= ?2)",
+        params![CoverageOrdinal::Primary.as_str(), date_text(on), ids_json],
+        |row| row.get::<_, String>(0),
+    )?;
+    Ok(rows.into_iter().collect())
 }
 
 fn items_by_appointment(
@@ -1281,12 +1259,8 @@ fn labs_by_appointment(
     if appointment_ids.is_empty() {
         return Ok(BTreeMap::new());
     }
-    let placeholders = (1..=appointment_ids.len())
-        .map(|index| format!("?{index}"))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let cancelled = appointment_ids.len() + 1;
-    let mut statement = day.db.conn().prepare(&format!(
+    let ids_json = crate::db::to_json(appointment_ids)?;
+    let rows = day.db.query_cached_all(
         "SELECT lab_case.appointment_id AS visit_id, 0 AS is_try_in, lab_case.id, \
                 lab_case.stage AS day_book_lab, lab_case.due_on, lab.name, lab.phone, \
                 chart.patient_id, patient.person_id, patient.home_office_id, \
@@ -1297,8 +1271,8 @@ fn labs_by_appointment(
          JOIN patient ON patient.id = chart.patient_id \
          JOIN person ON person.id = patient.person_id \
          JOIN appointment ON appointment.id = lab_case.appointment_id \
-         WHERE lab_case.appointment_id IN ({placeholders}) \
-           AND appointment.status <> ?{cancelled} \
+         WHERE lab_case.appointment_id IN (SELECT value FROM json_each(?1)) \
+           AND appointment.status <> ?2 \
          UNION ALL \
          SELECT lab_case.try_in_appointment_id AS visit_id, 1 AS is_try_in, lab_case.id, \
                 lab_case.stage AS day_book_lab, lab_case.due_on, lab.name, lab.phone, \
@@ -1310,16 +1284,11 @@ fn labs_by_appointment(
          JOIN patient ON patient.id = chart.patient_id \
          JOIN person ON person.id = patient.person_id \
          JOIN appointment ON appointment.id = lab_case.try_in_appointment_id \
-         WHERE lab_case.try_in_appointment_id IN ({placeholders}) \
-           AND appointment.status <> ?{cancelled} \
-         ORDER BY 3, 2"
-    ))?;
-    let mut bound: Vec<Value> = appointment_ids.iter().cloned().map(Value::Text).collect();
-    bound.push(Value::Text(
-        AppointmentStatus::Cancelled.as_str().to_string(),
-    ));
-    let rows = statement
-        .query_map(params_from_iter(bound), |row| {
+         WHERE lab_case.try_in_appointment_id IN (SELECT value FROM json_each(?1)) \
+           AND appointment.status <> ?2 \
+         ORDER BY 3, 2",
+        params![ids_json, AppointmentStatus::Cancelled.as_str()],
+        |row| {
             let first: String = row.get(10)?;
             let last: String = row.get(11)?;
             Ok(StoredVisitLab {
@@ -1337,8 +1306,8 @@ fn labs_by_appointment(
                 birth_date: row.get::<_, Option<SqlDate>>(12)?.map(|date| date.0),
                 mobile_phone: row.get(13)?,
             })
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
+        },
+    )?;
     let mut labs: BTreeMap<String, VisitLab> = BTreeMap::new();
     for stored in rows {
         let state =
@@ -1461,40 +1430,36 @@ fn alerts_by_chart(
     if chart_ids.is_empty() {
         return Ok(BTreeMap::new());
     }
-    let placeholders = (2..2 + chart_ids.len())
-        .map(|index| format!("?{index}"))
-        .collect::<Vec<_>>()
-        .join(", ");
+    let ids_json = crate::db::to_json(chart_ids)?;
     let allergy_join =
         chart_events::creating_event_join("allergy_created", StreamType::Allergy, "allergy.id");
     let flag_join =
         chart_events::creating_event_join("flag_created", StreamType::RiskFlag, "risk_flag.id");
-    let mut bound = vec![Value::Text(history::ACTIVE_STATUS.to_string())];
-    bound.extend(chart_ids.iter().cloned().map(Value::Text));
-    let mut statement = db.conn().prepare(&format!(
-        "SELECT allergy.chart_id, 0 AS kind, allergy.allergen AS name, allergy.reaction AS detail, \
-                allergy_created.position AS day_book_alert \
-         FROM allergy \
-         {allergy_join} \
-         WHERE allergy.status = ?1 AND allergy.chart_id IN ({placeholders}) \
-         UNION ALL \
-         SELECT risk_flag.chart_id, 1 AS kind, risk_flag.flag AS name, risk_flag.detail AS detail, \
-                flag_created.position AS day_book_alert \
-         FROM risk_flag \
-         {flag_join} \
-         WHERE risk_flag.status = ?1 AND risk_flag.chart_id IN ({placeholders}) \
-         ORDER BY 1, 2, 5"
-    ))?;
-    let rows = statement
-        .query_map(params_from_iter(bound), |row| {
+    let rows = db.query_cached_all(
+        &format!(
+            "SELECT allergy.chart_id, 0 AS kind, allergy.allergen AS name, allergy.reaction AS detail, \
+                    allergy_created.position AS day_book_alert \
+             FROM allergy \
+             {allergy_join} \
+             WHERE allergy.status = ?1 AND allergy.chart_id IN (SELECT value FROM json_each(?2)) \
+             UNION ALL \
+             SELECT risk_flag.chart_id, 1 AS kind, risk_flag.flag AS name, risk_flag.detail AS detail, \
+                    flag_created.position AS day_book_alert \
+             FROM risk_flag \
+             {flag_join} \
+             WHERE risk_flag.status = ?1 AND risk_flag.chart_id IN (SELECT value FROM json_each(?2)) \
+             ORDER BY 1, 2, 5"
+        ),
+        params![history::ACTIVE_STATUS, ids_json],
+        |row| {
             Ok((
                 row.get::<_, String>(0)?,
                 row.get::<_, i64>(1)?,
                 row.get::<_, String>(2)?,
                 row.get::<_, Option<String>>(3)?,
             ))
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
+        },
+    )?;
     let mut alerts: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for (chart_id, kind, name, detail) in rows {
         alerts
@@ -1594,21 +1559,18 @@ fn providers_on_date(
     if ids.is_empty() {
         return Ok(Vec::new());
     }
-    let placeholders = (1..=ids.len())
-        .map(|index| format!("?{index}"))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let mut statement = day.db.conn().prepare(&format!(
-        "SELECT id, name FROM provider WHERE id IN ({placeholders}) ORDER BY name, id"
-    ))?;
-    statement
-        .query_map(params_from_iter(ids.iter().map(String::as_str)), |row| {
+    let ids_json = crate::db::to_json(&ids)?;
+    day.db.query_cached_all(
+        "SELECT id, name FROM provider \
+         WHERE id IN (SELECT value FROM json_each(?1)) ORDER BY name, id",
+        [ids_json],
+        |row| {
             Ok(NamedProvider {
                 id: row.get(0)?,
                 name: row.get(1)?,
             })
-        })?
-        .collect()
+        },
+    )
 }
 
 fn office_providers(day: &Day, table: &str) -> rusqlite::Result<Vec<NamedProvider>> {
@@ -1700,12 +1662,7 @@ fn appointment_cards(
     if appointment_ids.is_empty() {
         return Ok(Vec::new());
     }
-    let placeholders = (2..2 + appointment_ids.len())
-        .map(|index| format!("?{index}"))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let mut bound = vec![Value::Text(CHART_NUMBER_ENTITY.to_string())];
-    bound.extend(appointment_ids.iter().cloned().map(Value::Text));
+    let ids_json = crate::db::to_json(appointment_ids)?;
     let sql = format!(
         "SELECT appointment.id, appointment.chart_id, chart.patient_id, \
                 {PATIENT_DISPLAY_NAME}, \
@@ -1723,61 +1680,60 @@ fn appointment_cards(
              JOIN person ON person.id = patient.person_id \
              LEFT JOIN appointment_type ON appointment_type.id = appointment.appointment_type_id \
              LEFT JOIN procedurecode ON procedurecode.id = appointment_type.procedure_code_id \
-             WHERE appointment.id IN ({placeholders}) \
+             WHERE appointment.id IN (SELECT value FROM json_each(?2)) \
                AND NOT EXISTS (SELECT 1 FROM appointment replacement \
                                WHERE replacement.replaces_appointment_id = appointment.id)"
     );
-    let mut statement = day.db.conn().prepare(&sql)?;
-    let mut raw_cards: Vec<(DayAppointment, Option<String>)> = statement
-        .query_map(params_from_iter(bound), |row| {
-            let type_id: Option<String> = row.get(5)?;
-            let type_procedure_code: Option<String> = row.get(16)?;
-            Ok((
-                DayAppointment {
-                    appointment_id: row.get(0)?,
-                    chart_id: row.get(1)?,
-                    patient_id: row.get(2)?,
-                    patient_name: row.get(3)?,
-                    chart_number: row.get(4)?,
-                    birth_date: None,
-                    plan_name: None,
-                    upcoming_coverage: None,
-                    out_of_network_plan: None,
-                    verify_coverage: false,
-                    missing_forms_count: None,
-                    balance_cents: None,
-                    lab: None,
-                    alerts: Vec::new(),
-                    appointment_type: match type_id {
-                        Some(id) => Some(AppointmentTypeSummary {
-                            id,
-                            name: row.get(6)?,
-                            color: row.get(7)?,
-                            is_emergency: row.get(15)?,
-                        }),
-                        None => None,
+    let mut raw_cards: Vec<(DayAppointment, Option<String>)> =
+        day.db
+            .query_cached_all(&sql, params![CHART_NUMBER_ENTITY, ids_json], |row| {
+                let type_id: Option<String> = row.get(5)?;
+                let type_procedure_code: Option<String> = row.get(16)?;
+                Ok((
+                    DayAppointment {
+                        appointment_id: row.get(0)?,
+                        chart_id: row.get(1)?,
+                        patient_id: row.get(2)?,
+                        patient_name: row.get(3)?,
+                        chart_number: row.get(4)?,
+                        birth_date: None,
+                        plan_name: None,
+                        upcoming_coverage: None,
+                        out_of_network_plan: None,
+                        verify_coverage: false,
+                        missing_forms_count: None,
+                        balance_cents: None,
+                        lab: None,
+                        alerts: Vec::new(),
+                        appointment_type: match type_id {
+                            Some(id) => Some(AppointmentTypeSummary {
+                                id,
+                                name: row.get(6)?,
+                                color: row.get(7)?,
+                                is_emergency: row.get(15)?,
+                            }),
+                            None => None,
+                        },
+                        starts_local: local_text(row, STARTS_LOCAL_COLUMN)?,
+                        ends_local: local_text(row, ENDS_LOCAL_COLUMN)?,
+                        status: row.get(10)?,
+                        confirmation: row.get(11)?,
+                        asap: row.get(13)?,
+                        time_review: row.get(14)?,
+                        procedure_codes: Vec::new(),
+                        items: Vec::new(),
+                        medical_alert: false,
+                        operatory_id: None,
+                        provider_segments: Vec::new(),
+                        flow: stored_flow(&row.get::<_, String>(12)?)?,
+                        arrived_at: None,
+                        allowed_actions: Vec::new(),
+                        undo_event_id: None,
+                        deposit: None,
                     },
-                    starts_local: local_text(row, STARTS_LOCAL_COLUMN)?,
-                    ends_local: local_text(row, ENDS_LOCAL_COLUMN)?,
-                    status: row.get(10)?,
-                    confirmation: row.get(11)?,
-                    asap: row.get(13)?,
-                    time_review: row.get(14)?,
-                    procedure_codes: Vec::new(),
-                    items: Vec::new(),
-                    medical_alert: false,
-                    operatory_id: None,
-                    provider_segments: Vec::new(),
-                    flow: stored_flow(&row.get::<_, String>(12)?)?,
-                    arrived_at: None,
-                    allowed_actions: Vec::new(),
-                    undo_event_id: None,
-                    deposit: None,
-                },
-                type_procedure_code,
-            ))
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
+                    type_procedure_code,
+                ))
+            })?;
     if raw_cards.is_empty() {
         return Ok(Vec::new());
     }
@@ -1855,24 +1811,19 @@ fn arrived_at_by_appointment(
     if appointment_ids.is_empty() {
         return Ok(BTreeMap::new());
     }
-    let placeholders = (1..=appointment_ids.len())
-        .map(|index| format!("?{index}"))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let sql = format!(
-        "SELECT appointment_id, occurred_at FROM appointment_event \
-         WHERE appointment_id IN ({placeholders}) AND type = '{ARRIVED_EVENT}' \
-         AND NOT EXISTS (SELECT 1 FROM appointment_event undone \
-             WHERE undone.type = '{UNDONE_EVENT}' AND undone.undoes_event_id = appointment_event.id) \
-         ORDER BY position ASC"
-    );
-    let mut statement = db.conn().prepare(&sql)?;
-    statement
-        .query_map(
-            params_from_iter(appointment_ids.iter().map(String::as_str)),
-            |row| Ok((row.get::<_, String>(0)?, row.get::<_, SqlInstant>(1)?.0)),
-        )?
-        .collect()
+    let ids_json = crate::db::to_json(appointment_ids)?;
+    let rows = db.query_cached_all(
+        &format!(
+            "SELECT appointment_id, occurred_at FROM appointment_event \
+             WHERE appointment_id IN (SELECT value FROM json_each(?1)) AND type = '{ARRIVED_EVENT}' \
+             AND NOT EXISTS (SELECT 1 FROM appointment_event undone \
+                 WHERE undone.type = '{UNDONE_EVENT}' AND undone.undoes_event_id = appointment_event.id) \
+             ORDER BY position ASC"
+        ),
+        [ids_json],
+        |row| Ok((row.get::<_, String>(0)?, row.get::<_, SqlInstant>(1)?.0)),
+    )?;
+    Ok(rows.into_iter().collect())
 }
 
 fn active_operatories_by_appointment(
@@ -1882,22 +1833,16 @@ fn active_operatories_by_appointment(
     if appointment_ids.is_empty() {
         return Ok(BTreeMap::new());
     }
-    let placeholders = (1..=appointment_ids.len())
-        .map(|index| format!("?{index}"))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let mut statement = db.conn().prepare(&format!(
+    let ids_json = crate::db::to_json(appointment_ids)?;
+    let rows = db.query_cached_all(
         "SELECT appointment_id, operatory_id FROM resource_reservation \
-         WHERE appointment_id IN ({placeholders}) AND operatory_id IS NOT NULL \
+         WHERE appointment_id IN (SELECT value FROM json_each(?1)) AND operatory_id IS NOT NULL \
            AND released_at IS NULL \
-         ORDER BY id DESC"
-    ))?;
-    statement
-        .query_map(
-            params_from_iter(appointment_ids.iter().map(String::as_str)),
-            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
-        )?
-        .collect()
+         ORDER BY id DESC",
+        [ids_json],
+        |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+    )?;
+    Ok(rows.into_iter().collect())
 }
 
 fn active_provider_segments_by_appointment(
@@ -1907,39 +1852,32 @@ fn active_provider_segments_by_appointment(
     if appointment_ids.is_empty() {
         return Ok(BTreeMap::new());
     }
-    let placeholders = (1..=appointment_ids.len())
-        .map(|index| format!("?{index}"))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let mut statement = day.db.conn().prepare(&format!(
+    let ids_json = crate::db::to_json(appointment_ids)?;
+    let rows = day.db.query_cached_all(
         "SELECT reservation.appointment_id, reservation.role, reservation.provider_id, \
                 provider.name, reservation.starts_at, reservation.ends_at \
          FROM resource_reservation reservation \
          JOIN provider ON provider.id = reservation.provider_id \
-         WHERE reservation.appointment_id IN ({placeholders}) \
+         WHERE reservation.appointment_id IN (SELECT value FROM json_each(?1)) \
            AND reservation.released_at IS NULL \
-         ORDER BY reservation.id"
-    ))?;
-    let rows = statement
-        .query_map(
-            params_from_iter(appointment_ids.iter().map(String::as_str)),
-            |row| {
-                let role: String = row.get(1)?;
-                Ok((
-                    row.get::<_, String>(0)?,
-                    ProviderSegment {
-                        role: ReservationRole::from_stored(&role).ok_or_else(|| {
-                            rusqlite::Error::InvalidColumnType(1, "role".into(), Type::Text)
-                        })?,
-                        provider_id: row.get(2)?,
-                        provider_name: row.get(3)?,
-                        starts_local: day.local(row.get::<_, SqlInstant>(4)?.0),
-                        ends_local: day.local(row.get::<_, SqlInstant>(5)?.0),
-                    },
-                ))
-            },
-        )?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
+         ORDER BY reservation.id",
+        [ids_json],
+        |row| {
+            let role: String = row.get(1)?;
+            Ok((
+                row.get::<_, String>(0)?,
+                ProviderSegment {
+                    role: ReservationRole::from_stored(&role).ok_or_else(|| {
+                        rusqlite::Error::InvalidColumnType(1, "role".into(), Type::Text)
+                    })?,
+                    provider_id: row.get(2)?,
+                    provider_name: row.get(3)?,
+                    starts_local: day.local(row.get::<_, SqlInstant>(4)?.0),
+                    ends_local: day.local(row.get::<_, SqlInstant>(5)?.0),
+                },
+            ))
+        },
+    )?;
     let mut map: BTreeMap<String, Vec<ProviderSegment>> = BTreeMap::new();
     for (appointment_id, segment) in rows {
         map.entry(appointment_id).or_default().push(segment);

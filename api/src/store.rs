@@ -101,13 +101,13 @@ impl Store {
         };
         let (signal_stop, stopped) = watch::channel(());
         let lifetime = Arc::new((lifetime, signal_stop));
-        let auth_sender = auth.map(|auth_db| {
+        let auth_sender = auth.map(|mut auth_db| {
             let (tx, rx) = mpsc::channel::<Job>();
             let auth_lifetime = Arc::clone(&lifetime);
             thread::spawn(move || {
                 let _hold = auth_lifetime;
                 for job in rx {
-                    job(&auth_db);
+                    job(&mut auth_db);
                 }
             });
             tx

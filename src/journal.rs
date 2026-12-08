@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use chrono::NaiveDate;
-use rusqlite::{OptionalExtension, params, params_from_iter};
+use rusqlite::{OptionalExtension, params};
 
 use crate::commands::{self, Command, CommandError, CommandRequest};
 use crate::dates::{SqlDate, SqlInstant};
@@ -685,29 +685,23 @@ pub(crate) fn entry_states_and_reversals(
     if entry_ids.is_empty() {
         return Ok(BTreeMap::new());
     }
+    let ids_json = crate::db::to_json(entry_ids)?;
+    let rows = db.query_cached_all(
+        "SELECT id, reverses_id, state FROM journal_entry \
+         WHERE id IN (SELECT value FROM json_each(?1))",
+        [ids_json],
+        |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, Option<String>>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        },
+    )?;
     let mut by_id = BTreeMap::new();
-    for chunk in entry_ids.chunks(500) {
-        let placeholders = (1..=chunk.len())
-            .map(|index| format!("?{index}"))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let sql = format!(
-            "SELECT id, reverses_id, state FROM journal_entry WHERE id IN ({placeholders})"
-        );
-        let mut statement = db.conn().prepare(&sql)?;
-        let rows = statement
-            .query_map(params_from_iter(chunk.iter().map(String::as_str)), |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, Option<String>>(1)?,
-                    row.get::<_, String>(2)?,
-                ))
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        for (id, reverses_id, state_text) in rows {
-            let state = known_state(state_text)?;
-            by_id.entry(id).or_insert((reverses_id, state));
-        }
+    for (id, reverses_id, state_text) in rows {
+        let state = known_state(state_text)?;
+        by_id.entry(id).or_insert((reverses_id, state));
     }
     Ok(by_id)
 }

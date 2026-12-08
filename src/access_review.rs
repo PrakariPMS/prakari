@@ -1,8 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{Duration, Months, NaiveDate, NaiveDateTime};
-use rusqlite::types::Value;
-use rusqlite::{params, params_from_iter};
+use rusqlite::params;
 
 use crate::access::{self, RoleDiff};
 use crate::breakglass::{self, ReviewState};
@@ -545,35 +544,26 @@ pub fn chart_opens_without_cause(
             .filter(|(_, permission)| CHART_OPERATION_PERMISSIONS.contains(permission))
             .map(|(operation, _)| *operation)
             .collect();
-        let placeholders = (3..3 + operations.len())
-            .map(|number| format!("?{number}"))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let mut bound = vec![
-            Value::Text(instant_text(since(db, window.lookback_days).0)),
-            Value::Integer(window.margin_days * SECONDS_PER_DAY),
-        ];
-        bound.extend(
-            operations
-                .iter()
-                .map(|operation| Value::from(operation.to_string())),
-        );
-        let opens = db
-            .conn()
-            .prepare(&format!(
-                "SELECT audit.id, audit.user_id, audit.patient_id, audit.action, audit.occurred_at \
-                 FROM audit_event audit \
-                 WHERE audit.outcome = 'success' AND audit.patient_id IS NOT NULL \
-                   AND audit.occurred_at >= ?1 AND audit.action IN ({placeholders}) \
-                   AND NOT EXISTS (SELECT 1 FROM appointment \
-                                   JOIN chart ON chart.id = appointment.chart_id \
-                                   WHERE chart.patient_id = audit.patient_id \
-                                     AND ABS(unixepoch(appointment.starts_local \
-                                                       || appointment.start_utc_offset) \
-                                             - unixepoch(audit.occurred_at)) <= ?2) \
-                 ORDER BY audit.position"
-            ))?
-            .query_map(params_from_iter(bound), |row| {
+        let operations_json = crate::db::to_json(&operations)?;
+        let opens = db.query_cached_all(
+            "SELECT audit.id, audit.user_id, audit.patient_id, audit.action, audit.occurred_at \
+             FROM audit_event audit \
+             WHERE audit.outcome = 'success' AND audit.patient_id IS NOT NULL \
+               AND audit.occurred_at >= ?1 \
+               AND audit.action IN (SELECT value FROM json_each(?3)) \
+               AND NOT EXISTS (SELECT 1 FROM appointment \
+                               JOIN chart ON chart.id = appointment.chart_id \
+                               WHERE chart.patient_id = audit.patient_id \
+                                 AND ABS(unixepoch(appointment.starts_local \
+                                                   || appointment.start_utc_offset) \
+                                         - unixepoch(audit.occurred_at)) <= ?2) \
+             ORDER BY audit.position",
+            params![
+                instant_text(since(db, window.lookback_days).0),
+                window.margin_days * SECONDS_PER_DAY,
+                operations_json,
+            ],
+            |row| {
                 Ok(ChartOpen {
                     audit_event_id: row.get(0)?,
                     user_id: row.get(1)?,
@@ -581,8 +571,8 @@ pub fn chart_opens_without_cause(
                     operation: row.get(3)?,
                     opened_at: row.get::<_, SqlInstant>(4)?.0,
                 })
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
+            },
+        )?;
         let spans = breakglass::window_spans(db)?;
         Ok(opens
             .into_iter()

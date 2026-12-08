@@ -1,8 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use chrono::NaiveDate;
-use rusqlite::types::Value;
-use rusqlite::{OptionalExtension, params, params_from_iter};
+use rusqlite::{OptionalExtension, params};
 
 use crate::charges::patient_of_procedure;
 use crate::claims::{self, ClaimState};
@@ -2484,28 +2483,23 @@ pub(crate) fn balance_cents_by_patient(
     if patient_ids.is_empty() {
         return Ok(BTreeMap::new());
     }
-    let placeholders = (1..=patient_ids.len())
-        .map(|index| format!("?{index}"))
-        .collect::<Vec<_>>()
-        .join(", ");
+    let ids_json = crate::db::to_json(patient_ids)?;
     let person = canonical_person_expr("line.responsible_person_id");
-    let mut statement = db.conn().prepare(&format!(
-        "SELECT patient.id, CAST(COALESCE(( \
-            SELECT SUM(line.debit_cents) - SUM(line.credit_cents) \
-            FROM journal_line line \
-            JOIN account ON account.id = line.account_id AND account.role = '{ACCOUNTS_RECEIVABLE}' \
-            JOIN chart ON chart.id = line.chart_id AND chart.role IN ('{OFFICE_CHART_ROLE}', '{MERGED_CHART_ROLE}') \
-            WHERE {person} = {responsible} \
-         ), 0) AS INTEGER) AS day_book_balance \
-         FROM patient WHERE patient.id IN ({placeholders})",
-        responsible = responsible_person_expr("patient"),
-    ))?;
-    let rows = statement
-        .query_map(
-            params_from_iter(patient_ids.iter().map(|id| Value::Text(id.clone()))),
-            |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)),
-        )?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let rows = db.query_cached_all(
+        &format!(
+            "SELECT patient.id, CAST(COALESCE(( \
+                SELECT SUM(line.debit_cents) - SUM(line.credit_cents) \
+                FROM journal_line line \
+                JOIN account ON account.id = line.account_id AND account.role = '{ACCOUNTS_RECEIVABLE}' \
+                JOIN chart ON chart.id = line.chart_id AND chart.role IN ('{OFFICE_CHART_ROLE}', '{MERGED_CHART_ROLE}') \
+                WHERE {person} = {responsible} \
+             ), 0) AS INTEGER) AS day_book_balance \
+             FROM patient WHERE patient.id IN (SELECT value FROM json_each(?1))",
+            responsible = responsible_person_expr("patient"),
+        ),
+        [ids_json],
+        |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)),
+    )?;
     Ok(rows.into_iter().collect())
 }
 
@@ -3348,35 +3342,20 @@ fn entry_totals_by_entry(
         return Ok(BTreeMap::new());
     }
     let line_person = canonical_person_expr("line.responsible_person_id");
-    let mut totals = BTreeMap::new();
-    for chunk in entry_ids.chunks(500) {
-        let placeholders = (4..4 + chunk.len())
-            .map(|index| format!("?{index}"))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let sql = format!(
-            "SELECT line.entry_id, ABS(COALESCE(SUM(line.debit_cents - line.credit_cents), 0)) \
-             FROM journal_line line JOIN account ON account.id = line.account_id \
-             WHERE {line_person} = ?1 AND account.role IN (?2, ?3) \
-               AND line.entry_id IN ({placeholders}) \
-             GROUP BY line.entry_id"
-        );
-        let mut params_vec: Vec<Value> = Vec::with_capacity(3 + chunk.len());
-        params_vec.push(Value::Text(person_id.to_string()));
-        params_vec.push(Value::Text(ACCOUNTS_RECEIVABLE.to_string()));
-        params_vec.push(Value::Text(PATIENT_CREDIT.to_string()));
-        params_vec.extend(chunk.iter().cloned().map(Value::Text));
-        let mut statement = db.conn().prepare(&sql)?;
-        let rows = statement
-            .query_map(params_from_iter(params_vec), |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        for (entry_id, total_cents) in rows {
-            totals.entry(entry_id).or_insert(total_cents);
-        }
-    }
-    Ok(totals)
+    let ids_json = crate::db::to_json(entry_ids)?;
+    let sql = format!(
+        "SELECT line.entry_id, ABS(COALESCE(SUM(line.debit_cents - line.credit_cents), 0)) \
+         FROM journal_line line JOIN account ON account.id = line.account_id \
+         WHERE {line_person} = ?1 AND account.role IN (?2, ?3) \
+           AND line.entry_id IN (SELECT value FROM json_each(?4)) \
+         GROUP BY line.entry_id"
+    );
+    let rows = db.query_cached_all(
+        &sql,
+        params![person_id, ACCOUNTS_RECEIVABLE, PATIENT_CREDIT, ids_json],
+        |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)),
+    )?;
+    Ok(rows.into_iter().collect())
 }
 
 fn ledger_row(

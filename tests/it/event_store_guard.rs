@@ -205,6 +205,25 @@ fn sqlite_is_not_used_as_a_json_serializer_for_payloads() {
     assert!(hits.is_empty(), "{hits:#?}");
 }
 
+#[test]
+fn dynamic_in_lists_use_json_each() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut sources = Vec::new();
+    rust_sources(&root.join("src"), &mut sources);
+    let mut hits = Vec::new();
+    for path in &sources {
+        let relative = relative_source(root, path);
+        let source = std::fs::read_to_string(path).unwrap();
+        for (index, line) in source.lines().enumerate() {
+            let line_number = index + 1;
+            if line.contains("IN ({placeholders})") {
+                hits.push(format!("{relative}:{line_number}: {}", line.trim()));
+            }
+        }
+    }
+    assert!(hits.is_empty(), "{hits:#?}");
+}
+
 fn is_ident_byte(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || byte == b'_'
 }

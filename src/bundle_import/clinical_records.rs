@@ -1,5 +1,6 @@
 use chrono::{DateTime, FixedOffset};
-use rusqlite::{OptionalExtension, params};
+use rusqlite::OptionalExtension;
+use serde_json::json;
 
 use crate::bundle_import::clinical::{
     ENTITY_PROCEDURE, ParsedTarget, lookup_patient_chart, lookup_procedure_code, parse_target,
@@ -144,11 +145,11 @@ pub fn import_bundle_treatment_plans(
 
                 let plan_id = new_ulid(db)?;
                 let version_id = new_ulid(db)?;
-                let version_payload: String = db.conn().query_row(
-                    "SELECT json_object('version_id', ?1, 'version_number', 1, 'label', ?2)",
-                    params![version_id, &row.label],
-                    |r| r.get(0),
-                )?;
+                let version_payload = crate::db::to_json(&json!({
+                    "version_id": version_id,
+                    "version_number": 1,
+                    "label": row.label,
+                }))?;
                 chart_events::append_event(
                     db,
                     command,
@@ -166,7 +167,6 @@ pub fn import_bundle_treatment_plans(
                 for (item, procedure_code_id, target) in resolved_items {
                     let item_id = new_ulid(db)?;
                     let item_payload = plan_item_payload(
-                        db,
                         &version_id,
                         &item_id,
                         &procedure_code_id,
@@ -187,11 +187,10 @@ pub fn import_bundle_treatment_plans(
                         },
                     )?;
                     if item.status == "accepted" {
-                        let decision_payload: String = db.conn().query_row(
-                            "SELECT json_object('item_id', ?1, 'estimate_id', NULL)",
-                            [&item_id],
-                            |r| r.get(0),
-                        )?;
+                        let decision_payload = crate::db::to_json(&json!({
+                            "item_id": item_id,
+                            "estimate_id": serde_json::Value::Null,
+                        }))?;
                         chart_events::append_event(
                             db,
                             command,
@@ -206,12 +205,12 @@ pub fn import_bundle_treatment_plans(
                             },
                         )?;
                     } else if item.status == "declined" {
-                        let decision_payload: String = db.conn().query_row(
-                            "SELECT json_object('item_id', ?1, 'reason', NULL, \
-                                            'follow_up_on', NULL, 'estimate_id', NULL)",
-                            [&item_id],
-                            |r| r.get(0),
-                        )?;
+                        let decision_payload = crate::db::to_json(&json!({
+                            "item_id": item_id,
+                            "reason": serde_json::Value::Null,
+                            "follow_up_on": serde_json::Value::Null,
+                            "estimate_id": serde_json::Value::Null,
+                        }))?;
                         chart_events::append_event(
                             db,
                             command,
@@ -306,9 +305,7 @@ pub fn import_bundle_clinical_notes(
                 .unwrap_or_else(|| db.now_utc());
             let body = format_imported_note_body(row);
             let note_id = new_ulid(db)?;
-            let rev_payload: String =
-                db.conn()
-                    .query_row("SELECT json_object('body', ?1)", [&body], |r| r.get(0))?;
+            let rev_payload = crate::db::to_json(&json!({ "body": body }))?;
             let rev_event = chart_events::append_event(
                 db,
                 command,
@@ -323,11 +320,7 @@ pub fn import_bundle_clinical_notes(
                 },
             )?;
             if row.signed {
-                let sign_payload: String = db.conn().query_row(
-                    "SELECT json_object('revision_event_id', ?1)",
-                    [&rev_event],
-                    |r| r.get(0),
-                )?;
+                let sign_payload = crate::db::to_json(&json!({ "revision_event_id": rev_event }))?;
                 chart_events::append_event(
                     db,
                     command,
@@ -462,11 +455,11 @@ pub fn import_bundle_perio_exams(
 
             let exam_id = new_ulid(db)?;
             let entries_json = format!("[{}]", entry_items.join(","));
-            let recorded_payload: String = db.conn().query_row(
-                "SELECT json_object('exam_on', ?1, 'entries', json(?2))",
-                params![&row.exam_on, &entries_json],
-                |r| r.get(0),
-            )?;
+            let entries_value: serde_json::Value = crate::db::from_json(&entries_json)?;
+            let recorded_payload = crate::db::to_json(&json!({
+                "exam_on": row.exam_on,
+                "entries": entries_value,
+            }))?;
             chart_events::append_event(
                 db,
                 command,
@@ -481,12 +474,11 @@ pub fn import_bundle_perio_exams(
                 },
             )?;
             if row.finished {
-                let finished_payload: String = db.conn().query_row(
-                    "SELECT json_object('sites_assessed', ?1, 'sites_eligible', ?2, \
-                                        'acknowledged_incomplete', json('true'))",
-                    params![reading_count, SITES_PER_FULL_ARCH_EXAM],
-                    |r| r.get(0),
-                )?;
+                let finished_payload = crate::db::to_json(&json!({
+                    "sites_assessed": reading_count,
+                    "sites_eligible": SITES_PER_FULL_ARCH_EXAM,
+                    "acknowledged_incomplete": true,
+                }))?;
                 chart_events::append_event(
                     db,
                     command,
@@ -596,24 +588,17 @@ pub fn import_bundle_documents(
                 )?,
                 None => None,
             };
-            let teeth_json = serde_json::to_string(&row.teeth).unwrap_or_else(|_| "[]".to_string());
             let doc_id = new_ulid(db)?;
-            let payload: String = db.conn().query_row(
-                "SELECT json_object( \
-                    'relative_path', ?1, 'checksum', ?2, 'kind', ?3, 'media_type', ?4, \
-                    'teeth', json(?5), 'procedure_id', ?6, 'provider_id', ?7, 'acquired_on', ?8)",
-                params![
-                    &row.relative_path,
-                    &row.checksum,
-                    &row.kind,
-                    &row.media_type,
-                    teeth_json,
-                    procedure_id,
-                    provider_id,
-                    row.acquired_on.as_deref(),
-                ],
-                |r| r.get(0),
-            )?;
+            let payload = crate::db::to_json(&json!({
+                "relative_path": row.relative_path,
+                "checksum": row.checksum,
+                "kind": row.kind,
+                "media_type": row.media_type,
+                "teeth": row.teeth,
+                "procedure_id": procedure_id,
+                "provider_id": provider_id,
+                "acquired_on": row.acquired_on.as_deref(),
+            }))?;
             chart_events::append_event(
                 db,
                 command,
@@ -654,39 +639,31 @@ pub fn import_bundle_documents(
 }
 
 fn plan_item_payload(
-    db: &Db,
     version_id: &str,
     item_id: &str,
     procedure_code_id: &str,
     item: &TreatmentPlanItemRow,
     target: &ParsedTarget,
 ) -> rusqlite::Result<String> {
-    let (has_target, tooth, surfaces) = match target {
-        ParsedTarget::WholeMouth => (false, None, None),
-        ParsedTarget::Tooth { tooth, surfaces } => {
-            (true, Some(tooth.as_str()), surfaces.as_deref())
-        }
+    let target_json = match target {
+        ParsedTarget::WholeMouth => serde_json::Value::Null,
+        ParsedTarget::Tooth { tooth, surfaces } => json!({
+            "numbering_system": "universal",
+            "tooth": tooth.as_str(),
+            "surfaces": surfaces.as_deref(),
+            "region_kind": serde_json::Value::Null,
+            "region": serde_json::Value::Null,
+        }),
     };
-    db.conn().query_row(
-        "SELECT json_object( \
-           'version_id', ?1, 'item_id', ?2, 'procedure_code_id', ?3, \
-           'phase', ?4, 'material', ?5, 'alloy', ?6, \
-           'target', CASE WHEN ?7 THEN json_object( \
-             'numbering_system', 'universal', 'tooth', ?8, 'surfaces', ?9, \
-             'region_kind', NULL, 'region', NULL) ELSE NULL END)",
-        params![
-            version_id,
-            item_id,
-            procedure_code_id,
-            item.phase,
-            item.material.as_deref(),
-            item.alloy.as_deref(),
-            i64::from(has_target),
-            tooth,
-            surfaces,
-        ],
-        |r| r.get(0),
-    )
+    crate::db::to_json(&json!({
+        "version_id": version_id,
+        "item_id": item_id,
+        "procedure_code_id": procedure_code_id,
+        "phase": item.phase,
+        "material": item.material.as_deref(),
+        "alloy": item.alloy.as_deref(),
+        "target": target_json,
+    }))
 }
 
 fn format_imported_note_body(row: &ClinicalNoteRow) -> String {

@@ -2,8 +2,7 @@ use std::collections::BTreeMap;
 
 use chrono::NaiveDate;
 use chrono_tz::Tz;
-use rusqlite::types::Value;
-use rusqlite::{OptionalExtension, params, params_from_iter};
+use rusqlite::{OptionalExtension, params};
 
 use crate::chart_events::{self, StreamType};
 use crate::claims;
@@ -666,28 +665,21 @@ pub(crate) fn birth_dates_by_chart(
     if chart_ids.is_empty() {
         return Ok(BTreeMap::new());
     }
-    let placeholders = (1..=chart_ids.len())
-        .map(|index| format!("?{index}"))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let mut statement = db.conn().prepare(&format!(
+    let ids_json = crate::db::to_json(chart_ids)?;
+    let rows = db.query_cached_all(
         "SELECT chart.id, person.birth_date AS day_book_birth \
          FROM chart \
          JOIN patient ON patient.id = chart.patient_id \
          JOIN person ON person.id = patient.person_id \
-         WHERE chart.id IN ({placeholders})"
-    ))?;
-    let rows = statement
-        .query_map(
-            params_from_iter(chart_ids.iter().map(|id| Value::Text(id.clone()))),
-            |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, Option<SqlDate>>(1)?.map(|date| date.0),
-                ))
-            },
-        )?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
+         WHERE chart.id IN (SELECT value FROM json_each(?1))",
+        [ids_json],
+        |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, Option<SqlDate>>(1)?.map(|date| date.0),
+            ))
+        },
+    )?;
     Ok(rows.into_iter().collect())
 }
 
@@ -699,30 +691,21 @@ pub(crate) fn primary_plan_names(
     if chart_ids.is_empty() {
         return Ok(BTreeMap::new());
     }
-    let placeholders = (3..3 + chart_ids.len())
-        .map(|index| format!("?{index}"))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let mut bound = vec![
-        Value::Text(CoverageOrdinal::Primary.as_str().to_string()),
-        Value::Text(date_text(on)),
-    ];
-    bound.extend(chart_ids.iter().cloned().map(Value::Text));
-    let mut statement = db.conn().prepare(&format!(
-        "SELECT coverage.chart_id, insurance_plan.name AS day_book_plan \
-         FROM coverage \
-         JOIN insurance_plan ON insurance_plan.id = coverage.insurance_plan_id \
-         WHERE coverage.ordinal = ?1 \
-           AND {in_force} \
-           AND coverage.chart_id IN ({placeholders}) \
-         ORDER BY coverage.id",
-        in_force = coverage_in_force("?2"),
-    ))?;
-    let rows = statement
-        .query_map(params_from_iter(bound), |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let ids_json = crate::db::to_json(chart_ids)?;
+    let rows = db.query_cached_all(
+        &format!(
+            "SELECT coverage.chart_id, insurance_plan.name AS day_book_plan \
+             FROM coverage \
+             JOIN insurance_plan ON insurance_plan.id = coverage.insurance_plan_id \
+             WHERE coverage.ordinal = ?1 \
+               AND {in_force} \
+               AND coverage.chart_id IN (SELECT value FROM json_each(?3)) \
+             ORDER BY coverage.id",
+            in_force = coverage_in_force("?2"),
+        ),
+        params![CoverageOrdinal::Primary.as_str(), date_text(on), ids_json],
+        |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+    )?;
     let mut names = BTreeMap::new();
     for (chart_id, name) in rows {
         names.entry(chart_id).or_insert(name);
