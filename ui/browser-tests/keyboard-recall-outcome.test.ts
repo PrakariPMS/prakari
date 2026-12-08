@@ -25,7 +25,7 @@ const REACTIVATION_PATIENT = 'Odette Brandvold';
 const REACTIVATION_ROW_NAME = 'Brandvold, Odette';
 const VISIT_WINDOW_DAYS = 14;
 const PATIENT_EDIT_REFUSAL =
-  'Needs patient.edit. Billing, Dentist, Front desk or Office manager can do this.';
+  'Needs patient editing access. Billing, Dentist, Front desk or Office manager can do this.';
 
 const page = new Browser('prakari-keyboard-recall-outcome', process.env.PRAKARI_DEMO_URL ?? '');
 beforeEach(async () => {
@@ -417,7 +417,7 @@ test('hygienist without patient.edit sees Outreach and Contact outcome dimmed na
   const outcome = page.getByTestId('menu-row-recall.outcome');
   await expect(outcome).toBeVisible();
   await expect(outcome).toHaveClass(/dimmed/);
-  await expect(outcome).toContainText('Needs patient.edit');
+  await expect(outcome).toContainText('Needs patient editing access');
   const recallCursor = await page.fetchCursor();
   await page.press('o');
   await untilRequestsSettle(page);
@@ -432,7 +432,7 @@ test('hygienist without patient.edit sees Outreach and Contact outcome dimmed na
   const row = page.getByTestId('menu-row-patient.outreach');
   await expect(row).toBeVisible();
   await expect(row).toHaveClass(/dimmed/);
-  await expect(row).toContainText('Needs patient.edit');
+  await expect(row).toContainText('Needs patient editing access');
   const cursor = await page.fetchCursor();
   await page.press('o');
   await untilRequestsSettle(page);

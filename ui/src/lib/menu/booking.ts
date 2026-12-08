@@ -1,5 +1,6 @@
 import { shiftDate, shortDate, visitTimes } from '../time.ts';
 import { dueDay } from '../chart/labCase.ts';
+import { resourceKindLabel } from '../labels.ts';
 import type {
   BookAppointmentRequest,
   BookedAppointmentPayload,
@@ -38,7 +39,7 @@ const CONFIRM_PREDETERMINATION_OVERRIDE = 'confirm-predetermination-override';
 const MIN_PREDETERMINATION_OVERRIDE_LEN = 10;
 export const PROMPT_PREDETERMINATION_OVERRIDE = 'Override reason (at least 10 characters)';
 export const PREDETERMINATION_REASON_TOO_SHORT = 'Enter at least 10 characters for the override reason.';
-export const RESERVED_FALLBACK = 'That resource is already reserved.';
+export const RESERVED_FALLBACK = 'That provider or chair is already booked.';
 
 const PROMPT_TYPE = 'Appointment type';
 const PROMPT_PLAN_PICK = 'Phase or item to book';
@@ -676,7 +677,7 @@ export function placedMessage(
   if (warnings.length === 0) return lead;
   const parts = warnings.map((warning) => {
     const name = names[warning.resource_id] ?? warning.resource_id;
-    return warning.resource_kind + ' ' + name;
+    return resourceKindLabel(warning.resource_kind) + ' ' + name;
   });
   return lead + ' Outside preference zone: ' + parts.join(', ') + '.';
 }

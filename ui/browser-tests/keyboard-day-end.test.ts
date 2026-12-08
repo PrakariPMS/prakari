@@ -174,7 +174,7 @@ test('d s is dimmed naming report.production for billing, who holds report.finan
   await pressSequence(page, ['Control+Space', 'd']);
   const row = page.getByTestId('menu-row-dayend.sheet');
   await expect(row).toHaveClass(/dimmed/);
-  await expect(row).toContainText('Needs report.production');
+  await expect(row).toContainText('Needs production report access');
   await page.press('s');
   await expect(page.getByTestId('daysheet-card')).toHaveCount(0);
   assert.deepEqual(await daySheetReads(cursor), []);
@@ -663,9 +663,9 @@ test('d d and d c are dimmed naming their permission for billing and send no pos
   const cursor = await page.fetchCursor();
   await pressSequence(page, ['Control+Space', 'd']);
   await expect(page.getByTestId('menu-row-dayend.deposit')).toHaveClass(/dimmed/);
-  await expect(page.getByTestId('menu-row-dayend.deposit')).toContainText('Needs money.deposit');
+  await expect(page.getByTestId('menu-row-dayend.deposit')).toContainText('Needs deposit recording access');
   await expect(page.getByTestId('menu-row-dayend.close')).toHaveClass(/dimmed/);
-  await expect(page.getByTestId('menu-row-dayend.close')).toContainText('Needs money.close_period');
+  await expect(page.getByTestId('menu-row-dayend.close')).toContainText('Needs period close access');
   await page.press('d');
   await expect(page.getByTestId('menu-title')).toHaveText('Day end');
   await page.press('c');

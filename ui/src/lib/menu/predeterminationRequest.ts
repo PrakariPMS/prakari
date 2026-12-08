@@ -6,6 +6,7 @@ import type {
   RequestPredeterminationRequest,
   SummaryPlanItemPayload,
 } from '../api/types.ts';
+import { documentKindLabel } from '../labels.ts';
 import { monthAndDay } from '../chart/labCase.ts';
 import { noChartText } from '../chart/noChart.ts';
 import type { MenuController, MenuSurface } from './controller.ts';
@@ -47,16 +48,6 @@ const REGISTERED = 'registered';
 const NO_ATTACHMENT = 'no-attachment';
 const NO_ATTACHMENT_LABEL = 'No attachment';
 const NO_DATE = 'no date';
-
-const KIND_WORD: Readonly<Record<string, string>> = {
-  radiograph: 'Radiograph',
-  photo: 'Photo',
-  scan: 'Scan',
-  form: 'Form',
-  perio_chart: 'Periodontal chart',
-  narrative: 'Narrative',
-  other: 'Other',
-};
 
 function keyed(index: number): { key?: string } {
   return index < OPTION_KEYS ? { key: String(index + 1) } : {};
@@ -110,7 +101,7 @@ function itemOptions(items: readonly SummaryPlanItemPayload[]): SelectOption[] {
 }
 
 function documentOptionLabel(document: DocumentPayload): string {
-  const kind = KIND_WORD[document.kind] ?? document.kind;
+  const kind = documentKindLabel(document.kind);
   const teeth = document.teeth.map((tooth) => `#${tooth}`).join(' ');
   const day = document.acquired_on === null ? NO_DATE : monthAndDay(document.acquired_on);
   return [kind, teeth, day].filter((part) => part !== '').join(SEPARATOR);

@@ -34,8 +34,8 @@
         {#each phase.lines as line (line.key)}
           <li data-testid="plan-item" data-state={line.state} data-dimmed={canDecide ? undefined : 'true'}>
             <span class="what">{line.text}{#if line.mark !== null}{' '}<span class="basis" data-testid="basis-mark" data-kind={line.mark.word === 'unknown' ? 'unknown' : undefined} title={line.mark.title} aria-label={line.mark.title}>{line.mark.word}</span>{/if}</span>
-            <span class="pill state" data-state={line.state}>
-              {#if line.state === 'accepted'}<span aria-hidden="true">✓</span>{/if}<span class="label">{line.stateText}</span>
+            <span class="state" data-state={line.state}>
+              <span class="label">{line.stateText}</span>
             </span>
             {#if line.predeterminationNote !== null}
               <span class="predet-note" data-testid="plan-item-predet" data-reduced={line.predeterminationReduced ? 'true' : undefined}>{line.predeterminationNote}</span>
@@ -148,9 +148,25 @@
 
   .state {
     flex: none;
-    height: 20px;
-    padding: 0 8px;
+    color: var(--muted);
     font-size: var(--text-xs);
+    font-weight: 500;
+    line-height: 18px;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .state[data-state='accepted'],
+  .state[data-state='completed'] {
+    color: var(--secondary);
+    font-weight: 600;
+  }
+
+  .state[data-state='declined'] {
+    padding: 0 6px;
+    border: 1px solid var(--chip-border);
+    border-radius: var(--chip-radius);
+    background: var(--chip-bg);
+    color: var(--muted);
   }
 
   .state[data-state='declined'] .label {

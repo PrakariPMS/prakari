@@ -164,7 +164,7 @@
         </tbody>
       </table>
     {/if}
-    <p class="keys muted"><kbd>n</kbd> New claim · <kbd>t</kbd> Attach · <kbd>s</kbd> Submit · <kbd>f</kbd> Fix · <kbd>e</kbd> Post EOB · <kbd>b</kbd> Payer took money back · <kbd>c</kbd> Close · <kbd>r</kbd> Payer refused · <kbd>a</kbd> Amend · <kbd>j</kbd>/<kbd>k</kbd> Move · <kbd>Esc</kbd> Close card</p>
+    <p class="keys muted"><kbd>n</kbd> New claim · <kbd>t</kbd> Attach · <kbd>s</kbd> Submit · <kbd>f</kbd> Fix · <kbd>e</kbd> Post EOB · <kbd>b</kbd> Payer took money back · <kbd>c</kbd> Close · <kbd>r</kbd> Payer refused · <kbd>a</kbd> Amend · <kbd>j</kbd>/<kbd>k</kbd> Move · <kbd>Esc</kbd> Close</p>
   </div>
 </div>
 
@@ -295,13 +295,13 @@
   }
 
   .claims li {
-    padding: 6px 8px;
-    border: 1px solid transparent;
-    border-radius: 8px;
+    padding: 8px;
+    border-bottom: 1px solid var(--hairline);
+    border-radius: 6px;
   }
 
   .claims li.highlighted {
-    border-color: var(--secondary);
+    background: var(--hover);
     font-weight: 600;
   }
 

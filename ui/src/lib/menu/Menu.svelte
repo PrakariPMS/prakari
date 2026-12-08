@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { needsPermission } from '../labels';
   import type { MenuScreen } from './model';
   import PatientIdentityBanner from '../PatientIdentityBanner.svelte';
 
@@ -80,6 +81,10 @@
       <path d="M12 7v6l4 2"></path>
     {:else if name === 'x'}
       <path d="M6 6l12 12M18 6L6 18"></path>
+    {:else if name === 'tooth'}
+      <path d="M7.5 4.5C5.6 4.5 4.5 6.2 4.5 8.4c0 2.1.8 3.8 1.4 5.7.5 1.8.9 4.4 2.1 4.4 1.1 0 1.4-2.1 2-3.4.4-.8 1.6-.8 2 0 .6 1.3.9 3.4 2 3.4 1.2 0 1.6-2.6 2.1-4.4.6-1.9 1.4-3.6 1.4-5.7 0-2.2-1.1-3.9-3-3.9-1.1 0-1.9.6-2.5.6s-1.4-.6-2.5-.6z"></path>
+    {:else if name === 'star'}
+      <polygon points="12 2.5 15 8.6 21.5 9.5 16.8 14.1 17.9 20.6 12 17.5 6.1 20.6 7.2 14.1 2.5 9.5 9 8.6 12 2.5"></polygon>
     {:else}
       <circle cx="12" cy="12" r="8"></circle>
     {/if}
@@ -180,17 +185,17 @@
               <span class="hint">{row.path.join(' › ')}</span>
             {/if}
             {#if row.permission}
-              <span class="hint">Needs {row.permission}</span>
+              <span class="hint">{needsPermission(row.permission)}</span>
             {/if}
             {#if row.disabled}
               <span class="hint" data-testid={'menu-reason-' + row.id}>{row.reason}</span>
             {/if}
             <span class="grow"></span>
             {#if row.favorite}
-              <span class="fav" data-testid={'menu-favorite-' + row.id} role="img" aria-label="Favorite" title="Favorite">★</span>
+              <span class="fav" data-testid={'menu-favorite-' + row.id} role="img" aria-label="Favorite" title="Favorite">{@render icon('star')}</span>
             {/if}
             {#if row.checked}
-              <span class="mark" aria-hidden="true">✓</span>
+              <span class="mark" aria-hidden="true">{@render icon('check')}</span>
             {/if}
           </button>
         {/each}

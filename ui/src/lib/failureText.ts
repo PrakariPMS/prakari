@@ -10,8 +10,8 @@ export type FailureSentences = {
 };
 
 export const GENERAL_FAILURE_SENTENCES: FailureSentences = {
-  noAnswer: 'The server did not answer. If you were saving something, check it before trying again.',
-  serverError: 'The server had an error. If you were saving something, check it before trying again.',
+  noAnswer: 'Could not reach Prakari. If you were saving something, check it before trying again.',
+  serverError: 'Prakari ran into a problem. If you were saving something, check it before trying again.',
   forbidden: 'You do not have permission to do that.',
   notFound: 'That could not be found. Open it again.',
   other: 'That could not be done.',

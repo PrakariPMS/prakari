@@ -13,7 +13,7 @@ export function completionConfirm(
         command.input.procedure_code_id;
       const tooth = command.input.target.tooth;
       const where = tooth ? `#${tooth}` : 'the chart';
-      return [`Mark ${code} on ${where} completed today by ${provider}? This posts the procedure.`];
+      return [`Mark ${code} on ${where} completed today by ${provider}?`];
     })
     .join(' ');
 }

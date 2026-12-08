@@ -178,8 +178,7 @@ test('the panel states each input the server holds, names the missing ones as no
   assert.equal(await rowText('tobacco'), 'Tobacco · not recorded');
   assert.equal(await rowText('diabetes'), 'Diabetes · not recorded');
   assert.equal(await rowText('stage'), 'Stage · not recorded');
-  await expect(page.getByTestId('menu-row-footer')).toContainText(FOOTER);
-  await expect(page.getByTestId('menu-row-footer')).toHaveClass(/dimmed/);
+  await expect(page.getByTestId('menu-note')).toHaveText(FOOTER);
   const cursor = await page.fetchCursor();
   await page.press('a');
   await expect(page.getByTestId('command-menu')).toHaveCount(0);
@@ -296,7 +295,7 @@ test('without chart.record the bone loss, tobacco, diabetes and stage rows are d
   await openPanel();
   for (const id of ['bone_loss', 'tobacco', 'diabetes', 'stage']) {
     await expect(page.getByTestId(`menu-row-${id}`)).toHaveClass(/dimmed/);
-    await expect(page.getByTestId(`menu-reason-${id}`)).toHaveText('Needs chart.record');
+    await expect(page.getByTestId(`menu-reason-${id}`)).toHaveText('Needs clinical charting access');
   }
   for (const id of ['attachment', 'tooth_loss']) {
     await expect(page.getByTestId(`menu-row-${id}`)).not.toHaveClass(/dimmed/);

@@ -31,6 +31,7 @@ export const PROMPT_CONFIRM_REFUSAL = 'Record HIPAA refusal';
 export const NO_NEW_FILES = "No new files in the patient's folder.";
 export const SIGNER_REQUIRED = 'Enter the name written on the signed form.';
 export const SIGNED_DATE_REFUSAL = 'Enter the signed date as YYYY-MM-DD.';
+export const DOCUMENTED_DATE_REFUSAL = 'Enter the documented date as YYYY-MM-DD.';
 
 const ACTION_FILE = 'file';
 const ACTION_REFUSAL = 'refusal';
@@ -155,7 +156,7 @@ async function runHipaaRefusal(flow: FormsFlow): Promise<string> {
   const note = trimmedNote === '' ? null : trimmedNote;
   const rawDate = await flow.menu.input(PROMPT_DOCUMENTED_ON, { initial: flow.today });
   const signedOn = entryDateOf(rawDate);
-  if (signedOn === null) throw new FormsRefused(SIGNED_DATE_REFUSAL);
+  if (signedOn === null) throw new FormsRefused(DOCUMENTED_DATE_REFUSAL);
   const reasonLabel = HIPAA_REFUSAL_REASON_LABEL[reason];
   await confirm(
     flow,

@@ -656,7 +656,7 @@ test('a user without patient.edit sees the predetermination row dimmed naming th
   const cursor = await page.fetchCursor();
   await pressSequence(page, ['Control+k', 'p']);
   await expect(page.getByTestId('menu-row-patient.predetermination')).toHaveClass(/dimmed/);
-  await expect(page.getByTestId('menu-row-patient.predetermination')).toContainText('Needs patient.edit');
+  await expect(page.getByTestId('menu-row-patient.predetermination')).toContainText('Needs patient editing access');
   await page.press('e');
   await expect(page.getByTestId('menu-title')).toHaveText('Patient');
   const touched = (await page.fetchLog()).slice(cursor).filter((entry) => /predeterminations|planned-items|\/claims$/.test(entry.url));
@@ -702,7 +702,7 @@ test('a user without chart.view sees the predetermination row dimmed naming char
   const cursor = await page.fetchCursor();
   await pressSequence(page, ['Control+k', 'p']);
   await expect(page.getByTestId('menu-row-patient.predetermination')).toHaveClass(/dimmed/);
-  await expect(page.getByTestId('menu-row-patient.predetermination')).toContainText('Needs chart.view');
+  await expect(page.getByTestId('menu-row-patient.predetermination')).toContainText('Needs chart access');
   await page.press('e');
   await expect(page.getByTestId('menu-title')).toHaveText('Patient');
   const touched = (await page.fetchLog()).slice(cursor).filter((entry) => /predeterminations|planned-items|\/claims$/.test(entry.url));

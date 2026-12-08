@@ -386,7 +386,7 @@ test('W22-03: front desk completes a task with a note, inspects history on Compl
   const deniedNew = page.getByTestId('menu-row-tasks.new');
   await expect(deniedNew).toBeVisible();
   await expect(deniedNew).toHaveAttribute('aria-disabled', 'true');
-  await expect(deniedNew).toContainText('Needs patient.edit');
+  await expect(deniedNew).toContainText('Needs patient editing access');
   await page.press('Escape');
   await page.press('Escape');
 

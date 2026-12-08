@@ -36,6 +36,7 @@ import type {
 import { ApiError } from '../api/api.ts';
 import { monthAndDay } from '../chart/labCase.ts';
 import { basisMark } from '../chart/planCard.ts';
+import { subscriberRelationshipLabel } from '../labels.ts';
 import { officeFor } from '../shellState.ts';
 import { shortDate } from '../time.ts';
 import { MenuCancel } from './controller.ts';
@@ -64,14 +65,14 @@ export const CLAIM_DISCARDED = 'Claim discarded.';
 export const CLAIM_REPLACED = 'Claim replaced.';
 export const CARD_NOT_REFRESHED = 'The card could not be refreshed.';
 export const CARD_STALE_NOTICE =
-  'This card could not be read again after the last post, so what it shows is out of date. The next posting key reads it again and posts nothing.';
-export const CARD_REREAD = 'The card was read again. Nothing was posted.';
-export const CARD_STILL_UNREAD = 'The card still could not be read. Nothing was posted.';
+  'This view could not refresh after your last change, so what it shows may be out of date. The next action refreshes it first without saving.';
+export const CARD_REREAD = 'Refreshed. No changes were saved.';
+export const CARD_STILL_UNREAD = 'Still could not refresh. No changes were saved.';
 export const CLAIM_CLOSE_CONFIRM = 'Close this claim without an explanation of benefits?';
 export const CLAIM_DISCARD_CONFIRM = 'Discard this draft claim? Its procedures go back to Not yet claimed.';
 export const CLAIM_REPLACE_CONFIRM = 'Replace this claim with a corrected one?';
-export const NO_DOCUMENTS_TO_ATTACH = 'No registered documents on file to attach.';
-export const ALL_DOCUMENTS_ATTACHED = 'Every registered document is already attached to this claim.';
+export const NO_DOCUMENTS_TO_ATTACH = 'No documents on file to attach.';
+export const ALL_DOCUMENTS_ATTACHED = 'Every document on file is already attached to this claim.';
 export const NOT_ALLOWED_FOR_CLAIM = 'Not allowed for this claim now';
 export const NOTHING_TO_FIX = 'Nothing on this claim can be fixed here.';
 export const REPLACE_BEFORE_FIX = 'Replace the claim first, then fix the new draft.';
@@ -81,7 +82,8 @@ export const NO_CHART_TO_FIX = 'The patient chart is not available to fix a line
 export const REASON_REQUIRED = 'A reason is required.';
 export const SURFACES_REQUIRED = 'Type the surfaces, like MO.';
 export const CODE_REQUIRED = 'Type a procedure code.';
-export const REFUSAL_UNPERMITTED = 'Needs claim.prepare to reject or claim.adjudicate to deny';
+export const REFUSAL_UNPERMITTED =
+  'Needs claim preparation access to reject or claim adjudication access to deny';
 export const REFUSAL_CODE_REQUIRED = 'Type the code the payer gave.';
 export const CAPITATION_ENCOUNTER_LABEL = 'Capitation encounter';
 export const CAPITATION_ENCOUNTER_NOTE =
@@ -549,7 +551,7 @@ export function claimDetail(claim: ClaimPayload, claims: readonly ClaimPayload[]
     identifiers: [
       `Member ${orDash(claim.identifiers.member_id)}`,
       `Group ${orDash(claim.identifiers.group_number)}`,
-      `Subscriber ${claim.identifiers.subscriber} (${claim.identifiers.relationship})`,
+      `Subscriber ${claim.identifiers.subscriber} (${subscriberRelationshipLabel(claim.identifiers.relationship)})`,
       `Claim no. ${claim.claim_id}`,
     ].join(SEPARATOR),
     attachments: claimAttachments(claim),
@@ -672,7 +674,7 @@ export async function runNewClaim(flow: NewClaimFlow): Promise<ClaimCreatedPaylo
   const documents = await flow.menu.wait(flow.documents());
   const documentIds = documents.length === 0 ? [] : await chosenDocuments(flow, documents);
   const summary = confirmSentence(day, documentIds.length);
-  await confirmWith(flow, { id: POST, label: summary, glyph: 'check' }, summary);
+  await confirmWith(flow, { id: POST, label: 'Create claim', glyph: 'check' }, summary);
   return flow.create({
     idempotency_key: flow.newKey(),
     coverage_id: coverageId,
@@ -702,13 +704,13 @@ export async function runAttach(flow: AttachFlow): Promise<ClaimEventPayload> {
   const documentIds = available.filter((document) => marked.has(document.document_id)).map((document) => document.document_id);
   if (documentIds.length === 0) throw new MenuCancel();
   const summary = attachConfirmSentence(flow.claim, documentIds.length);
-  await confirmWith(flow, { id: POST, label: summary, glyph: 'check' }, summary);
+  await confirmWith(flow, { id: POST, label: 'Attach documents', glyph: 'check' }, summary);
   return flow.attach({ idempotency_key: flow.newKey(), document_ids: documentIds });
 }
 
 async function confirmSubmit(flow: SubmitFlow): Promise<void> {
   const prompt = `Submit to ${flow.claim.carrier}${SEPARATOR}${flow.claim.plan} on paper?`;
-  await confirmWith(flow, { id: POST, label: prompt, glyph: 'check' }, prompt);
+  await confirmWith(flow, { id: POST, label: 'Submit claim', glyph: 'check' }, prompt);
 }
 
 async function askReason(flow: Pick<SubmitFlow, 'menu'>, prompt: string, confirms = false): Promise<string> {
@@ -1029,7 +1031,7 @@ export async function runEob(flow: EobFlow): Promise<EobPostedPayload> {
   for (const line of flow.claim.lines) lines.push(await eobLine(flow, line));
   const payment = await eobPayment(flow, summed(lines, (line) => line.paid_cents));
   const summary = eobSummary(lines, payment.label, flow.claim);
-  await confirmWith(flow, { id: POST, label: summary, glyph: 'check' }, summary);
+  await confirmWith(flow, { id: POST, label: 'Post EOB', glyph: 'check' }, summary);
   return postConfirmingDisplacement(flow, { office_id: flow.officeId, ...payment.request, lines });
 }
 
@@ -1080,13 +1082,13 @@ export async function postConfirmingDisplacement(
         const reason = await askReason(flow, `${block.message} ${PROMPT_BALANCE_BILLING_OVERRIDE}`);
         const subject = flow.patientName ?? 'the patient';
         const prompt = `Bill above the ${formatCents(block.contractedAllowedCents)} contracted amount for ${subject}? Reason: ${reason}`;
-        await confirmWith(flow, { id: POST, label: prompt, glyph: 'check' }, prompt);
+        await confirmWith(flow, { id: POST, label: 'Override contracted amount', glyph: 'check' }, prompt);
         overrideReason = reason;
         continue;
       }
       const displacement = displacementOf(error);
       if (displacement === null) throw error;
-      await confirmWith(flow, { id: POST, label: displacement.message, glyph: 'check' }, displacement.message);
+      await confirmWith(flow, { id: POST, label: 'Post EOB and move patient payment', glyph: 'check' }, displacement.message);
       confirmed = displacement.cents;
     }
   }
@@ -1123,7 +1125,7 @@ export function closeConfirm(claim: ClaimPayload): string {
 export async function runClose(flow: CloseFlow): Promise<ClaimEventPayload> {
   await Promise.resolve();
   const prompt = closeConfirm(flow.claim);
-  await confirmWith(flow, { id: POST, label: prompt, glyph: 'check' }, prompt);
+  await confirmWith(flow, { id: POST, label: 'Close claim', glyph: 'check' }, prompt);
   return flow.close({ idempotency_key: flow.newKey() });
 }
 
@@ -1153,7 +1155,7 @@ export async function runRefuse(flow: RefuseFlow): Promise<RefusalKind> {
   const appealDueOn = kind.id === 'deny' ? await flow.menu.typed(PROMPT_APPEAL, { kind: 'date', today: flow.today }) : null;
   const refusal: ClaimRefusalPayload = { kind: kind.id === 'deny' ? 'denied' : 'rejected', code, text, appeal_due_on: appealDueOn };
   const prompt = `${PROMPT_REFUSAL}${SEPARATOR}${refusalText(refusal)}`;
-  await confirmWith(flow, { id: POST, label: prompt, glyph: 'check' }, prompt);
+  await confirmWith(flow, { id: POST, label: kind.id === 'deny' ? 'Deny claim' : 'Reject claim', glyph: 'check' }, prompt);
   const body = { idempotency_key: flow.newKey(), code, text };
   if (appealDueOn === null) await flow.reject(body);
   else await flow.deny({ ...body, appeal_due_on: appealDueOn });
@@ -1213,7 +1215,7 @@ export async function runRecoup(flow: RecoupFlow): Promise<RecoupSent> {
   if (method === undefined) throw new MenuCancel();
   const reason = await askReason(flow, PROMPT_RECOUP_REASON);
   const summary = recoupSummary(flow.claim, line, amountCents, method.label, reason);
-  await confirmWith(flow, { id: POST, label: summary, glyph: 'check' }, summary);
+  await confirmWith(flow, { id: POST, label: 'Record recoupment', glyph: 'check' }, summary);
   const posted = await flow.post({
     idempotency_key: flow.newKey(),
     procedure_id: line.procedure_id,
@@ -1238,7 +1240,7 @@ export async function runUnpost(flow: UnpostFlow): Promise<UnpostSent> {
   if (!flow.claim.allowed_actions.includes('unpost_payment')) throw new ClaimsRefused(NOT_ALLOWED_FOR_CLAIM);
   const reason = await askReason(flow, PROMPT_UNPOST_REASON);
   const summary = unpostSummary(flow.claim, amountCents);
-  await confirmWith(flow, { id: POST, label: summary, glyph: 'check' }, summary);
+  await confirmWith(flow, { id: POST, label: 'Unpost payment', glyph: 'check' }, summary);
   const posted = await flow.post({ idempotency_key: flow.newKey(), reason });
   return { entry_id: posted.entry_id, amount_cents: amountCents, carrier: flow.claim.carrier };
 }

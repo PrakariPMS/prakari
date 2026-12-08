@@ -88,7 +88,7 @@ test('cancel keys typed while the day book reads its permissions reach the confi
   await page.press('x');
   await page.press('s');
   await expect(page.getByTestId('menu-title')).toHaveCount(0);
-  await expect(page.getByText('Needs schedule.book.')).toHaveCount(0);
+  await expect(page.getByText('Needs appointment booking access.')).toHaveCount(0);
   await expect(page.getByTestId('menu-title')).toContainText('(schedule conflict)?');
   await expect(page.getByTestId('menu-row-confirm')).toContainText('Moves to Unscheduled, history kept.');
 });

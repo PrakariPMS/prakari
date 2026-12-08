@@ -36,7 +36,7 @@
         onclick={() => onopen(day.date)}
       >
         <span class="wd">{weekday(day.date)}</span>
-        <span class="dom mono">{dayOfMonth(day.date)}</span>
+        <span class="dom tnum">{dayOfMonth(day.date)}</span>
         <span class="count">{day.cards.length} {day.cards.length === 1 ? 'visit' : 'visits'}</span>
       </button>
       <ul class="list">

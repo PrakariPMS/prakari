@@ -8,9 +8,9 @@ import { DEMO_USERS, demoRole } from './demo-users.ts';
 import { pressSequence, typeIntoFocused, untilRequestsSettle } from './keyboard.ts';
 
 const NOTICE =
-  'This sign-in does not hold schedule.view, so there is no day book. Open the menu for what it can do.';
-const HOME_HEADING = 'This sign-in can open';
-const TECH_SUPPORT_NOTE = 'This sign-in holds setup.office. Office setup has no screen yet.';
+  'Your account does not have schedule access, so no schedule is shown. Open the menu to see what is available.';
+const HOME_HEADING = 'Available actions';
+const TECH_SUPPORT_NOTE = 'Office setup is not available in the browser.';
 
 const SCHEDULE_URLS = [
   '/api/day-book',

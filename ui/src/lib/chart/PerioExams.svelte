@@ -77,11 +77,9 @@
   }
 
   .badge {
-    padding: 1px 6px;
-    border: 1px solid var(--hairline);
-    border-radius: 3px;
-    color: var(--ghost);
-    font-size: 11px;
+    color: var(--secondary);
+    font-size: var(--text-xs);
+    font-weight: 500;
   }
 
   .picker {
@@ -94,11 +92,12 @@
   .picker button {
     padding: 2px 8px;
     border: 1px solid var(--hairline);
-    border-radius: 3px;
+    border-radius: 6px;
     background: var(--surface);
     color: var(--ink);
-    font-family: var(--font-mono);
-    font-size: 11px;
+    font-family: var(--font-ui);
+    font-size: var(--text-xs);
+    font-variant-numeric: tabular-nums;
     cursor: pointer;
   }
 

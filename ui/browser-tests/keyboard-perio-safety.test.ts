@@ -269,7 +269,7 @@ it('W13b-48: enabling forbid-delete-finalized-perio via s p blocks r x on finali
       await expect(title).toContainText('Long appointment deposit');
       await typeIntoFocused(page, input, '0');
       await page.press('Enter');
-      await expect(title).toContainText('Forbid deleting finalized perio exams');
+      await expect(title).toContainText('Finalized perio exam changes');
       await page.press('f');
       await expect(page.getByTestId('menu-row-save')).toBeVisible();
       const saveCursor = await page.fetchCursor();
@@ -355,8 +355,8 @@ it('W13b-52: stale revision shows conflict prompt with committed vs attempted va
     await openQuickLineAndSubmit('3 mb 6');
     await expect(page.getByTestId('perio-conflict-prompt')).toBeVisible();
     await expect(page.getByTestId('perio-conflict-prompt')).toContainText('Conflict at #3 MB');
-    await expect(page.getByTestId('perio-conflict-committed')).toContainText('Committed: 4 mm');
-    await expect(page.getByTestId('perio-conflict-attempted')).toContainText('Attempted: 6 mm');
+    await expect(page.getByTestId('perio-conflict-committed')).toContainText('Saved: 4 mm');
+    await expect(page.getByTestId('perio-conflict-attempted')).toContainText('Your entry: 6 mm');
 
     await page.press('k');
     await untilRequestsSettle(page);

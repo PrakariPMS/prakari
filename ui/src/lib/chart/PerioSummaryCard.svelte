@@ -202,8 +202,6 @@
     font-size: var(--text-xs);
     line-height: 16px;
     font-weight: 600;
-    letter-spacing: 0.04em;
-    text-transform: uppercase;
     white-space: nowrap;
   }
 

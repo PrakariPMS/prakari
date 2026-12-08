@@ -276,7 +276,7 @@
     {/if}
     {#if header && visitShown !== null}
       <span
-        class="pill visit"
+        class="visit"
         class:none={visitShown === NO_VISIT_TODAY}
         data-testid="banner-visit"
         aria-label={visitLong}
@@ -289,7 +289,7 @@
         class="key-button"
         data-testid="chart-menu"
         aria-label="Menu"
-        title="Menu (Ctrl+Space)"
+        title={`Menu (${menuKey})`}
         aria-keyshortcuts={menuShortcut}
         onclick={onmenu}
       >
@@ -395,8 +395,12 @@
   }
 
   .visit {
-    color: var(--ink);
+    padding: 0 4px;
+    color: var(--secondary);
+    font-size: var(--text-sm);
+    font-weight: 600;
     font-variant-numeric: tabular-nums;
+    white-space: nowrap;
   }
 
   .visit.none {

@@ -1,4 +1,7 @@
 <script lang="ts">
+  import { chartEntryStatusLabel, sentenceWords } from '../labels';
+  import { findingLabel, findingName } from './findingLabels';
+  import type { FindingType } from './quickLine';
   import {
     digitRow,
     IMAGES_FAILED,
@@ -57,9 +60,16 @@
     panelEl?.querySelector('[data-active="true"]')?.scrollIntoView({ block: 'nearest' });
   });
 
+  function kindLabel(kind: string): string {
+    if (findingLabel(kind as FindingType) !== undefined) return findingName(kind as FindingType);
+    if (kind.includes('_')) return sentenceWords(kind);
+    return kind;
+  }
+
   function kindText(row: Row): string {
-    if (row.surfaces) return `${row.kind} ${row.surfaces}`;
-    return row.kind;
+    const base = kindLabel(row.kind);
+    if (row.surfaces) return `${base} ${row.surfaces}`;
+    return base;
   }
 
   function activate(position: number) {
@@ -174,7 +184,7 @@
         <span class="digit">{digitLabel(i)}</span>
         <span class="date">{row.date}</span>
         <span class="kind">{kindText(row)}</span>
-        <span class="status">{row.status}</span>
+        <span class="status">{chartEntryStatusLabel(row.status)}</span>
         {#if row.provider}
           <span class="provider">{row.provider}</span>
         {/if}
@@ -283,9 +293,8 @@
     white-space: nowrap;
   }
 
-  .date,
-  .kind {
-    font-family: var(--font-mono);
+  .date {
+    font-variant-numeric: tabular-nums;
   }
 
   .status,

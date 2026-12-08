@@ -117,7 +117,7 @@ test('a user without chart.record sees tooth rows dimmed, and arrow keys move th
   const active = menu.locator('[data-testid="context-row"][data-active="true"]');
   await page.getByTestId('tooth-28').click({ button: 'right' });
   await expect(menu.locator('[data-row="record.missing"]')).toHaveClass(/dimmed/);
-  await expect(menu.locator('[data-row="record.missing"]')).toContainText('Needs chart.record');
+  await expect(menu.locator('[data-row="record.missing"]')).toContainText('Needs clinical charting access');
   await expect(menu.locator('[data-row="record.plan"]')).toHaveClass(/dimmed/);
   await page.press('Escape');
   await expect(menu).toHaveCount(0);
@@ -216,7 +216,7 @@ test('the Menu badge advertises ^Space, names Ctrl+Space in its tooltip, and the
 }, true);
 
 const CHART_RECORD_REFUSAL =
-  'Needs chart.record. Dental assistant, Dentist, Expanded-function hygienist or EFDA or Hygienist can do this.';
+  'Needs clinical charting access. Dental assistant, Dentist, Expanded-function hygienist or EFDA or Hygienist can do this.';
 
 const TOOTH_28_ROW_IDS = [
   'record.missing',
@@ -267,14 +267,14 @@ test('a dimmed tooth context row never takes data-active on open so it cannot lo
   await expect(menu).toBeVisible();
   await expect(menu).toBeFocused();
   await expect(menu.locator('[data-row="record.missing"]')).toHaveClass(/dimmed/);
-  await expect(menu.locator('[data-row="record.missing"]')).toContainText('Needs chart.record');
+  await expect(menu.locator('[data-row="record.missing"]')).toContainText('Needs clinical charting access');
 
   const rows = await readContextMenuState();
   assert.deepEqual(
     rows.map((row) => row.id),
     TOOTH_28_ROW_IDS,
   );
-  assert.equal(rows.every((row) => row.dimmed && row.hint === 'Needs chart.record'), true);
+  assert.equal(rows.every((row) => row.dimmed && row.hint === 'Needs clinical charting access'), true);
   assert.deepEqual(
     rows.filter((row) => row.dimmed && row.active).map((row) => row.id),
     [],
@@ -370,7 +370,7 @@ test('clicking a dimmed tooth context row opens the Needs chart.record refusal a
   await expect(menu).toBeFocused();
   const firstRow = menu.locator('[data-row="record.missing"]');
   await expect(firstRow).toHaveClass(/dimmed/);
-  await expect(firstRow).toContainText('Needs chart.record');
+  await expect(firstRow).toContainText('Needs clinical charting access');
 
   const cursor = await page.fetchCursor();
   await firstRow.click();
@@ -379,7 +379,7 @@ test('clicking a dimmed tooth context row opens the Needs chart.record refusal a
   const commandMenu = page.getByRole('dialog', { name: 'Command menu' });
   await expect(commandMenu).toBeVisible();
   await expect(commandMenu.getByRole('status')).toHaveText(CHART_RECORD_REFUSAL);
-  await expect(commandMenu.getByRole('status')).toContainText('Needs chart.record');
+  await expect(commandMenu.getByRole('status')).toContainText('Needs clinical charting access');
   await expect(menu).toHaveCount(0);
   assert.deepEqual(
     await commandPostsSince(page, cursor),

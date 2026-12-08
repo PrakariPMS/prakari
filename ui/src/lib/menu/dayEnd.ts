@@ -172,7 +172,7 @@ export async function runDeposit(flow: DepositFlow): Promise<DepositSent> {
   const reason = cents === undeposited ? null : (await flow.menu.input(PROMPT_REASON)).trim();
   if (reason === '') throw new DayEndRefused(words.reasonRequired);
   const summary = depositSummary(cents, undeposited, reason, kind);
-  await confirmWith(flow, { id: POST, label: summary, glyph: 'check' }, summary);
+  await confirmWith(flow, { id: POST, label: kind === 'card' ? 'Record card settlement' : 'Post deposit', glyph: 'check' }, summary);
   await flow.deposit({ idempotency_key: flow.newKey(), office_id: flow.sheet.office_id, kind, amount_cents: cents, reason });
   return { kind, amount_cents: cents, undeposited_cents: undeposited };
 }

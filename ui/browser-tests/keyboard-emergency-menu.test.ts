@@ -62,7 +62,7 @@ test('a user without schedule.book sees the row dimmed naming the permission and
   await page.startKeyboardOnly();
   await findPatientByKeys(page, PATIENT);
   await expect(page.getByTestId('menu-row-patient.emergency')).toHaveClass(/dimmed/);
-  await expect(page.getByTestId('menu-row-patient.emergency')).toContainText('Needs schedule.book');
+  await expect(page.getByTestId('menu-row-patient.emergency')).toContainText('Needs appointment booking access');
   const cursor = await page.fetchCursor();
   await page.press('g');
   await expect(page.locator('.denied')).toContainText('schedule.book');

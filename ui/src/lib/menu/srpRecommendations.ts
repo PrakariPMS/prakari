@@ -5,6 +5,7 @@ import type {
   SrpQuadrantRecommendationPayload,
 } from '../api/types.ts';
 import { recallDay } from '../chart/banner.ts';
+import { needsPermission } from '../labels.ts';
 import { MenuCancel } from './controller.ts';
 import type { SelectOption } from './model.ts';
 import { ask, confirm, NoteRefused, type NoteFlow } from './notes.ts';
@@ -53,12 +54,13 @@ export function srpRecommendationRows(
 ): SelectOption[] {
   const canDecide = held.includes(PLAN_WRITE);
   return recommendations.map((row, index): SelectOption => {
-    const label = `${row.quadrant} · ${row.code} · ${row.qualifying_tooth_count} teeth (${teethText(row.qualifying_teeth)}) · ${recommendationStatus(row)}`;
+    const baseLabel = `${row.quadrant} · ${row.code} · ${row.qualifying_tooth_count} teeth (${teethText(row.qualifying_teeth)})`;
+    const label = row.decision === null ? `${baseLabel} · ${recommendationStatus(row)}` : baseLabel;
     const disabled =
       row.decision !== null
         ? recommendationStatus(row)
         : !canDecide
-          ? `Needs ${PLAN_WRITE}`
+          ? needsPermission(PLAN_WRITE)
           : undefined;
     return {
       id: row.quadrant,
@@ -91,7 +93,7 @@ export async function runSrpRecommendations(flow: SrpRecommendationFlow): Promis
   if (action === 'accepted') {
     await confirm(
       flow,
-      `Add ${chosen.code} (${chosen.quadrant}) to treatment plan`,
+      'Add SRP to treatment plan',
       `Add ${chosen.code} (${chosen.quadrant}) to the treatment plan?`,
     );
     await flow.decide(

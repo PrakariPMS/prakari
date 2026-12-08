@@ -4,6 +4,7 @@ import { after, beforeEach } from 'node:test';
 import type { AppointmentPayload, ChartSummaryPayload, DayBookPayload } from '../src/lib/api/types.ts';
 import { itemState } from '../src/lib/chart/planCard.ts';
 import { OPENING_SPAN_DAYS } from '../src/lib/menu/booking.ts';
+import { productionProgress } from '../src/lib/production.ts';
 import { shiftDate } from '../src/lib/time.ts';
 import { undoWrites, waitForFetch } from './appointment-undo.ts';
 import { Browser, expectLocator as expect } from './browser.ts';
@@ -49,7 +50,11 @@ function money(cents: number): string {
 }
 
 function productionLine(cents: number): string {
-  return `Scheduled production ${money(cents)} of ${GOAL_TEXT}`;
+  return `Scheduled production ${productionProgress(cents, Number(GOAL_CENTS)).percent}%`;
+}
+
+function productionTip(cents: number): string {
+  return `${money(cents)} of ${GOAL_TEXT}`;
 }
 
 async function shownDate(): Promise<string> {
@@ -73,9 +78,16 @@ async function assertRail(scheduled: number): Promise<void> {
   assert.equal(book.production?.scheduled_cents, scheduled);
   assert.equal(book.production?.goal_cents, 950000);
   const row = page.getByTestId('scheduled-production');
+  const progress = productionProgress(scheduled, 950000);
   await expect(row).toHaveAttribute('data-scheduled', String(scheduled));
   await expect(row).toHaveAttribute('data-goal', GOAL_CENTS);
+  await expect(row).toHaveAttribute('data-percent', String(progress.percent));
+  await expect(row).toHaveAttribute('title', productionTip(scheduled));
   await expect(row).toHaveText(productionLine(scheduled));
+  await expect(row.getByRole('progressbar', { name: 'Scheduled production' })).toHaveAttribute(
+    'aria-valuenow',
+    String(progress.percent),
+  );
 }
 
 async function productionOn(officeId: string, date: string): Promise<number> {

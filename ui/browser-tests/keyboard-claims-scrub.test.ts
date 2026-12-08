@@ -37,7 +37,7 @@ const AGED = 'DEMO-BLD';
 const SUGGESTED = 'DEMO-OLD';
 const LETTERS = 'abcdefghijklmnopqrstuvwxyz';
 const MEMBER_ID = 'MB-7710442';
-const PERMISSION_NEEDED = 'Needs chart.correct_own';
+const PERMISSION_NEEDED = 'Needs own chart correction access';
 const REASON_PROMPT = 'Reason to submit despite the warning';
 const SUBMIT_PROMPT = 'Submit to Delta · PPO on paper?';
 

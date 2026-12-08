@@ -9,7 +9,7 @@ import { DEMO_USERS } from './demo-users.ts';
 export const CLINICIAN_USER_ID = DEMO_USERS.clinician;
 export const DENTIST_ID = '01JD0000000000000000000030';
 export const PLANNED_EXTRACTION =
-  'Mark DEMO-EXT on #32 completed today by Dr. Naomi Abernathy? This posts the procedure.';
+  'Mark DEMO-EXT on #32 completed today by Dr. Naomi Abernathy?';
 export const NO_EDITION = 'No code edition is in force for this date; a procedure line cannot be recorded.';
 export const NO_PROVIDER = "No provider to record this under; open the chart from today's visit";
 export const VISIT_READ_FAILED = 'The schedule could not be read.';

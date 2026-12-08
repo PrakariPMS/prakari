@@ -724,7 +724,7 @@ test('accepting an item whose patient portion changed since the sentence was sho
 });
 
 const RELOAD_FAILED_SENTENCE =
-  'The chart could not be read again, so what it shows may be out of date. Reopen the chart to read it again.';
+  'Could not refresh the chart, so what it shows may be out of date. Reopen the chart to refresh it.';
 
 const PLAN_NOT_AVAILABLE_TEXT = 'Plan, fees and acceptance are not available yet.';
 

@@ -387,7 +387,7 @@ describe('keyboard-predetermination-expired', () => {
     const cursor = await page.fetchCursor();
     await page.press('r');
 
-    await expect(page.getByTestId('registration-toast')).toHaveText('Needs chart.view.');
+    await expect(page.getByTestId('registration-toast')).toHaveText('Needs chart access.');
     await expect(page.getByTestId('command-menu')).toHaveCount(0);
     await untilRequestsSettle(page);
 
@@ -874,12 +874,12 @@ describe('keyboard-predetermination-request', () => {
     const hygRow = page.getByTestId('menu-row-patient.predetermination_request');
     await expect(hygRow).toBeVisible();
     await expect(hygRow).toHaveClass(/dimmed/);
-    await expect(hygRow).toContainText('Needs patient.edit');
+    await expect(hygRow).toContainText('Needs patient editing access');
     const hygCursor = await page.fetchCursor();
     await page.press('q');
     await untilRequestsSettle(page);
     await expect(page.getByRole('dialog', { name: 'Command menu' }).getByRole('status')).toContainText(
-      'Needs patient.edit',
+      'Needs patient editing access',
     );
     assert.deepEqual(apiFetchesAfter(await page.fetchLog(), hygCursor), []);
 
@@ -893,11 +893,11 @@ describe('keyboard-predetermination-request', () => {
     const fdRow = page.getByTestId('menu-row-patient.predetermination_request');
     await expect(fdRow).toBeVisible();
     await expect(fdRow).toHaveClass(/dimmed/);
-    await expect(fdRow).toContainText('Needs chart.view');
+    await expect(fdRow).toContainText('Needs chart access');
     const fdCursor = await page.fetchCursor();
     await page.press('q');
     await untilRequestsSettle(page);
-    await expect(page.getByRole('dialog', { name: 'Command menu' }).getByRole('status')).toContainText('Needs chart.view');
+    await expect(page.getByRole('dialog', { name: 'Command menu' }).getByRole('status')).toContainText('Needs chart access');
     assert.deepEqual(apiFetchesAfter(await page.fetchLog(), fdCursor), []);
   });
 });

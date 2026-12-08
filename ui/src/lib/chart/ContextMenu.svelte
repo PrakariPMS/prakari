@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { needsPermission } from '../labels';
   import type { ContextRow } from './contextRows';
 
   type Props = {
@@ -104,7 +105,7 @@
     >
       <span class="label">{row.label}</span>
       {#if row.permission}
-        <span class="hint">Needs {row.permission}</span>
+        <span class="hint">{needsPermission(row.permission)}</span>
       {/if}
       {#if row.disabled === true && row.reason}
         <span class="hint">{row.reason}</span>

@@ -42,7 +42,7 @@
       </ul>
     {/if}
     <p class="keys muted" data-testid="reviews-keys">
-      {#if canReview}<kbd>r</kbd> Mark reviewed · {/if}{#if canFlag}<kbd>f</kbd> Flag · {/if}{#if canUndo}<kbd>u</kbd> Undo my last review · {/if}<kbd>j</kbd>/<kbd>k</kbd> Move · <kbd>Esc</kbd> Close card
+      {#if canReview}<kbd>r</kbd> Mark reviewed · {/if}{#if canFlag}<kbd>f</kbd> Flag · {/if}{#if canUndo}<kbd>u</kbd> Undo my last review · {/if}<kbd>j</kbd>/<kbd>k</kbd> Move · <kbd>Esc</kbd> Close
     </p>
   </div>
 </div>
@@ -124,13 +124,13 @@
   }
 
   .uses li {
-    padding: 6px 8px;
-    border: 1px solid transparent;
-    border-radius: 8px;
+    padding: 8px;
+    border-bottom: 1px solid var(--hairline);
+    border-radius: 6px;
   }
 
   .uses li.highlighted {
-    border-color: var(--secondary);
+    background: var(--hover);
     font-weight: 600;
   }
 

@@ -11,7 +11,9 @@
   import type { ReviewCounts } from './menu/breakglass';
   import type { ExceptionsBadgeCounts } from './menu/exceptions';
   import { shiftDate } from './time';
+  import { needsPermission } from './labels';
   import { formatCents } from './menu/ledger';
+  import { productionProgress } from './production';
   import { asapLabel, unscheduledLabel } from './unscheduled';
 
   type Props = {
@@ -98,6 +100,9 @@
     const minutes = book.utilization.open_minutes;
     return `${Math.floor(minutes / 60)}h ${String(minutes % 60).padStart(2, '0')}m`;
   });
+  const production = $derived(
+    book.production ? productionProgress(book.production.scheduled_cents, book.production.goal_cents) : null,
+  );
 
   const dayStep: Record<string, number> = { ArrowRight: 1, ArrowLeft: -1, ArrowDown: 7, ArrowUp: -7 };
 
@@ -167,21 +172,37 @@
     <h3 class="panel-title">{today ? 'Today' : 'This day'}</h3>
     <div class="stat">
       <span>Chair utilization</span>
-      <span class="mono value" data-testid="utilization">{percent}%</span>
+      <span class="tnum value" data-testid="utilization">{percent}%</span>
     </div>
     <div class="stat">
       <span>Open chair time</span>
-      <span class="mono value" data-testid="open-chair-time">{open}</span>
+      <span class="tnum value" data-testid="open-chair-time">{open}</span>
     </div>
-    {#if book.production}
+    {#if production}
+      {@const summary = `${formatCents(production.scheduled)} of ${formatCents(production.goal)}`}
       <div
-        class="stat"
+        class="stat-meter"
         data-testid="scheduled-production"
-        data-scheduled={book.production.scheduled_cents}
-        data-goal={book.production.goal_cents}
+        data-scheduled={production.scheduled}
+        data-goal={production.goal}
+        data-percent={production.percent}
+        title={summary}
       >
-        <span>Scheduled production</span>
-        <span class="mono value">{formatCents(book.production.scheduled_cents)} of {formatCents(book.production.goal_cents)}</span>
+        <div class="stat">
+          <span>Scheduled production</span>
+          <span class="tnum value">{production.percent}%</span>
+        </div>
+        <div
+          class="meter"
+          role="progressbar"
+          aria-label="Scheduled production"
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-valuenow={production.percent}
+          aria-valuetext={`${production.percent}% (${summary})`}
+        >
+          <div class="meter-fill" style:width={`${production.fillPercent}%`}></div>
+        </div>
       </div>
     {/if}
     {#if book.cancelled_production_cents > 0}
@@ -191,7 +212,7 @@
         data-cents={book.cancelled_production_cents}
       >
         <span>Lost to cancellations</span>
-        <span class="mono value">{formatCents(book.cancelled_production_cents)}</span>
+        <span class="tnum value">{formatCents(book.cancelled_production_cents)}</span>
       </div>
     {/if}
   </section>
@@ -210,7 +231,7 @@
         onclick={() => onqueue(activeQueue === entry.queue ? null : entry.queue)}
       >
         <span>{entry.label}</span>
-        <span class="mono">{entry.count}</span>
+        <span class="tnum">{entry.count}</span>
       </button>
     {/each}
     {#if reviewsText !== null}
@@ -257,7 +278,7 @@
         type="button"
         class="btn row"
         disabled={!canRebook}
-        title={canRebook ? undefined : 'Needs schedule.book'}
+        title={canRebook ? undefined : needsPermission('schedule.book')}
         data-testid="unscheduled-row"
         data-appointment={row.appointment_id}
         data-rebook={row.allowed_actions.includes('rebook')}
@@ -311,6 +332,26 @@
     color: var(--secondary);
   }
 
+  .stat-meter {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .meter {
+    height: 6px;
+    border-radius: 999px;
+    background: var(--chip-bg);
+    box-shadow: inset 0 0 0 1px var(--chip-border);
+    overflow: hidden;
+  }
+
+  .meter-fill {
+    height: 100%;
+    border-radius: 999px;
+    background: var(--secondary);
+  }
+
   .btn {
     height: 32px;
     padding: 0 10px;
@@ -328,9 +369,15 @@
     justify-content: space-between;
     gap: 8px;
     height: auto;
-    min-height: 32px;
-    padding: 4px 10px;
+    min-height: 30px;
+    padding: 4px 8px;
+    border-color: transparent;
+    background: transparent;
     text-align: left;
+  }
+
+  .row:hover:not(:disabled) {
+    background: var(--hover);
   }
 
   .urgent-count {
@@ -358,11 +405,6 @@
     align-items: center;
     justify-content: space-between;
     gap: 8px;
-  }
-
-  .month-head .panel-title {
-    text-transform: uppercase;
-    letter-spacing: 0.04em;
   }
 
   .month-nav {

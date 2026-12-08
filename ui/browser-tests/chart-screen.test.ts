@@ -1364,7 +1364,7 @@ test('a user without plan.write sees the plan rows dimmed and the accept and dec
   await pressSequence(page, ['Control+k', 'r']);
   for (const row of ['accept', 'decline']) {
     await expect(page.getByTestId(`menu-row-record.${row}`)).toHaveClass(/dimmed/);
-    await expect(page.getByTestId(`menu-row-record.${row}`)).toContainText('Needs plan.write');
+    await expect(page.getByTestId(`menu-row-record.${row}`)).toContainText('Needs treatment planning access');
   }
   await page.press('a');
   await expect(page.getByTestId('menu-title')).toHaveText('Record');

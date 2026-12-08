@@ -458,7 +458,7 @@ test('billing creates a claim from the completed procedures and the card shows t
   await expect(page.getByTestId('claim-billing')).toHaveText(`Billing NPI ${BILLING_NPI} · Tax ID ${TAX_ID} · Place of service 11`);
   const subscriber = `${claim.identifiers.subscriber}`;
   await expect(page.getByTestId('claim-identifiers')).toHaveText(
-    `Member ${MEMBER_ID} · Group ${GROUP_NUMBER} · Subscriber ${subscriber} (self) · Claim no. ${claim.claim_id}`,
+    `Member ${MEMBER_ID} · Group ${GROUP_NUMBER} · Subscriber ${subscriber} (Self) · Claim no. ${claim.claim_id}`,
   );
   await expect(page.getByTestId('claim-extras')).toHaveCount(1);
   assert.equal(claim.billing.place_of_service, '11');
@@ -732,7 +732,7 @@ test('the front desk sees New claim dimmed naming claim.prepare and posts nothin
   await page.press('n');
   const row = page.getByTestId('menu-row-claims.new');
   await expect(row).toHaveClass(/dimmed/);
-  await expect(row).toContainText('Needs claim.prepare');
+  await expect(row).toContainText('Needs claim preparation access');
   await page.press('n');
   await expect(page.getByTestId('menu-title')).toHaveText('Claims');
   assert.deepEqual(await postsTo(cursor, /\/claims$/), []);
@@ -750,7 +750,7 @@ test('the front desk sees Post EOB dimmed naming claim.adjudicate on a submitted
   await page.press('e');
   const row = page.getByTestId('menu-row-claims.eob');
   await expect(row).toHaveClass(/dimmed/);
-  await expect(row).toContainText('Needs claim.adjudicate');
+  await expect(row).toContainText('Needs claim adjudication access');
   await page.press('e');
   await expect(page.getByTestId('menu-title')).toHaveText('Claims');
   assert.deepEqual(await postsTo(cursor, /\/eob$/), []);
@@ -1412,7 +1412,7 @@ test('the dentist sees Discard dimmed naming claim.prepare and posts nothing', a
   await page.press('d');
   const row = page.getByTestId('menu-row-claims.discard');
   await expect(row).toHaveClass(/dimmed/);
-  await expect(row).toContainText('Needs claim.prepare');
+  await expect(row).toContainText('Needs claim preparation access');
   await page.press('d');
   await expect(page.getByTestId('menu-title')).toHaveText('Claims');
   assert.deepEqual(await postsTo(cursor, /\/discard$/), []);
@@ -1533,7 +1533,7 @@ test('p m is dimmed naming claim.view without the permission and reads nothing',
   await pressSequence(page, ['Control+Space', 'p']);
   const listed = page.getByTestId('menu-row-patient.claims');
   await expect(listed).toHaveClass(/dimmed/);
-  await expect(listed).toContainText('Needs claim.view');
+  await expect(listed).toContainText('Needs claims viewing access');
   await page.press('m');
   await expect(page.getByTestId('claims-card')).toHaveCount(0);
   assert.deepEqual(
@@ -2049,8 +2049,8 @@ it('pointer variant, outside the keyboard-only claims: a new claim whose pre-pos
 });
 
 const STALE_NOTICE =
-  'This card could not be read again after the last post, so what it shows is out of date. The next posting key reads it again and posts nothing.';
-const CARD_REREAD_TOAST = 'The card was read again. Nothing was posted.';
+  'This view could not refresh after your last change, so what it shows may be out of date. The next action refreshes it first without saving.';
+const CARD_REREAD_TOAST = 'Refreshed. No changes were saved.';
 
 test('a second e on a stale claims card after an EOB reads it again and posts no second EOB', async () => {
   await signInBilling();

@@ -1191,7 +1191,7 @@ describe('plan-phases', () => {
 
 describe('plan-phase-targets', () => {
   const PATIENT = 'Priya Nandakumar';
-  const PICK_PHASE = 'Phase to date';
+  const PICK_PHASE = 'Phase for target date';
   const TARGET_DATE = 'Target date (Enter to clear)';
   const PHASE_DATE = 'Phase date';
 

@@ -255,7 +255,7 @@ test('W13-02: finalizing perio chart proposes D4341 for qualifying quadrants onl
   await pressSequence(page, ['Control+Space', 'v', 's']);
   await expect(page.getByTestId('menu-title')).toContainText('SRP recommendations');
   await expect(page.getByTestId('menu-row-UR')).toContainText('UR · D4341 · 4 teeth');
-  await expect(page.getByTestId('menu-row-UR')).toContainText('Needs plan.write');
+  await expect(page.getByTestId('menu-row-UR')).toContainText('Needs treatment planning access');
   await expect(page.getByTestId('menu-row-UL')).toContainText('UL · D4341 · 4 teeth');
   await expect(page.getByTestId('menu-row-LL')).toContainText('LL · D4341 · 4 teeth');
   await expect(page.getByTestId('menu-row-LR')).toHaveCount(0);

@@ -1,4 +1,12 @@
 <script lang="ts">
+  import {
+    auditTableLabel,
+    claimStatusLabel,
+    documentKindLabel,
+    permissionLabel,
+    regionTargetLabel,
+    sentenceWords,
+  } from './labels';
   import type {
     BundleClaimPayload,
     BundleConsentPayload,
@@ -39,9 +47,7 @@
     if (proc.tooth !== null) {
       return proc.surfaces !== null ? `#${proc.tooth} ${proc.surfaces}` : `#${proc.tooth}`;
     }
-    if (proc.region !== null) return proc.region;
-    if (proc.region_kind !== null) return proc.region_kind;
-    return '—';
+    return regionTargetLabel(proc.region_kind, proc.region);
   }
 
   function formTypeLabel(kind: string): string {
@@ -126,7 +132,7 @@
                 <td data-field="code">{proc.code} · {proc.description}</td>
                 <td data-field="target">{procedureTarget(proc)}</td>
                 <td data-field="provider">{proc.provider_name}</td>
-                <td class="mono" data-field="fee">{dollars(proc.fee_cents)}</td>
+                <td class="tnum" data-field="fee">{dollars(proc.fee_cents)}</td>
                 <td data-field="scope">{proc.selected ? 'Focused' : '—'}</td>
               </tr>
             {/each}
@@ -208,7 +214,7 @@
           <tbody>
             {#each bundle.radiographs as doc (doc.id)}
               <tr data-testid="bundle-radiograph-row" data-document-id={doc.id}>
-                <td data-field="kind">{doc.kind}</td>
+                <td data-field="kind">{documentKindLabel(doc.kind)}</td>
                 <td data-field="teeth">{doc.teeth.length > 0 ? doc.teeth.join(', ') : '—'}</td>
                 <td class="mono" data-field="acquired">{doc.acquired_on ?? '—'}</td>
                 <td data-field="provider">{doc.provider_name ?? '—'}</td>
@@ -264,11 +270,11 @@
             {#each bundle.claims as claim (claim.claim_id)}
               <tr data-testid="bundle-claim-row" data-claim-id={claim.claim_id}>
                 <td data-field="carrier">{claim.carrier} · {claim.plan}</td>
-                <td data-field="status">{claim.status}</td>
+                <td data-field="status">{claimStatusLabel(claim.status)}</td>
                 <td class="mono" data-field="submitted">{claim.submitted_at ?? '—'}</td>
-                <td class="mono" data-field="fee">{dollars(claim.fee_cents)}</td>
-                <td class="mono" data-field="allowed">{dollars(claim.allowed_cents)}</td>
-                <td class="mono" data-field="paid">{dollars(claimPaidCents(claim))}</td>
+                <td class="tnum" data-field="fee">{dollars(claim.fee_cents)}</td>
+                <td class="tnum" data-field="allowed">{dollars(claim.allowed_cents)}</td>
+                <td class="tnum" data-field="paid">{dollars(claimPaidCents(claim))}</td>
                 <td data-field="lines">
                   {claim.lines.map((line) => `${line.code}${line.tooth ? ` #${line.tooth}` : ''} (${line.service_date})`).join(', ')}
                 </td>
@@ -301,16 +307,16 @@
               <tr data-testid="bundle-audit-row" data-kind={entry.kind} data-action={entry.action}>
                 <td class="mono" data-field="when">{entry.occurred_at_local}</td>
                 <td data-field="user">{entry.user_name}</td>
-                <td data-field="kind">{entry.kind}</td>
+                <td data-field="kind">{sentenceWords(entry.kind)}</td>
                 <td class="mono" data-field="action">{entry.action}</td>
-                <td class="mono" data-field="record">{entry.target_table}</td>
+                <td data-field="record">{auditTableLabel(entry.target_table)}</td>
                 <td data-field="detail">
                   {#if entry.field !== null}
-                    {entry.field}: {entry.before ?? '—'} → {entry.after ?? '—'}
+                    {sentenceWords(entry.field)}: {entry.before ?? '—'} → {entry.after ?? '—'}
                   {:else if entry.reason !== null}
                     {entry.reason}
                   {:else if entry.permission !== null}
-                    Missing {entry.permission}
+                    Missing {permissionLabel(entry.permission)}
                   {:else}
                     —
                   {/if}
@@ -325,7 +331,7 @@
 
     <div class="foot">
       <p class="keys muted">
-        <kbd>j</kbd>/<kbd>k</kbd> Procedure · <kbd>Enter</kbd> Focus procedure · <kbd>a</kbd> All records · <kbd>p</kbd> Print · <kbd>Esc</kbd> Close
+        <kbd>j</kbd>/<kbd>k</kbd> Procedure · <kbd>Enter</kbd> Focus procedure · <kbd>Esc</kbd> Close
       </p>
     </div>
   </div>
@@ -388,10 +394,9 @@
 
   h3 {
     margin: 18px 0 6px;
-    font-size: var(--text-sm);
-    font-weight: 650;
+    font-size: var(--text-base);
+    font-weight: 600;
     color: var(--secondary);
-    text-transform: uppercase;
   }
 
   .close {
@@ -474,10 +479,6 @@
 
   .muted {
     color: var(--secondary);
-  }
-
-  .mono {
-    font-variant-numeric: tabular-nums;
   }
 
   @media print {

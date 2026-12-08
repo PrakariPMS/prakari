@@ -92,12 +92,12 @@
                 <td data-column="diagnosis">{row.diagnosis}</td>
                 <td data-column="code">{row.code}</td>
                 <td class="right" data-column="quantity">{row.quantity}</td>
-                <td class="right mono" data-column="cost">{row.cost}</td>
+                <td class="right tnum" data-column="cost">{row.cost}</td>
               </tr>
             {/each}
             <tr class="total" data-testid="gfe-total">
               <td colspan="4">Total Estimated Cost</td>
-              <td class="right mono" data-column="cost">{formatCents(copy.total_cents)}</td>
+              <td class="right tnum" data-column="cost">{formatCents(copy.total_cents)}</td>
             </tr>
           </tbody>
         </table>

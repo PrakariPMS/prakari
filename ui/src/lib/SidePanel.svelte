@@ -102,7 +102,7 @@
         <h3 class="panel-title">Visit</h3>
         <dl class="kv">
           <dt>Time</dt>
-          <dd data-testid="panel-time"><span class="mono" data-testid="panel-range">{detail.times.range}</span>{' · '}<span class="mono muted" data-testid="panel-minutes">{detail.times.minutes} min</span></dd>
+          <dd data-testid="panel-time"><span class="mono" data-testid="panel-range">{detail.times.range}</span>{' · '}<span class="tnum muted" data-testid="panel-minutes">{detail.times.minutes} min</span></dd>
           <dt>Chair</dt>
           <dd data-testid="panel-chair">{detail.chair}{#if detail.typeName}<span class="muted">{' · '}{detail.typeName}</span>{/if}</dd>
           <dt>Provider</dt>

@@ -163,7 +163,7 @@ test('W1-11: office manager previews, swaps direction, and merges duplicate pati
   const deniedRow = page.getByTestId('menu-row-patient.merge');
   await expect(deniedRow).toBeVisible();
   await expect(deniedRow).toHaveAttribute('aria-disabled', 'true');
-  await expect(deniedRow).toContainText('Needs patient.merge');
+  await expect(deniedRow).toContainText('Needs patient merge access');
   await page.press('2');
   await page.press('Escape');
   await page.press('Escape');

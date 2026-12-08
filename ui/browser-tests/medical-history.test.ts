@@ -206,7 +206,7 @@ test('a user without chart.record sees every history row dimmed and naming chart
   for (const row of ['allergy', 'medication', 'no_known_allergies', 'reviewed', 'sign', 'vitals', 'risk_flag', 'premed_taken', 'ended', 'correct', 'entered_in_error']) {
     const listed = page.getByTestId(`menu-row-record.history.${row}`);
     await expect(listed).toHaveClass(/dimmed/);
-    await expect(listed).toContainText('Needs chart.record');
+    await expect(listed).toContainText('Needs clinical charting access');
   }
   await page.press('a');
   await expect(page.getByTestId('menu-title')).toHaveText('History');

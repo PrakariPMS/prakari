@@ -1,3 +1,4 @@
+import { documentKindLabel } from '../labels.ts';
 import type {
   ChartNotePayload,
   ChartSummaryPayload,
@@ -251,7 +252,7 @@ function openPlanItems(summary: ChartSummaryPayload): SummaryPlanItemPayload[] {
 }
 
 function docLabel(doc: DocumentPayload): string {
-  const parts = [doc.kind];
+  const parts = [documentKindLabel(doc.kind)];
   if (doc.teeth.length > 0) parts.push(`#${doc.teeth.join(', #')}`);
   if (doc.acquired_on !== null) parts.push(doc.acquired_on);
   else parts.push(doc.registered_at.slice(0, 10));

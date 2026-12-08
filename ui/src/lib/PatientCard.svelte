@@ -194,7 +194,7 @@
               <td data-field="status">{row.status}</td>
               <td data-field="card">
                 {#if row.hasCard}
-                  <span class="card-badge" data-testid="coverage-card-badge">Card on file</span>
+                  <span data-testid="coverage-card-badge">Card on file</span>
                 {:else}
                   {NOT_SET}
                 {/if}
@@ -478,20 +478,6 @@
     color: var(--secondary);
     font-weight: 600;
   }
-
-  .card-badge {
-    display: inline-flex;
-    align-items: center;
-    padding: 2px 6px;
-    border: 1px solid var(--hairline);
-    border-radius: 4px;
-    background: var(--accent-soft);
-    color: var(--accent-ink);
-    font-size: var(--text-xs);
-    font-weight: 600;
-    white-space: nowrap;
-  }
-
   .section-head {
     display: flex;
     align-items: center;

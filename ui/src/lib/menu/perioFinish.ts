@@ -18,7 +18,9 @@ const MARKED_INCOMPLETE = ' It will be marked incomplete.';
 export async function runFinishPerio(flow: PerioFinishFlow): Promise<void> {
   const exam = flow.exam();
   if (exam === null) throw new NoteRefused(NO_PERIO_EXAM_TO_FINISH);
-  if (!exam.allowed_actions.includes('finished')) throw new NoteRefused(exam.finish_refusal ?? exam.status);
+  if (!exam.allowed_actions.includes('finished')) {
+    throw new NoteRefused(exam.finish_refusal ?? 'This perio exam cannot be finished.');
+  }
   const counts = flow.exams().find((row) => row.id === exam.id);
   if (counts === undefined) throw new NoteRefused(NO_PERIO_EXAM_TO_FINISH);
   const incomplete = counts.coverage === 'partial';

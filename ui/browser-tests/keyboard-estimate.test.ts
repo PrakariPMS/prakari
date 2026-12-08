@@ -38,7 +38,7 @@ const MARISOL = 'Marisol Vega';
 const EMPTY_PATIENT = 'Theo Lindqvist';
 const WORKING_BAR = '[data-testid="command-bar"][data-working="true"]';
 const CHART_VIEW_REFUSAL =
-  'Needs chart.view. Dental assistant, Dentist, Expanded-function hygienist or EFDA, Hygienist or Owner can do this.';
+  'Needs chart access. Dental assistant, Dentist, Expanded-function hygienist or EFDA, Hygienist or Owner can do this.';
 
 const PRINT_PROBE = underPrintRules(`(() => {
   const shellRoot = document.querySelector('.app-shell');
@@ -464,7 +464,7 @@ test('patient.estimate is disabled with no current patient and dimmed with Needs
   const dimmedRow = page.getByTestId('menu-row-patient.estimate');
   await expect(dimmedRow).toBeVisible();
   await expect(dimmedRow).toHaveClass(/dimmed/);
-  await expect(dimmedRow).toContainText('Needs chart.view');
+  await expect(dimmedRow).toContainText('Needs chart access');
   const deniedCursor = await page.fetchCursor();
   await page.press('t');
   await untilRequestsSettle(page);

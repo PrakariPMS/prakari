@@ -476,7 +476,7 @@ test('enter on the selected visit opens that patient chart', async () => {
 });
 
 const CHART_VIEW_REFUSAL =
-  'Needs chart.view. Dental assistant, Dentist, Expanded-function hygienist or EFDA, Hygienist or Owner can do this.';
+  'Needs chart access. Dental assistant, Dentist, Expanded-function hygienist or EFDA, Hygienist or Owner can do this.';
 
 test('enter on the selected visit shows the chart.view refusal when the user lacks chart.view', async () => {
   await openDayBook(page, DEMO_USERS.billing);

@@ -141,7 +141,7 @@ test('a front desk workstation stays open at 9:59, locks at 10:00, and rejects d
   await pressSequence(page, ['Control+Space', 's']);
   const idleRow = page.getByTestId('menu-row-setup.idle_lock');
   await expect(idleRow).toHaveClass(/dimmed/);
-  await expect(idleRow).toContainText('Needs security.admin');
+  await expect(idleRow).toContainText('Needs security administration access');
   await page.press('Escape');
   await page.press('Escape');
 

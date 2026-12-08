@@ -403,7 +403,7 @@ test('a user without chart.record sees the lab rows dimmed naming the permission
   const cursor = await page.fetchCursor();
   await pressSequence(page, ['Control+k', 'r']);
   await expect(page.getByTestId('menu-row-record.lab')).toHaveClass(/dimmed/);
-  await expect(page.getByTestId('menu-row-record.lab')).toContainText('Needs chart.record');
+  await expect(page.getByTestId('menu-row-record.lab')).toContainText('Needs clinical charting access');
   await page.press('k');
   await expect(page.getByTestId('menu-title')).toHaveText('Record');
   const posted = (await page.fetchLog()).slice(cursor).filter((entry) => entry.method === 'POST' && entry.url.includes('/commands'));

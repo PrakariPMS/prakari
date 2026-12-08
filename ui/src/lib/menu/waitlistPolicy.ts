@@ -136,21 +136,21 @@ export async function runSetPracticePolicies(flow: PracticePoliciesFlow): Promis
   );
   const perioOptions: SelectOption[] = current.forbid_delete_finalized_perio
     ? [
-        { id: 'forbid', label: 'Forbid deleting finalized perio exams', key: 'f', glyph: 'check' },
-        { id: 'allow', label: 'Allow entering finalized exams in error', key: 'a', glyph: 'rows' },
+        { id: 'forbid', label: 'Lock finalized perio exams', key: 'f', glyph: 'check' },
+        { id: 'allow', label: 'Allow marking finalized exams entered in error', key: 'a', glyph: 'rows' },
       ]
     : [
-        { id: 'allow', label: 'Allow entering finalized exams in error', key: 'a', glyph: 'rows' },
-        { id: 'forbid', label: 'Forbid deleting finalized perio exams', key: 'f', glyph: 'check' },
+        { id: 'allow', label: 'Allow marking finalized exams entered in error', key: 'a', glyph: 'rows' },
+        { id: 'forbid', label: 'Lock finalized perio exams', key: 'f', glyph: 'check' },
       ];
   const perioChoice = await flow.menu.select(perioOptions, {
-    prompt: 'Forbid deleting finalized perio exams',
+    prompt: 'Finalized perio exam changes',
   });
   if (perioChoice !== 'allow' && perioChoice !== 'forbid') throw new MenuCancel();
   const forbidDeleteFinalizedPerio = perioChoice === 'forbid';
   const perioSummary = forbidDeleteFinalizedPerio
-    ? 'finalized perio delete forbidden'
-    : 'finalized perio delete allowed';
+    ? 'finalized perio exams locked'
+    : 'finalized perio exams can be entered in error';
   const summary = `Late cancel ${formatCents(lateCancelFeeCents)} within ${lateCancelHours}h (${lateCancelFeeCode}); deposit ${formatCents(longVisitDepositCents)} over ${longVisitThresholdMinutes} min; ${perioSummary}`;
   await confirmWith(
     flow,
@@ -230,7 +230,7 @@ export async function runAddWaitlistEntry(
   if (priorityChoice !== 'normal' && priorityChoice !== 'urgent') throw new MenuCancel();
   const priority: WaitlistPriorityPayload = priorityChoice;
 
-  const notesInput = await flow.menu.input('Notes (optional, Enter to skip)');
+  const notesInput = await flow.menu.input('Notes (optional)');
   const notes = notesInput.trim() === '' ? null : notesInput.trim();
 
   await confirmWith(

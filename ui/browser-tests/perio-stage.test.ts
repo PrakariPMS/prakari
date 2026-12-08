@@ -86,7 +86,7 @@ test('a user without chart.record sees the stage row dimmed naming the permissio
   const cursor = await page.fetchCursor();
   await pressSequence(page, ['Control+k', 'r']);
   await expect(page.getByTestId('menu-row-record.stage')).toHaveClass(/dimmed/);
-  await expect(page.getByTestId('menu-row-record.stage')).toContainText('Needs chart.record');
+  await expect(page.getByTestId('menu-row-record.stage')).toContainText('Needs clinical charting access');
   await page.press('g');
   await expect(page.getByTestId('menu-title')).toHaveText('Record');
   const posted = (await page.fetchLog()).slice(cursor).filter((entry) => entry.method === 'POST' && entry.url.includes('/commands'));
@@ -187,7 +187,7 @@ test('a stage post with the chart unchanged reads the shown exam again, so the r
   const cursor = await page.fetchCursor();
   const chosen = await chooseAnotherStage(STAGED_PATIENT);
   await page.press('y');
-  const staged = `Stage ${romanStage(chosen.stage)} · Grade ${chosen.grade} (as entered; not computed)`;
+  const staged = `Stage ${romanStage(chosen.stage)} · Grade ${chosen.grade}`;
   await expect(page.getByTestId('perio-report')).toContainText(staged);
   await untilRequestsSettle(page);
   const reads = (await page.fetchLog())

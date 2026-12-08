@@ -41,9 +41,9 @@ it('the Sessions row is dimmed for a front desk user and names users.manage', ()
     await pressSequence(desk, ['Control+Space', 's']);
     const row = desk.getByTestId('menu-row-setup.sessions');
     await expect(row).toHaveClass(/dimmed/);
-    await expect(row).toContainText('Needs users.manage');
+    await expect(row).toContainText('Needs user management access');
     await desk.press('e');
-    await expect(desk.getByRole('dialog', { name: 'Command menu' }).getByRole('status')).toContainText('Needs users.manage');
+    await expect(desk.getByRole('dialog', { name: 'Command menu' }).getByRole('status')).toContainText('Needs user management access');
     await expect(desk.getByTestId('menu-title')).toHaveText('Setup');
     assert.deepEqual(
       (await desk.fetchLog()).slice(cursor).filter((entry) => entry.url.includes('/api/sessions')),

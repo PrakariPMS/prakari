@@ -19,7 +19,7 @@ import { DEMO_USERS } from './demo-users.ts';
 import { pressSequence, settledPostsTo, typeIntoFocused, untilRequestsSettle } from './keyboard.ts';
 import { internalError } from './stubs.ts';
 
-const WITHHELD_TOAST = 'This sign-in does not hold chart.view, so the chart was not opened.';
+const WITHHELD_TOAST = 'Your account does not have chart access, so the chart was not opened.';
 const BREAK_GLASS_TOAST = `${WITHHELD_TOAST} Break glass from the patient menu to open it.`;
 const MARISOL = 'Marisol Vega';
 const OTHER_PATIENT = 'Leilani Kahale';

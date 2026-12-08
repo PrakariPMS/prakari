@@ -166,10 +166,10 @@ test('the Set fee row is dimmed for a front desk user and names setup.catalog', 
   await pressSequence(page, ['Control+Space', 's']);
   const row = page.getByTestId('menu-row-setup.fees');
   await expect(row).toHaveClass(/dimmed/);
-  await expect(row).toContainText('Needs setup.catalog');
+  await expect(row).toContainText('Needs practice catalog setup access');
   await page.press('f');
   await expect(page.getByRole('dialog', { name: 'Command menu' }).getByRole('status')).toContainText(
-    'Needs setup.catalog',
+    'Needs practice catalog setup access',
   );
   await expect(page.getByTestId('menu-title')).toHaveText('Setup');
   assert.deepEqual(

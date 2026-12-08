@@ -1,5 +1,5 @@
 import type { ChartNotePayload, CoreCommandPayload } from '../api/types.ts';
-import { instantOf, todayIn } from '../time.ts';
+import { clockAt, instantOf, shortDate, todayIn } from '../time.ts';
 import { MenuCancel } from './controller.ts';
 import type { SelectOption } from './model.ts';
 
@@ -12,7 +12,7 @@ export class NoteRefused extends Error {
 
 export type NoteFlow = {
   menu: {
-    select(options: readonly SelectOption[], opts?: { prompt?: string; initial?: string; confirms?: boolean; multiple?: boolean }): Promise<string | readonly string[]>;
+    select(options: readonly SelectOption[], opts?: { prompt?: string; initial?: string; confirms?: boolean; multiple?: boolean; note?: string }): Promise<string | readonly string[]>;
     input(prompt: string, opts?: { initial?: string }): Promise<string>;
     wait<T>(read: Promise<T>): Promise<T>;
   };
@@ -78,12 +78,16 @@ export function splitSections(body: string): Record<string, string> {
   return values;
 }
 
-export function noteOption(note: ChartNotePayload, index: number): SelectOption {
+function formatNoteInstant(timeZone: string, recordedAt: string): string {
+  return `${shortDate(localDateOf(timeZone, recordedAt))}, ${clockAt(timeZone, recordedAt)}`;
+}
+
+export function noteOption(note: ChartNotePayload, index: number, timeZone = 'UTC'): SelectOption {
   const flat = note.body.replaceAll('\n', ' ');
   const text = flat.length > LABEL_LIMIT ? `${flat.slice(0, LABEL_LIMIT)}...` : flat;
   return {
     id: note.id,
-    label: `${text} · ${note.author_name} · ${note.recorded_at}`,
+    label: `${text} · ${note.author_name} · ${formatNoteInstant(timeZone, note.recorded_at)}`,
     key: String(index + 1),
     glyph: 'rows',
   };
@@ -131,8 +135,8 @@ function saveSentence(flow: NoteFlow, noun: string, providerName: string): strin
   return `Save ${noun} for ${who}?`;
 }
 
-function signSentence(note: ChartNotePayload): string {
-  return `Sign the note by ${note.author_name} of ${note.recorded_at}?`;
+function signSentence(note: ChartNotePayload, timeZone: string): string {
+  return `Sign the note by ${note.author_name} from ${formatNoteInstant(timeZone, note.recorded_at)}?`;
 }
 
 export async function runWrite(flow: NoteFlow): Promise<void> {
@@ -150,14 +154,14 @@ async function pick(
   empty: string,
 ): Promise<ChartNotePayload> {
   if (notes.length === 0) throw new NoteRefused(empty);
-  const chosen = await ask(flow, notes.map(noteOption), prompt);
+  const chosen = await ask(flow, notes.map((note, index) => noteOption(note, index, flow.timeZone)), prompt);
   const note = notes.find((item) => item.id === chosen);
   if (note === undefined) throw new MenuCancel();
   return note;
 }
 
 async function signNote(flow: NoteFlow, note: ChartNotePayload, prompt: string): Promise<void> {
-  await confirm(flow, prompt, signSentence(note));
+  await confirm(flow, prompt, signSentence(note, flow.timeZone));
   await flow.post({ command: 'sign_note', note_id: note.id, revision_hash: note.revision_hash });
 }
 

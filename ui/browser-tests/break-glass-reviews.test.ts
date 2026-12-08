@@ -223,9 +223,9 @@ test('g v is dimmed naming breakglass.review for a user without it, opens nothin
   await pressSequence(page, ['Control+Space', 'g']);
   const row = page.getByTestId('menu-row-goto.reviews');
   await expect(row).toHaveClass(/dimmed/);
-  await expect(row).toContainText('Needs breakglass.review');
+  await expect(row).toContainText('Needs break-glass review access');
   await page.press('v');
-  await expect(page.getByRole('dialog', { name: 'Command menu' }).getByRole('status')).toContainText('Needs breakglass.review');
+  await expect(page.getByRole('dialog', { name: 'Command menu' }).getByRole('status')).toContainText('Needs break-glass review access');
   await expect(page.getByTestId('reviews-card')).toHaveCount(0);
   assert.deepEqual((await page.fetchLog()).slice(cursor).filter((entry) => entry.url.includes(REVIEW_LIST)), []);
   await waitForRailLine(null);

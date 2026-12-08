@@ -396,7 +396,7 @@ it('a reader lacking chart.correct_own with no exam sees both Needs chart.correc
         dimmed: true,
         disabled: true,
         active: false,
-        hints: ['Needs chart.correct_own', NO_EXAM_REVISE_REASON],
+        hints: ['Needs own chart correction access', NO_EXAM_REVISE_REASON],
       },
       {
         id: 'record.exam_error',
@@ -404,7 +404,7 @@ it('a reader lacking chart.correct_own with no exam sees both Needs chart.correc
         dimmed: true,
         disabled: true,
         active: false,
-        hints: ['Needs chart.correct_own', NO_EXAM_MARK_REASON],
+        hints: ['Needs own chart correction access', NO_EXAM_MARK_REASON],
       },
     ]);
     const cursor = await page.fetchCursor();
@@ -444,7 +444,7 @@ it('with a mixed perio menu the highlight opens on Undo, arrows never land on a 
         dimmed: true,
         disabled: false,
         active: false,
-        hints: ['Needs chart.correct_own'],
+        hints: ['Needs own chart correction access'],
       },
       {
         id: 'record.exam_error',
@@ -452,7 +452,7 @@ it('with a mixed perio menu the highlight opens on Undo, arrows never land on a 
         dimmed: true,
         disabled: false,
         active: false,
-        hints: ['Needs chart.correct_own'],
+        hints: ['Needs own chart correction access'],
       },
     ]);
     for (const key of ['ArrowDown', 'ArrowDown', 'ArrowUp', 'ArrowUp']) {
