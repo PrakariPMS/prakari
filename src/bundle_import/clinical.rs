@@ -819,7 +819,11 @@ pub(crate) fn parse_target(
 }
 
 fn is_valid_universal_tooth(tooth: &str) -> bool {
-    let base = tooth.strip_suffix('S').unwrap_or(tooth);
+    let base = if tooth.len() > 1 {
+        tooth.strip_suffix('S').unwrap_or(tooth)
+    } else {
+        tooth
+    };
     if let Ok(number) = base.parse::<u32>() {
         return (1..=32).contains(&number);
     }

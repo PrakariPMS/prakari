@@ -3018,3 +3018,144 @@ fn v2_reconciliation_ties_out_exact_cents_and_flags_one_cent_discrepancy() {
     assert!(failed_md.contains("(FAIL)"));
     assert!(failed_md.contains("`p1`"));
 }
+
+#[test]
+fn v2_bundle_accepts_primary_tooth_s_and_supernumerary_designations() {
+    let temp = dir("v2_primary_tooth_s");
+    let bundle_dir = temp.join("bundle");
+    let db_path = temp.join("office.sqlite");
+
+    let mut builder = BundleBuilder::minimal_v2();
+    builder.push_rows(
+        PROVIDERS_FILE,
+        &[ProviderRow {
+            source_id: "pr1".into(),
+            name: "Dr. Rivera".into(),
+            role: Some("dentist".into()),
+            hidden: false,
+            terminated_on: None,
+            offices: vec![ProviderOfficeMembership {
+                office_source_id: "o1".into(),
+                effective_from: "2020-01-01".into(),
+                effective_to: None,
+            }],
+        }],
+    );
+    builder.push_rows(
+        PROCEDURE_CODES_FILE,
+        &[ProcedureCodeRow {
+            code: "D2391".into(),
+            chart_effect: Some("restoration".into()),
+            description: "Resin composite - one surface, posterior".into(),
+        }],
+    );
+    builder.push_rows(
+        PATIENTS_FILE,
+        &[PatientRow {
+            source_id: "pat1".into(),
+            first_name: "Sam".into(),
+            last_name: "Patel".into(),
+            preferred_name: None,
+            birth_date: Some("2018-06-15".into()),
+            sex: Some("M".into()),
+            language: Some("en".into()),
+            home_office_source_id: "o1".into(),
+            provider_of_record_source_id: None,
+            chart_number: Some("CH-S".into()),
+            additional_external_ids: vec![],
+        }],
+    );
+    builder.push_rows(
+        COMPLETED_PROCEDURES_FILE,
+        &[
+            CompletedProcedureRow {
+                source_id: "proc_primary_s".into(),
+                patient_source_id: "pat1".into(),
+                office_source_id: "o1".into(),
+                provider_source_id: "pr1".into(),
+                code: "D2391".into(),
+                service_date: "2025-02-10".into(),
+                tooth: Some("S".into()),
+                surfaces: Some("O".into()),
+                material: Some("composite".into()),
+                alloy: None,
+            },
+            CompletedProcedureRow {
+                source_id: "proc_super_ss".into(),
+                patient_source_id: "pat1".into(),
+                office_source_id: "o1".into(),
+                provider_source_id: "pr1".into(),
+                code: "D2391".into(),
+                service_date: "2025-02-11".into(),
+                tooth: Some("SS".into()),
+                surfaces: Some("O".into()),
+                material: None,
+                alloy: None,
+            },
+            CompletedProcedureRow {
+                source_id: "proc_super_1s".into(),
+                patient_source_id: "pat1".into(),
+                office_source_id: "o1".into(),
+                provider_source_id: "pr1".into(),
+                code: "D2391".into(),
+                service_date: "2025-02-12".into(),
+                tooth: Some("1S".into()),
+                surfaces: None,
+                material: None,
+                alloy: None,
+            },
+            CompletedProcedureRow {
+                source_id: "proc_invalid_z".into(),
+                patient_source_id: "pat1".into(),
+                office_source_id: "o1".into(),
+                provider_source_id: "pr1".into(),
+                code: "D2391".into(),
+                service_date: "2025-02-13".into(),
+                tooth: Some("Z".into()),
+                surfaces: None,
+                material: None,
+                alloy: None,
+            },
+        ],
+    );
+    builder.push_rows(
+        TREATMENT_PLANS_FILE,
+        &[TreatmentPlanRow {
+            source_id: "tp_s".into(),
+            patient_source_id: "pat1".into(),
+            label: "Primary Plan".into(),
+            items: vec![TreatmentPlanItemRow {
+                source_id: "tpi_primary_s".into(),
+                code: "D2391".into(),
+                phase: 1,
+                tooth: Some("S".into()),
+                surfaces: Some("O".into()),
+                status: "proposed".into(),
+                material: None,
+                alloy: None,
+            }],
+        }],
+    );
+    builder.write_to(&bundle_dir);
+
+    let report = import_bundle(&bundle_dir, &db_path, test_clock()).unwrap();
+    assert_eq!(report.summary.count(keys::PROCEDURES), 3);
+    assert_eq!(report.summary.count(keys::PROCEDURES_SKIPPED), 1);
+    assert_eq!(report.summary.count(keys::TREATMENT_PLAN_ITEMS), 1);
+    assert!(
+        report
+            .exceptions
+            .iter()
+            .any(|e| e.source_id == "proc_invalid_z" && e.reason.contains("invalid tooth")),
+        "invalid tooth Z should still be rejected: {:?}",
+        report.exceptions
+    );
+    assert!(
+        !report
+            .exceptions
+            .iter()
+            .any(|e| e.source_id == "proc_primary_s" || e.source_id == "tpi_primary_s"),
+        "primary tooth S must not produce exceptions: {:?}",
+        report.exceptions
+    );
+}
