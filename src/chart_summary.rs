@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 
 use chrono::NaiveDate;
+use chrono_tz::Tz;
 use rusqlite::types::Value;
 use rusqlite::{OptionalExtension, params, params_from_iter};
 
@@ -451,11 +452,22 @@ fn last_radiograph_on_chart(db: &Db, chart_id: &str) -> Result<Option<NaiveDate>
             },
         )?
         .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut practice_zone: Option<Tz> = None;
     let mut latest: Option<NaiveDate> = None;
     for (acquired_on, registered_at) in rows {
         let day = match acquired_on {
             Some(day) => day,
-            None => local_time::the_practice_date_at(db, registered_at)?,
+            None => {
+                let zone = match practice_zone {
+                    Some(zone) => zone,
+                    None => {
+                        let loaded = local_time::the_practice_zone(db)?;
+                        practice_zone = Some(loaded);
+                        loaded
+                    }
+                };
+                local_time::date_in_zone(zone, registered_at)
+            }
         };
         latest = Some(latest.map_or(day, |current| current.max(day)));
     }
@@ -961,8 +973,11 @@ pub(crate) fn current_plan_for_provider(
     let all_listed = chart_events::plan::version_items(db, &version_id)?;
     let standings: Vec<_> = all_listed.iter().map(|listed| listed.standing()).collect();
     let uncounted = chart_events::plan::uncounted_options(&standings);
+    let zone = local_time::building_zone(db, &subject.office_id)?;
+    let mut code_cache: BTreeMap<String, String> = BTreeMap::new();
+    let mut description_cache: BTreeMap<String, String> = BTreeMap::new();
     for listed in all_listed {
-        let item_date = local_time::local_date_at(db, &subject.office_id, listed.recorded_at.0)?;
+        let item_date = local_time::date_in_zone(zone, listed.recorded_at.0);
         let fee_cents = fee_catalog::plan_item_fee_cents_for(
             db,
             chart_id,
@@ -1013,9 +1028,14 @@ pub(crate) fn current_plan_for_provider(
         };
         let option_done = chart_events::plan::completed_alongside(db, &listed.id)?;
         items.push(SummaryPlanItem {
-            code: code_of(db, &listed.procedure_code_id)?,
-            label: procedure_codes::description_on(db, &listed.procedure_code_id, subject.today)?,
-            decision: decision_of(db, &listed.id, &subject.office_id)?,
+            code: cached_code(db, &listed.procedure_code_id, &mut code_cache)?,
+            label: cached_description(
+                db,
+                &listed.procedure_code_id,
+                subject.today,
+                &mut description_cache,
+            )?,
+            decision: decision_of(db, &listed.id, zone)?,
             estimate,
             estimate_basis,
             allowed_cents,
@@ -1211,7 +1231,7 @@ fn claimable_figure(
 fn decision_of(
     db: &Db,
     plan_item_id: &str,
-    office_id: &str,
+    zone: Tz,
 ) -> Result<Option<SummaryDecision>, CommandError> {
     let Some(latest) = chart_events::plan::latest_decision(db, plan_item_id)? else {
         return Ok(None);
@@ -1220,8 +1240,39 @@ fn decision_of(
         decision: latest.decision,
         reason: latest.reason,
         follow_up_on: latest.follow_up_on.map(|date| date.0),
-        decided_on: local_time::local_date_at(db, office_id, latest.decided_at.0)?,
+        decided_on: local_time::date_in_zone(zone, latest.decided_at.0),
     }))
+}
+
+fn cached_code(
+    db: &Db,
+    procedure_code_id: &str,
+    cache: &mut BTreeMap<String, String>,
+) -> rusqlite::Result<String> {
+    if let Some(cached) = cache.get(procedure_code_id) {
+        return Ok(cached.clone());
+    }
+    let loaded = code_of(db, procedure_code_id)?;
+    Ok(cache
+        .entry(procedure_code_id.to_string())
+        .or_insert(loaded)
+        .clone())
+}
+
+fn cached_description(
+    db: &Db,
+    procedure_code_id: &str,
+    on: NaiveDate,
+    cache: &mut BTreeMap<String, String>,
+) -> rusqlite::Result<String> {
+    if let Some(cached) = cache.get(procedure_code_id) {
+        return Ok(cached.clone());
+    }
+    let loaded = procedure_codes::description_on(db, procedure_code_id, on)?;
+    Ok(cache
+        .entry(procedure_code_id.to_string())
+        .or_insert(loaded)
+        .clone())
 }
 
 fn code_of(db: &Db, procedure_code_id: &str) -> rusqlite::Result<String> {

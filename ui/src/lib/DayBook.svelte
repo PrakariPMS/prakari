@@ -446,14 +446,40 @@
     return `This sign-in holds ${heldOnly[0]}. ${heldOnly[1]}`;
   });
 
+  const inFlightDayBooks = new Map<string, Promise<DayBookPayload>>();
+  let loadedBookReload = -1;
+
+  function fetchDayBook(wantedOffice: string, day: string): Promise<DayBookPayload> {
+    const key = `${wantedOffice}\0${day}`;
+    const pending = inFlightDayBooks.get(key);
+    if (pending !== undefined) return pending;
+    const promise = readDayBook(wantedOffice, day).finally(() => {
+      if (inFlightDayBooks.get(key) === promise) inFlightDayBooks.delete(key);
+    });
+    inFlightDayBooks.set(key, promise);
+    return promise;
+  }
+
   $effect(() => {
     const wantedOffice = officeId;
     const dates = weekKey === '' ? [] : weekKey.split(',');
-    void reload;
+    const currentReload = reload;
     if (!scheduleReadsAllowed() || !wantedOffice || dates.length === 0) return;
     let current = true;
     weekLoading = true;
-    Promise.all(dates.map((day) => readDayBook(wantedOffice, day)))
+    const cachedBook = untrack(() => book);
+    const stale = untrack(() => staleBook);
+    Promise.all(
+      dates.map((day) =>
+        cachedBook !== null &&
+        loadedBookReload === currentReload &&
+        cachedBook.office_id === wantedOffice &&
+        cachedBook.date === day &&
+        !(stale !== null && stale.officeId === wantedOffice && stale.date === day)
+          ? Promise.resolve(cachedBook)
+          : fetchDayBook(wantedOffice, day),
+      ),
+    )
       .then((books) => {
         if (current) week = visibleWeek(books);
       })
@@ -502,14 +528,15 @@
   $effect(() => {
     const wantedOffice = officeId;
     const wantedDate = date;
-    void reload;
+    const currentReload = reload;
     if (!wantedOffice || !wantedDate || !scheduleReadsAllowed()) return;
     let current = true;
     loading = true;
     failure = '';
-    readDayBook(wantedOffice, wantedDate)
+    fetchDayBook(wantedOffice, wantedDate)
       .then((payload) => {
         if (!current) return;
+        loadedBookReload = currentReload;
         acceptBook(payload);
         const closed = payload.open_hours === null;
         const known = closedDates.includes(payload.date);
@@ -649,6 +676,18 @@
     }
   }
 
+  const inFlightPermissions = new Map<string, Promise<PermissionsPayload>>();
+
+  function fetchOfficePermissions(id: string): Promise<PermissionsPayload> {
+    const pending = inFlightPermissions.get(id);
+    if (pending !== undefined) return pending;
+    const promise = readPermissions(id).finally(() => {
+      if (inFlightPermissions.get(id) === promise) inFlightPermissions.delete(id);
+    });
+    inFlightPermissions.set(id, promise);
+    return promise;
+  }
+
   $effect(() => {
     const wantedOffice = officeId;
     if (!wantedOffice) return;
@@ -661,7 +700,7 @@
     breakGlassReasons = [];
     breakGlassPatients = [];
     canBreakGlass = false;
-    readPermissions(wantedOffice)
+    fetchOfficePermissions(wantedOffice)
       .then((payload) => {
         if (!current) return;
         applyPermissions(payload);
@@ -683,7 +722,7 @@
     heldAnywhereRead = false;
     Promise.all(
       listed.map((entry) =>
-        readPermissions(entry.id).then(
+        fetchOfficePermissions(entry.id).then(
           (payload) => payload.held,
           (error: unknown) => {
             if (error instanceof ApiError && error.status === 401) throw error;

@@ -866,6 +866,7 @@ pub(crate) enum ReverseBlock {
     AppliedLater,
 }
 
+#[derive(Clone)]
 struct StoredReceipt {
     office_id: String,
     payer_person_id: Option<String>,
@@ -1906,6 +1907,7 @@ pub struct PatientLedger {
     pub payment_plan: Option<PaymentPlan>,
 }
 
+#[derive(Clone)]
 struct ProcedureDetail {
     code: String,
     tooth: Option<String>,
@@ -3266,6 +3268,7 @@ fn ledger_rows_through(
         raw_rows.retain(|(_, raw)| raw.occurred_on <= cutoff);
     }
     raw_rows.sort_by_key(|(_, raw)| (raw.occurred_on, raw.sort_line));
+    let mut cache = LedgerBatchCache::load(db, person_id, &raw_rows)?;
     let mut charge_entries_seen = HashSet::new();
     raw_rows
         .into_iter()
@@ -3275,9 +3278,108 @@ fn ledger_rows_through(
                 LedgerRowKind::Charge => charge_entries_seen.insert(raw.entry_id.clone()),
                 _ => false,
             };
-            ledger_row(db, kind, raw, stands_for_entry, person_id)
+            ledger_row(db, kind, raw, stands_for_entry, &mut cache)
         })
         .collect()
+}
+
+struct LedgerBatchCache {
+    entries: BTreeMap<String, (Option<String>, EntryState)>,
+    entry_totals: BTreeMap<String, i64>,
+    procedures: BTreeMap<String, ProcedureDetail>,
+    receipts: BTreeMap<String, StoredReceipt>,
+}
+
+impl LedgerBatchCache {
+    fn load(
+        db: &Db,
+        person_id: &str,
+        raw_rows: &[(LedgerRowKind, RawRow)],
+    ) -> Result<Self, ReceiptError> {
+        let entry_ids: Vec<String> = raw_rows
+            .iter()
+            .map(|(_, raw)| raw.entry_id.clone())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let entries =
+            journal::entry_states_and_reversals(db, &entry_ids).map_err(ReceiptError::Journal)?;
+        let entry_totals = entry_totals_by_entry(db, person_id, &entry_ids)?;
+        Ok(Self {
+            entries,
+            entry_totals,
+            procedures: BTreeMap::new(),
+            receipts: BTreeMap::new(),
+        })
+    }
+
+    fn procedure_detail(
+        &mut self,
+        db: &Db,
+        procedure_id: &str,
+    ) -> rusqlite::Result<ProcedureDetail> {
+        if let Some(cached) = self.procedures.get(procedure_id) {
+            return Ok(cached.clone());
+        }
+        let loaded = procedure_detail(db, procedure_id)?;
+        Ok(self
+            .procedures
+            .entry(procedure_id.to_string())
+            .or_insert(loaded)
+            .clone())
+    }
+
+    fn stored_receipt(&mut self, db: &Db, receipt_id: &str) -> Result<StoredReceipt, ReceiptError> {
+        if let Some(cached) = self.receipts.get(receipt_id) {
+            return Ok(cached.clone());
+        }
+        let loaded = stored_receipt(db, receipt_id)?;
+        Ok(self
+            .receipts
+            .entry(receipt_id.to_string())
+            .or_insert(loaded)
+            .clone())
+    }
+}
+
+fn entry_totals_by_entry(
+    db: &Db,
+    person_id: &str,
+    entry_ids: &[String],
+) -> rusqlite::Result<BTreeMap<String, i64>> {
+    if entry_ids.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let line_person = canonical_person_expr("line.responsible_person_id");
+    let mut totals = BTreeMap::new();
+    for chunk in entry_ids.chunks(500) {
+        let placeholders = (4..4 + chunk.len())
+            .map(|index| format!("?{index}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let sql = format!(
+            "SELECT line.entry_id, ABS(COALESCE(SUM(line.debit_cents - line.credit_cents), 0)) \
+             FROM journal_line line JOIN account ON account.id = line.account_id \
+             WHERE {line_person} = ?1 AND account.role IN (?2, ?3) \
+               AND line.entry_id IN ({placeholders}) \
+             GROUP BY line.entry_id"
+        );
+        let mut params_vec: Vec<Value> = Vec::with_capacity(3 + chunk.len());
+        params_vec.push(Value::Text(person_id.to_string()));
+        params_vec.push(Value::Text(ACCOUNTS_RECEIVABLE.to_string()));
+        params_vec.push(Value::Text(PATIENT_CREDIT.to_string()));
+        params_vec.extend(chunk.iter().cloned().map(Value::Text));
+        let mut statement = db.conn().prepare(&sql)?;
+        let rows = statement
+            .query_map(params_from_iter(params_vec), |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for (entry_id, total_cents) in rows {
+            totals.entry(entry_id).or_insert(total_cents);
+        }
+    }
+    Ok(totals)
 }
 
 fn ledger_row(
@@ -3285,16 +3387,16 @@ fn ledger_row(
     kind: LedgerRowKind,
     raw: RawRow,
     stands_for_entry: bool,
-    person_id: &str,
+    cache: &mut LedgerBatchCache,
 ) -> Result<LedgerRow, ReceiptError> {
     let detail = match &raw.procedure_id {
-        Some(procedure_id) => Some(procedure_detail(db, procedure_id)?),
+        Some(procedure_id) => Some(cache.procedure_detail(db, procedure_id)?),
         None => None,
     };
     let receipt = raw
         .receipt_id
         .as_deref()
-        .map(|receipt_id| stored_receipt(db, receipt_id))
+        .map(|receipt_id| cache.stored_receipt(db, receipt_id))
         .transpose()?;
     let offered = receipt.as_ref().map(StoredReceipt::allowed_actions);
     let offers = |action: ReceiptAction| offered.as_ref().is_some_and(|all| all.contains(&action));
@@ -3304,10 +3406,15 @@ fn ledger_row(
         }
         _ => None,
     };
+    let (reverses_id, entry_state) = cache
+        .entries
+        .get(&raw.entry_id)
+        .cloned()
+        .ok_or(ReceiptError::Journal(JournalError::UnknownEntry))?;
     let mut allowed_actions = Vec::new();
     if stands_for_entry {
-        for event in
-            journal::entry_allowed_actions(db, &raw.entry_id).map_err(ReceiptError::Journal)?
+        for event in journal::entry_allowed_actions(db, &raw.entry_id, entry_state)
+            .map_err(ReceiptError::Journal)?
         {
             match event {
                 EntryEvent::Reverse => allowed_actions.push(RowAction::Reverse),
@@ -3365,25 +3472,10 @@ fn ledger_row(
         )?,
         _ => None,
     };
-    let reverses_id: Option<String> = db.conn().query_row(
-        "SELECT reverses_id FROM journal_entry WHERE id = ?1",
-        [&raw.entry_id],
-        |row| row.get(0),
-    )?;
-    let line_person = canonical_person_expr("line.responsible_person_id");
-    let entry_total_cents: i64 = db.conn().query_row(
-        &format!(
-            "SELECT ABS(COALESCE(SUM(line.debit_cents - line.credit_cents), 0)) \
-             FROM journal_line line JOIN account ON account.id = line.account_id \
-             WHERE line.entry_id = ?1 AND {line_person} = ?2 \
-               AND account.role IN (?3, ?4)"
-        ),
-        params![raw.entry_id, person_id, ACCOUNTS_RECEIVABLE, PATIENT_CREDIT],
-        |row| row.get(0),
-    )?;
+    let entry_total_cents = cache.entry_totals.get(&raw.entry_id).copied().unwrap_or(0);
     Ok(LedgerRow {
         reason,
-        entry_state: journal::entry_state(db, &raw.entry_id).map_err(ReceiptError::Journal)?,
+        entry_state,
         allowed_actions,
         entry_total_cents,
         reverses_id,

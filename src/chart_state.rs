@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{Datelike, NaiveDate};
 use rusqlite::types::Type;
@@ -1563,9 +1563,10 @@ fn listed_entries(
             .then(left.stream.rank().cmp(&right.stream.rank()))
             .then(left.position.cmp(&right.position))
     });
+    let mut undoable_by_command: BTreeMap<String, bool> = BTreeMap::new();
     drafts
         .into_iter()
-        .map(|draft| draft.finish(db, reader_id))
+        .map(|draft| draft.finish(db, reader_id, &mut undoable_by_command))
         .collect()
 }
 
@@ -1597,21 +1598,24 @@ struct EntryDraft {
     position: i64,
     provider: Option<String>,
     creating_command_id: String,
+    is_extraction: bool,
 }
 
 impl EntryDraft {
-    fn finish(self, db: &Db, reader_id: &str) -> Result<ChartEntryRef, ClinicalError> {
+    fn finish(
+        self,
+        db: &Db,
+        reader_id: &str,
+        undoable_by_command: &mut BTreeMap<String, bool>,
+    ) -> Result<ChartEntryRef, ClinicalError> {
         let command_id = latest_counting_event(db, self.stream, &self.id)?.unwrap_or_default();
-        let undoable_by_reader = clinical_corrections::reader_can_undo_creating_command(
+        let undoable_by_reader = cached_undoable(
             db,
             reader_id,
             &self.creating_command_id,
+            undoable_by_command,
         )?;
         let undo_command_id = undoable_by_reader.then_some(self.creating_command_id);
-        let is_extraction = match self.stream {
-            ChartEntryStream::Procedure => procedure_is_extraction(db, &self.id)?,
-            ChartEntryStream::Finding => false,
-        };
         Ok(ChartEntryRef {
             id: self.id,
             stream: self.stream,
@@ -1629,18 +1633,25 @@ impl EntryDraft {
             position: self.position,
             undoable_by_reader,
             undo_command_id,
-            is_extraction,
+            is_extraction: self.is_extraction,
         })
     }
 }
 
-fn procedure_is_extraction(db: &Db, procedure_id: &str) -> Result<bool, ClinicalError> {
-    let code_id: String = db.conn().query_row(
-        "SELECT procedure_code_id FROM procedure WHERE id = ?1",
-        [procedure_id],
-        |row| row.get(0),
-    )?;
-    procedure_code_is_extraction(db, &code_id)
+fn cached_undoable(
+    db: &Db,
+    reader_id: &str,
+    creating_command_id: &str,
+    cache: &mut BTreeMap<String, bool>,
+) -> Result<bool, ClinicalError> {
+    if let Some(&cached) = cache.get(creating_command_id) {
+        return Ok(cached);
+    }
+    let can_undo =
+        clinical_corrections::reader_can_undo_creating_command(db, reader_id, creating_command_id)?;
+    Ok(*cache
+        .entry(creating_command_id.to_string())
+        .or_insert(can_undo))
 }
 
 fn finding_drafts(db: &Db, chart_id: &str) -> rusqlite::Result<Vec<EntryDraft>> {
@@ -1648,7 +1659,7 @@ fn finding_drafts(db: &Db, chart_id: &str) -> rusqlite::Result<Vec<EntryDraft>> 
         "SELECT finding.id, finding.finding_type, finding.label, finding.status, \
                 finding.observed_on, finding.material, created.position, \
                 target.tooth, target.surfaces, target.region_kind, target.region, \
-                created.command_id, NULL \
+                created.command_id, NULL, NULL \
          FROM finding \
          {created} \
          LEFT JOIN anatomical_target target ON target.id = ( \
@@ -1671,7 +1682,7 @@ fn procedure_drafts(db: &Db, chart_id: &str) -> rusqlite::Result<Vec<EntryDraft>
                 procedurecode.code, procedure.status, procedure.service_date, \
                 procedure.material, created.position, \
                 target.tooth, target.surfaces, target.region_kind, target.region, \
-                created.command_id, provider.name \
+                created.command_id, provider.name, procedurecode.chart_effect \
          FROM procedure \
          JOIN procedurecode ON procedurecode.id = procedure.procedure_code_id \
          JOIN provider ON provider.id = procedure.provider_id \
@@ -1694,6 +1705,7 @@ fn procedure_drafts(db: &Db, chart_id: &str) -> rusqlite::Result<Vec<EntryDraft>
 fn draft_row(row: &Row, stream: ChartEntryStream) -> rusqlite::Result<EntryDraft> {
     let label: Option<String> = row.get(2)?;
     let date: SqlDate = row.get(4)?;
+    let effect = parsed_optional(row, 13, ChartEffect::parse)?;
     Ok(EntryDraft {
         id: row.get(0)?,
         stream,
@@ -1709,6 +1721,7 @@ fn draft_row(row: &Row, stream: ChartEntryStream) -> rusqlite::Result<EntryDraft
         region: row.get(10)?,
         creating_command_id: row.get(11)?,
         provider: row.get(12)?,
+        is_extraction: matches!(effect, Some(ChartEffect::Extraction)),
     })
 }
 

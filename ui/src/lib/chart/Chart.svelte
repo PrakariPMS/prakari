@@ -656,15 +656,17 @@
     const office = visitFailed ? '' : visit?.office_id || offices[0]?.id || '';
     const pinnedStop = listed.find((stop) => stop.pinned)?.date ?? null;
     const statePromise = readChartState(id, plan.version_id);
-    const [state, examRows, permissionRows, anyOffice] = await Promise.all([
+    const officeInList = office !== '' && offices.some((entry) => entry.id === office);
+    const [state, examRows, extraOfficePermissions, anyOffice] = await Promise.all([
       statePromise,
       pinnedStop === null
         ? statePromise.then((loaded) => readPerioExams(id, loaded.as_of))
         : readPerioExams(id, pinnedStop),
-      readOfficePermissions(office),
+      office !== '' && !officeInList ? readOfficePermissions(office) : Promise.resolve(null),
       readAllOfficePermissions(offices),
     ]);
     if (serial !== requestSerial) return;
+    const permissionRows = extraOfficePermissions ?? anyOffice.byOffice.get(office) ?? null;
     const windowOpen = (permissionRows?.break_glass_patients ?? anyOffice.breakGlassPatients).includes(headerRow.patient_id);
     const pinned = pinnedStop ?? state.as_of;
     const shownExamId = pickedExamId ?? defaultExam(examRows, pinned)?.id ?? null;

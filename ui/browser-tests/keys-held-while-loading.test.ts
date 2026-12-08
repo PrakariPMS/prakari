@@ -291,7 +291,7 @@ test('opening a chart runs its perio exam list and permissions reads alongside c
       const afterState = entries.slice(stateIndex + 1);
       const examListDone = afterState.some((entry) => entry.url.includes(`/charts/${chartId}/perio/exams?on=`) && entry.done);
       const permissions = afterState.filter((entry) => entry.url.includes('/api/permissions'));
-      return examListDone && permissions.length >= 2;
+      return examListDone && permissions.length >= 1;
     });
     const stateIndex = log.findIndex((entry) => entry.url.includes(`/charts/${chartId}/state`));
     assert.equal(log[stateIndex].done, false);

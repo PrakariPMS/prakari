@@ -454,7 +454,7 @@ test('Dentist opens the chart in three rounds with the same requests as main and
   assert.equal(officesResponse.ok, true);
   const officeCount = (officesResponse.body as Array<{ id: string }>).length;
   assert.ok(officeCount >= 1);
-  const expectedRound2Permissions = 1 + officeCount;
+  const expectedRound2Permissions = officeCount;
   await seedTodayPerioExam(target.chartId);
   await page.setFetchRules([
     { method: 'GET', urlIncludes: `/api/charts/${target.chartId}/stops`, holdFirst: true, holdUntilReleased: true },
@@ -535,7 +535,7 @@ test('Dentist opens the chart in three rounds with the same requests as main and
     assert.equal(
       round2.slice(stateIndex + 1).filter((entry) => entry.url.includes('/api/permissions')).length,
       expectedRound2Permissions,
-      'round 2 should send the office permissions read and the any-office fan-out',
+      'round 2 should send one permissions read per office without duplicating the active office',
     );
     assert.equal(round2.some((entry) => entry.url.includes('/perio/exams/')), false);
     await page.releaseHold();
@@ -965,7 +965,7 @@ test('a chart.view reader without schedule.view inside a break-glass window post
     );
     assert.deepEqual(
       fakeOfficeRequests.map((entry) => `${entry.status} ${entry.method} ${new URL(entry.url, 'http://localhost').pathname}`),
-      ['404 GET /api/permissions', '404 GET /api/permissions'],
+      ['404 GET /api/permissions'],
     );
     const visitSegment =
       opened.visit.provider_segments.find((segment) => segment.role === 'dentist') ?? opened.visit.provider_segments[0];
@@ -1012,7 +1012,7 @@ test('a chart.view reader without schedule.view inside a break-glass window sets
     );
     assert.deepEqual(
       fakeOfficeRequests.map((entry) => `${entry.status} ${entry.method} ${new URL(entry.url, 'http://localhost').pathname}`),
-      ['404 GET /api/permissions', '404 GET /api/permissions'],
+      ['404 GET /api/permissions'],
     );
     assert.deepEqual(forbiddenRequests(opened.loadLog), []);
     await expect(page.getByRole('alert')).toHaveCount(0);

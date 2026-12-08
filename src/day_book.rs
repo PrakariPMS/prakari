@@ -592,17 +592,15 @@ fn read_day(
     let mut columns = Vec::new();
     let mut availability_bands = Vec::new();
     let mut open_hours: Option<Segment> = None;
+    let next_day = date.checked_add_days(Days::new(1)).unwrap_or(date);
+    let preloaded_availability =
+        availability::OfficeAvailability::load(db, office_id, zone, date, next_day)?;
     let in_service = availability::in_service_operatory_ids(db, office_id, date)?;
     for operatory in &operatory_rows {
         let operatory_id = &operatory.id;
         let name = &operatory.name;
-        let intervals = availability::available_intervals(
-            db,
-            AvailabilityColumn::Operatory,
-            operatory_id,
-            office_id,
-            date,
-        )?;
+        let intervals =
+            preloaded_availability.intervals(AvailabilityColumn::Operatory, operatory_id, date);
         let resource = Resource::Operatory(operatory_id.clone());
         let available = preference_zones::merged(intervals);
         availability_bands.extend(bands(&day, &resource, name, &available));
@@ -636,42 +634,18 @@ fn read_day(
         });
     }
     for provider in &providers {
-        let intervals = availability::available_intervals(
-            db,
-            AvailabilityColumn::Provider,
-            &provider.id,
-            office_id,
-            date,
-        )?;
+        let intervals =
+            preloaded_availability.intervals(AvailabilityColumn::Provider, &provider.id, date);
         let resource = Resource::Provider(provider.id.clone());
         availability_bands.extend(bands(&day, &resource, &provider.name, &intervals));
     }
-    let mut appointments = Vec::new();
-    for reservation in &on_date {
-        let Some(appointment_id) = &reservation.appointment_id else {
-            continue;
-        };
-        if appointments
+    let appointment_ids = distinct_ids(
+        on_date
             .iter()
-            .any(|card: &DayAppointment| &card.appointment_id == appointment_id)
-        {
-            continue;
-        }
-        if let Some(card) = appointment_card(&day, appointment_id)? {
-            appointments.push(card);
-        }
-    }
-    for appointment_id in no_show_ids(&day)? {
-        if appointments
-            .iter()
-            .any(|card| card.appointment_id == appointment_id)
-        {
-            continue;
-        }
-        if let Some(card) = appointment_card(&day, &appointment_id)? {
-            appointments.push(card);
-        }
-    }
+            .filter_map(|reservation| reservation.appointment_id.clone())
+            .chain(no_show_ids(&day)?),
+    );
+    let mut appointments = appointment_cards(&day, &appointment_ids)?;
     appointments.sort_by(|left, right| {
         (left.starts_local, &left.appointment_id).cmp(&(right.starts_local, &right.appointment_id))
     });
@@ -684,8 +658,22 @@ fn read_day(
         let Some(resource) = reservation.resource() else {
             continue;
         };
+        let known_name = match &resource {
+            Resource::Operatory(id) => operatory_rows
+                .iter()
+                .find(|op| op.id == *id)
+                .map(|op| op.name.clone()),
+            Resource::Provider(id) => providers
+                .iter()
+                .find(|provider| provider.id == *id)
+                .map(|provider| provider.name.clone()),
+        };
+        let resolved_name = match known_name {
+            Some(name) => name,
+            None => resource_name(db, &resource)?,
+        };
         blockouts.push(Blockout {
-            resource_name: resource_name(db, &resource)?,
+            resource_name: resolved_name,
             resource,
             starts_local: day.local(reservation.segment.starts_at),
             ends_local: day.local(reservation.segment.ends_at),
@@ -923,6 +911,7 @@ fn attach_card_fields(day: &Day, cards: &mut [DayAppointment]) -> Result<(), Com
         &providers_by_appointment,
         gates.patient_view,
     )?;
+    let mut network_cache: BTreeMap<(String, String), bool> = BTreeMap::new();
     for card in cards.iter_mut() {
         if gates.birth_date {
             card.birth_date = births.get(&card.chart_id).copied().flatten();
@@ -930,8 +919,12 @@ fn attach_card_fields(day: &Day, cards: &mut [DayAppointment]) -> Result<(), Com
         if gates.plan_name {
             card.plan_name = plans.get(&card.chart_id).cloned();
             card.upcoming_coverage = upcoming_plans.get(&card.chart_id).cloned();
-            card.out_of_network_plan =
-                card_out_of_network_plan(day.db, card, primary_networks.get(&card.chart_id))?;
+            card.out_of_network_plan = card_out_of_network_plan(
+                day.db,
+                card,
+                primary_networks.get(&card.chart_id),
+                &mut network_cache,
+            )?;
             card.verify_coverage = unverified.contains(&card.chart_id)
                 && AppointmentStatus::from_stored(&card.status)
                     == Some(AppointmentStatus::Scheduled);
@@ -972,6 +965,7 @@ fn card_out_of_network_plan(
     db: &Db,
     card: &DayAppointment,
     primary_plan: Option<&ChartPrimaryPlan>,
+    network_cache: &mut BTreeMap<(String, String), bool>,
 ) -> rusqlite::Result<Option<String>> {
     let Some(plan) = primary_plan else {
         return Ok(None);
@@ -979,12 +973,20 @@ fn card_out_of_network_plan(
     let Some(provider_id) = booked_provider_id(&card.provider_segments) else {
         return Ok(None);
     };
-    if fee_catalog::provider_is_in_network(
-        db,
-        provider_id,
-        &plan.plan_id,
-        plan.allowed_fee_schedule_id.as_deref(),
-    )? {
+    let key = (provider_id.to_string(), plan.plan_id.clone());
+    let in_network = if let Some(&cached) = network_cache.get(&key) {
+        cached
+    } else {
+        let value = fee_catalog::provider_is_in_network(
+            db,
+            provider_id,
+            &plan.plan_id,
+            plan.allowed_fee_schedule_id.as_deref(),
+        )?;
+        network_cache.entry(key).or_insert(value);
+        value
+    };
+    if in_network {
         Ok(None)
     } else {
         Ok(Some(plan.display_name.clone()))
@@ -1154,6 +1156,7 @@ fn items_by_appointment(
             }
         }
     }
+    let mut descriptions: BTreeMap<String, String> = BTreeMap::new();
     let mut items = BTreeMap::new();
     for (appointment_id, entries) in grouped {
         let provider_id = providers_by_appointment
@@ -1162,7 +1165,16 @@ fn items_by_appointment(
             .unwrap_or(fee_catalog::NO_PROVIDER);
         let mut visit_items = Vec::with_capacity(entries.len());
         for (row, fee_date) in entries {
-            let label = procedure_codes::description_on(day.db, &row.procedure_code_id, day.date)?;
+            let label = if let Some(cached) = descriptions.get(&row.procedure_code_id) {
+                cached.clone()
+            } else {
+                let loaded =
+                    procedure_codes::description_on(day.db, &row.procedure_code_id, day.date)?;
+                descriptions
+                    .entry(row.procedure_code_id.clone())
+                    .or_insert(loaded)
+                    .clone()
+            };
             let fee_cents = fee_catalog::plan_item_fee_cents_for(
                 day.db,
                 &row.chart_id,
@@ -1579,23 +1591,24 @@ fn providers_on_date(
             ids.push(id.clone());
         }
     }
-    let mut providers = ids
-        .iter()
-        .map(|id| {
-            day.db.conn().query_row(
-                "SELECT id, name FROM provider WHERE id = ?1",
-                params![id],
-                |row| {
-                    Ok(NamedProvider {
-                        id: row.get(0)?,
-                        name: row.get(1)?,
-                    })
-                },
-            )
-        })
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    providers.sort_by(|left, right| (&left.name, &left.id).cmp(&(&right.name, &right.id)));
-    Ok(providers)
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let placeholders = (1..=ids.len())
+        .map(|index| format!("?{index}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let mut statement = day.db.conn().prepare(&format!(
+        "SELECT id, name FROM provider WHERE id IN ({placeholders}) ORDER BY name, id"
+    ))?;
+    statement
+        .query_map(params_from_iter(ids.iter().map(String::as_str)), |row| {
+            Ok(NamedProvider {
+                id: row.get(0)?,
+                name: row.get(1)?,
+            })
+        })?
+        .collect()
 }
 
 fn office_providers(day: &Day, table: &str) -> rusqlite::Result<Vec<NamedProvider>> {
@@ -1680,12 +1693,24 @@ fn local_text(row: &rusqlite::Row, index: usize) -> rusqlite::Result<NaiveDateTi
         .ok_or_else(|| rusqlite::Error::InvalidColumnType(index, "local".into(), Type::Text))
 }
 
-fn appointment_card(day: &Day, appointment_id: &str) -> rusqlite::Result<Option<DayAppointment>> {
+fn appointment_cards(
+    day: &Day,
+    appointment_ids: &[String],
+) -> rusqlite::Result<Vec<DayAppointment>> {
+    if appointment_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let placeholders = (2..2 + appointment_ids.len())
+        .map(|index| format!("?{index}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let mut bound = vec![Value::Text(CHART_NUMBER_ENTITY.to_string())];
+    bound.extend(appointment_ids.iter().cloned().map(Value::Text));
     let sql = format!(
         "SELECT appointment.id, appointment.chart_id, chart.patient_id, \
                 {PATIENT_DISPLAY_NAME}, \
                 (SELECT raw_value FROM external_identifier \
-                     WHERE entity_type = ?2 AND target_id = chart.patient_id \
+                     WHERE entity_type = ?1 AND target_id = chart.patient_id \
                      ORDER BY id LIMIT 1), \
                     appointment_type.id, appointment_type.name, appointment_type.color, \
                     appointment.starts_local, appointment.ends_local, appointment.status, \
@@ -1698,14 +1723,13 @@ fn appointment_card(day: &Day, appointment_id: &str) -> rusqlite::Result<Option<
              JOIN person ON person.id = patient.person_id \
              LEFT JOIN appointment_type ON appointment_type.id = appointment.appointment_type_id \
              LEFT JOIN procedurecode ON procedurecode.id = appointment_type.procedure_code_id \
-             WHERE appointment.id = ?1 \
+             WHERE appointment.id IN ({placeholders}) \
                AND NOT EXISTS (SELECT 1 FROM appointment replacement \
                                WHERE replacement.replaces_appointment_id = appointment.id)"
     );
-    let card = day
-        .db
-        .conn()
-        .query_row(&sql, params![appointment_id, CHART_NUMBER_ENTITY], |row| {
+    let mut statement = day.db.conn().prepare(&sql)?;
+    let mut raw_cards: Vec<(DayAppointment, Option<String>)> = statement
+        .query_map(params_from_iter(bound), |row| {
             let type_id: Option<String> = row.get(5)?;
             let type_procedure_code: Option<String> = row.get(16)?;
             Ok((
@@ -1752,44 +1776,175 @@ fn appointment_card(day: &Day, appointment_id: &str) -> rusqlite::Result<Option<
                 },
                 type_procedure_code,
             ))
-        })
-        .optional()?;
-    let Some((mut card, type_procedure_code)) = card else {
-        return Ok(None);
-    };
-    let no_show = card.status == AppointmentStatus::NoShow.as_str();
-    card.procedure_codes = procedure_codes(day.db, appointment_id)?;
-    if card.procedure_codes.is_empty()
-        && let Some(code) = type_procedure_code
-    {
-        card.procedure_codes.push(code);
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    if raw_cards.is_empty() {
+        return Ok(Vec::new());
     }
-    card.medical_alert = medical_alert(day.db, &card.chart_id)?;
-    card.operatory_id = placed_operatory(day.db, appointment_id, no_show)?;
-    card.provider_segments = provider_segments(day, appointment_id, no_show)?;
-    card.arrived_at = arrived_at(day.db, appointment_id)?;
-    card.deposit = waitlist_policy::deposit_for_appointment(day.db, appointment_id)?;
-    let deposit_pending = card
-        .deposit
-        .as_ref()
-        .is_some_and(|deposit| deposit.status == "pending_deposit");
-    let state = visit_state(&card)?;
-    card.allowed_actions = allowed_actions(
-        state,
-        VisitCtx {
-            is_today: covers_day(card.starts_local, card.ends_local, day.today),
-            completed_by_import: false,
-            existing: true,
-            already_replaced: false,
-            has_visit_type: card.appointment_type.is_some(),
-        },
+    let found_ids: Vec<String> = raw_cards
+        .iter()
+        .map(|(card, _)| card.appointment_id.clone())
+        .collect();
+    let arrived_map = arrived_at_by_appointment(day.db, &found_ids)?;
+    let active_ids: Vec<String> = raw_cards
+        .iter()
+        .filter(|(card, _)| card.status != AppointmentStatus::NoShow.as_str())
+        .map(|(card, _)| card.appointment_id.clone())
+        .collect();
+    let active_operatories = active_operatories_by_appointment(day.db, &active_ids)?;
+    let active_segments = active_provider_segments_by_appointment(day, &active_ids)?;
+    let mut alert_cache: BTreeMap<String, bool> = BTreeMap::new();
+    let mut cards = Vec::with_capacity(raw_cards.len());
+    for (mut card, type_procedure_code) in raw_cards.drain(..) {
+        let appointment_id = card.appointment_id.clone();
+        let no_show = card.status == AppointmentStatus::NoShow.as_str();
+        card.procedure_codes = procedure_codes(day.db, &appointment_id)?;
+        if card.procedure_codes.is_empty()
+            && let Some(code) = type_procedure_code
+        {
+            card.procedure_codes.push(code);
+        }
+        card.medical_alert = if let Some(&cached) = alert_cache.get(&card.chart_id) {
+            cached
+        } else {
+            let value = medical_alert(day.db, &card.chart_id)?;
+            alert_cache.entry(card.chart_id.clone()).or_insert(value);
+            value
+        };
+        if no_show {
+            card.operatory_id = placed_operatory(day.db, &appointment_id, true)?;
+            card.provider_segments = provider_segments(day, &appointment_id, true)?;
+        } else {
+            card.operatory_id = active_operatories.get(&appointment_id).cloned();
+            card.provider_segments = active_segments
+                .get(&appointment_id)
+                .cloned()
+                .unwrap_or_default();
+        }
+        card.arrived_at = arrived_map.get(&appointment_id).copied();
+        card.deposit = waitlist_policy::deposit_for_appointment(day.db, &appointment_id)?;
+        let deposit_pending = card
+            .deposit
+            .as_ref()
+            .is_some_and(|deposit| deposit.status == "pending_deposit");
+        let state = visit_state(&card)?;
+        card.allowed_actions = allowed_actions(
+            state,
+            VisitCtx {
+                is_today: covers_day(card.starts_local, card.ends_local, day.today),
+                completed_by_import: false,
+                existing: true,
+                already_replaced: false,
+                has_visit_type: card.appointment_type.is_some(),
+            },
+        );
+        if deposit_pending {
+            card.allowed_actions
+                .retain(|action| !matches!(action, VisitAction::Confirm | VisitAction::Arrive));
+        }
+        card.undo_event_id = schedule::offered_undo(day.db, day.reader_id, &appointment_id)?;
+        cards.push(card);
+    }
+    Ok(cards)
+}
+
+fn arrived_at_by_appointment(
+    db: &Db,
+    appointment_ids: &[String],
+) -> rusqlite::Result<BTreeMap<String, NaiveDateTime>> {
+    if appointment_ids.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let placeholders = (1..=appointment_ids.len())
+        .map(|index| format!("?{index}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let sql = format!(
+        "SELECT appointment_id, occurred_at FROM appointment_event \
+         WHERE appointment_id IN ({placeholders}) AND type = '{ARRIVED_EVENT}' \
+         AND NOT EXISTS (SELECT 1 FROM appointment_event undone \
+             WHERE undone.type = '{UNDONE_EVENT}' AND undone.undoes_event_id = appointment_event.id) \
+         ORDER BY position ASC"
     );
-    if deposit_pending {
-        card.allowed_actions
-            .retain(|action| !matches!(action, VisitAction::Confirm | VisitAction::Arrive));
+    let mut statement = db.conn().prepare(&sql)?;
+    statement
+        .query_map(
+            params_from_iter(appointment_ids.iter().map(String::as_str)),
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, SqlInstant>(1)?.0)),
+        )?
+        .collect()
+}
+
+fn active_operatories_by_appointment(
+    db: &Db,
+    appointment_ids: &[String],
+) -> rusqlite::Result<BTreeMap<String, String>> {
+    if appointment_ids.is_empty() {
+        return Ok(BTreeMap::new());
     }
-    card.undo_event_id = schedule::offered_undo(day.db, day.reader_id, appointment_id)?;
-    Ok(Some(card))
+    let placeholders = (1..=appointment_ids.len())
+        .map(|index| format!("?{index}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let mut statement = db.conn().prepare(&format!(
+        "SELECT appointment_id, operatory_id FROM resource_reservation \
+         WHERE appointment_id IN ({placeholders}) AND operatory_id IS NOT NULL \
+           AND released_at IS NULL \
+         ORDER BY id DESC"
+    ))?;
+    statement
+        .query_map(
+            params_from_iter(appointment_ids.iter().map(String::as_str)),
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+        )?
+        .collect()
+}
+
+fn active_provider_segments_by_appointment(
+    day: &Day,
+    appointment_ids: &[String],
+) -> rusqlite::Result<BTreeMap<String, Vec<ProviderSegment>>> {
+    if appointment_ids.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let placeholders = (1..=appointment_ids.len())
+        .map(|index| format!("?{index}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let mut statement = day.db.conn().prepare(&format!(
+        "SELECT reservation.appointment_id, reservation.role, reservation.provider_id, \
+                provider.name, reservation.starts_at, reservation.ends_at \
+         FROM resource_reservation reservation \
+         JOIN provider ON provider.id = reservation.provider_id \
+         WHERE reservation.appointment_id IN ({placeholders}) \
+           AND reservation.released_at IS NULL \
+         ORDER BY reservation.id"
+    ))?;
+    let rows = statement
+        .query_map(
+            params_from_iter(appointment_ids.iter().map(String::as_str)),
+            |row| {
+                let role: String = row.get(1)?;
+                Ok((
+                    row.get::<_, String>(0)?,
+                    ProviderSegment {
+                        role: ReservationRole::from_stored(&role).ok_or_else(|| {
+                            rusqlite::Error::InvalidColumnType(1, "role".into(), Type::Text)
+                        })?,
+                        provider_id: row.get(2)?,
+                        provider_name: row.get(3)?,
+                        starts_local: day.local(row.get::<_, SqlInstant>(4)?.0),
+                        ends_local: day.local(row.get::<_, SqlInstant>(5)?.0),
+                    },
+                ))
+            },
+        )?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut map: BTreeMap<String, Vec<ProviderSegment>> = BTreeMap::new();
+    for (appointment_id, segment) in rows {
+        map.entry(appointment_id).or_default().push(segment);
+    }
+    Ok(map)
 }
 
 fn stored_flow(text: &str) -> rusqlite::Result<Option<VisitFlow>> {
@@ -1807,21 +1962,6 @@ fn visit_state(card: &DayAppointment) -> rusqlite::Result<VisitState> {
         flow: card.flow,
         confirmation,
     })
-}
-
-fn arrived_at(db: &Db, appointment_id: &str) -> rusqlite::Result<Option<NaiveDateTime>> {
-    let arrived_sql = format!(
-        "SELECT occurred_at FROM appointment_event \
-         WHERE appointment_id = ?1 AND type = '{ARRIVED_EVENT}' \
-         AND NOT EXISTS (SELECT 1 FROM appointment_event undone \
-             WHERE undone.type = '{UNDONE_EVENT}' AND undone.undoes_event_id = appointment_event.id) \
-         ORDER BY position DESC LIMIT 1"
-    );
-    let arrived_at: Option<SqlInstant> = db
-        .conn()
-        .query_row(&arrived_sql, params![appointment_id], |row| row.get(0))
-        .optional()?;
-    Ok(arrived_at.map(|instant| instant.0))
 }
 
 fn procedure_codes(db: &Db, appointment_id: &str) -> rusqlite::Result<Vec<String>> {
@@ -1939,19 +2079,30 @@ fn zone_bands(
             .into_iter()
             .map(|provider| (Resource::Provider(provider.id), provider.name)),
     );
+    let mut type_names: BTreeMap<String, String> = BTreeMap::new();
     let mut zones = Vec::new();
     for (resource, name) in resources {
         let windows =
             preference_zones::zone_windows_on(day.db, day.office_id, &resource, day.date)?;
         for window in windows {
+            let appointment_type_name =
+                if let Some(cached) = type_names.get(&window.appointment_type_id) {
+                    cached.clone()
+                } else {
+                    let loaded: String = day.db.conn().query_row(
+                        "SELECT name FROM appointment_type WHERE id = ?1",
+                        params![window.appointment_type_id],
+                        |row| row.get(0),
+                    )?;
+                    type_names
+                        .entry(window.appointment_type_id.clone())
+                        .or_insert(loaded)
+                        .clone()
+                };
             zones.push(ZoneBand {
                 resource: resource.clone(),
                 resource_name: name.clone(),
-                appointment_type_name: day.db.conn().query_row(
-                    "SELECT name FROM appointment_type WHERE id = ?1",
-                    params![window.appointment_type_id],
-                    |row| row.get(0),
-                )?,
+                appointment_type_name,
                 appointment_type_id: window.appointment_type_id,
                 starts_local: day.local(window.segment.starts_at),
                 ends_local: day.local(window.segment.ends_at),
@@ -2569,6 +2720,8 @@ fn read_month_open_slot_counts(
             busy_by_chair.entry(operatory_id).or_default().push(segment);
         }
     }
+    let preloaded_availability =
+        availability::OfficeAvailability::load(db, office_id, zone, first_day, next_month)?;
     let mut days = Vec::new();
     for date in first_day.iter_days().take_while(|day| *day < next_month) {
         let mut has_open_hours = false;
@@ -2577,13 +2730,8 @@ fn read_month_open_slot_counts(
             if terminated_on.is_some_and(|last| date > last) {
                 continue;
             }
-            let intervals = availability::available_intervals(
-                db,
-                AvailabilityColumn::Operatory,
-                chair_id,
-                office_id,
-                date,
-            )?;
+            let intervals =
+                preloaded_availability.intervals(AvailabilityColumn::Operatory, chair_id, date);
             let available = preference_zones::merged(intervals);
             if available.is_empty() {
                 continue;

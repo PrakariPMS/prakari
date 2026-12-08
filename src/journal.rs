@@ -1,5 +1,7 @@
+use std::collections::BTreeMap;
+
 use chrono::NaiveDate;
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{OptionalExtension, params, params_from_iter};
 
 use crate::commands::{self, Command, CommandError, CommandRequest};
 use crate::dates::{SqlDate, SqlInstant};
@@ -141,8 +143,9 @@ impl From<EntryRefusal> for JournalError {
 pub(crate) fn entry_allowed_actions(
     db: &Db,
     entry_id: &str,
+    state: EntryState,
 ) -> Result<Vec<EntryEvent>, JournalError> {
-    match reverse_refusal(db, entry_id) {
+    match reverse_refusal_for_state(db, entry_id, state) {
         Ok(()) => Ok(vec![EntryEvent::Reverse]),
         Err(JournalError::Database(failure)) => Err(JournalError::Database(failure)),
         Err(_) => Ok(Vec::new()),
@@ -151,6 +154,14 @@ pub(crate) fn entry_allowed_actions(
 
 fn reverse_refusal(db: &Db, entry_id: &str) -> Result<(), JournalError> {
     let state = entry_state(db, entry_id)?;
+    reverse_refusal_for_state(db, entry_id, state)
+}
+
+fn reverse_refusal_for_state(
+    db: &Db,
+    entry_id: &str,
+    state: EntryState,
+) -> Result<(), JournalError> {
     transition(
         Some(state),
         EntryEvent::Reverse,
@@ -665,6 +676,40 @@ pub fn entry_state(db: &Db, entry_id: &str) -> Result<EntryState, JournalError> 
         .optional()?
         .ok_or(JournalError::UnknownEntry)?;
     known_state(text)
+}
+
+pub(crate) fn entry_states_and_reversals(
+    db: &Db,
+    entry_ids: &[String],
+) -> Result<BTreeMap<String, (Option<String>, EntryState)>, JournalError> {
+    if entry_ids.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let mut by_id = BTreeMap::new();
+    for chunk in entry_ids.chunks(500) {
+        let placeholders = (1..=chunk.len())
+            .map(|index| format!("?{index}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let sql = format!(
+            "SELECT id, reverses_id, state FROM journal_entry WHERE id IN ({placeholders})"
+        );
+        let mut statement = db.conn().prepare(&sql)?;
+        let rows = statement
+            .query_map(params_from_iter(chunk.iter().map(String::as_str)), |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, Option<String>>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for (id, reverses_id, state_text) in rows {
+            let state = known_state(state_text)?;
+            by_id.entry(id).or_insert((reverses_id, state));
+        }
+    }
+    Ok(by_id)
 }
 
 pub fn replayed_state(db: &Db, entry_id: &str) -> Result<EntryState, JournalError> {
