@@ -12,6 +12,12 @@ use crate::migrations::{self, MigrationError, Step};
 use crate::permissions;
 
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+const SERVER_CACHE_SIZE_KIB: i32 = -16_384;
+const AUTH_CACHE_SIZE_KIB: i32 = -2_048;
+const SERVER_MMAP_BYTES: i64 = 67_108_864;
+const DEFAULT_STMT_CACHE_CAPACITY: usize = 64;
+const SERVER_STMT_CACHE_CAPACITY: usize = 128;
+const AUTH_STMT_CACHE_CAPACITY: usize = 32;
 const PRAKARI_SCHEMA: &str = include_str!("../schema/prakari/schema.sql");
 
 pub use rusqlite::Error as DbError;
@@ -158,6 +164,34 @@ impl Db {
         Ok(reader)
     }
 
+    pub fn auth_reader(&self, path: &Path) -> rusqlite::Result<Self> {
+        self.use_write_ahead_log()?;
+        let mut reader = Self::open_prakari_read_only(path, self.clock.get())?;
+        reader.atoz_root.clone_from(&self.atoz_root);
+        reader.tune_for_auth_reader()?;
+        Ok(reader)
+    }
+
+    pub fn tune_for_server(&self) -> rusqlite::Result<()> {
+        self.conn.pragma_update(None, "temp_store", "MEMORY")?;
+        self.conn
+            .pragma_update(None, "cache_size", SERVER_CACHE_SIZE_KIB)?;
+        self.conn
+            .pragma_update(None, "mmap_size", SERVER_MMAP_BYTES)?;
+        self.conn
+            .set_prepared_statement_cache_capacity(SERVER_STMT_CACHE_CAPACITY);
+        Ok(())
+    }
+
+    fn tune_for_auth_reader(&self) -> rusqlite::Result<()> {
+        self.conn.pragma_update(None, "temp_store", "MEMORY")?;
+        self.conn
+            .pragma_update(None, "cache_size", AUTH_CACHE_SIZE_KIB)?;
+        self.conn
+            .set_prepared_statement_cache_capacity(AUTH_STMT_CACHE_CAPACITY);
+        Ok(())
+    }
+
     pub fn memory_report_snapshot(&self) -> rusqlite::Result<Self> {
         let mut copy = Connection::open_in_memory()?;
         Backup::new(&self.conn, &mut copy)?.run_to_completion(i32::MAX, Duration::ZERO, None)?;
@@ -227,6 +261,7 @@ impl Db {
     fn configured(conn: Connection, clock: Clock) -> rusqlite::Result<Self> {
         conn.busy_timeout(BUSY_TIMEOUT)?;
         conn.pragma_update(None, "synchronous", "FULL")?;
+        conn.set_prepared_statement_cache_capacity(DEFAULT_STMT_CACHE_CAPACITY);
         Ok(Self {
             conn,
             clock: Cell::new(clock),

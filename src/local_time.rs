@@ -88,44 +88,41 @@ pub(crate) fn parse_zone(timezone: &str) -> Result<Tz, ZoneError> {
 }
 
 pub fn building_zone(db: &Db, office_id: &str) -> Result<Tz, ZoneError> {
-    let timezone: String = db
-        .conn()
-        .query_row(
-            "SELECT building.timezone FROM office \
-             JOIN building ON building.id = office.building_id \
-             WHERE office.id = ?1",
-            params![office_id],
-            |row| row.get(0),
-        )
+    let mut statement = db.conn().prepare_cached(
+        "SELECT building.timezone FROM office \
+         JOIN building ON building.id = office.building_id \
+         WHERE office.id = ?1",
+    )?;
+    let timezone: String = statement
+        .query_row(params![office_id], |row| row.get(0))
         .optional()?
         .ok_or(ZoneError::UnknownOffice)?;
     parse_zone(&timezone)
 }
 
 pub(crate) fn practice_zone(db: &Db, practice_id: &str) -> Result<Tz, ZoneError> {
-    let timezone: String = db
+    let mut statement = db
         .conn()
-        .query_row(
-            "SELECT timezone FROM practice WHERE id = ?1",
-            params![practice_id],
-            |row| row.get(0),
-        )
+        .prepare_cached("SELECT timezone FROM practice WHERE id = ?1")?;
+    let timezone: String = statement
+        .query_row(params![practice_id], |row| row.get(0))
         .optional()?
         .ok_or(ZoneError::UnknownPractice)?;
     parse_zone(&timezone)
 }
 
 pub(crate) fn the_practice_id(db: &Db) -> Result<String, ZoneError> {
-    db.conn()
-        .query_row("SELECT id FROM practice", [], |row| row.get(0))
+    let mut statement = db.conn().prepare_cached("SELECT id FROM practice")?;
+    statement
+        .query_row([], |row| row.get(0))
         .optional()?
         .ok_or(ZoneError::UnknownPractice)
 }
 
 pub(crate) fn the_practice_zone(db: &Db) -> Result<Tz, ZoneError> {
-    let timezone: String = db
-        .conn()
-        .query_row("SELECT timezone FROM practice", [], |row| row.get(0))
+    let mut statement = db.conn().prepare_cached("SELECT timezone FROM practice")?;
+    let timezone: String = statement
+        .query_row([], |row| row.get(0))
         .optional()?
         .ok_or(ZoneError::UnknownPractice)?;
     parse_zone(&timezone)

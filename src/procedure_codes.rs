@@ -176,22 +176,21 @@ pub fn revision_as_of(
     procedure_code_id: &str,
     on: NaiveDate,
 ) -> rusqlite::Result<Option<CodeRevision>> {
-    db.conn()
-        .query_row(
-            "SELECT edition, effective_from, description, is_retired FROM procedurecode_revision \
-             WHERE procedure_code_id = ?1 AND effective_from <= ?2 \
-             ORDER BY effective_from DESC LIMIT 1",
-            params![procedure_code_id, SqlDate(on)],
-            |row| {
-                let effective_from: SqlDate = row.get(1)?;
-                Ok(CodeRevision {
-                    edition: row.get(0)?,
-                    effective_from: effective_from.0,
-                    description: row.get(2)?,
-                    is_retired: row.get(3)?,
-                })
-            },
-        )
+    let mut statement = db.conn().prepare_cached(
+        "SELECT edition, effective_from, description, is_retired FROM procedurecode_revision \
+         WHERE procedure_code_id = ?1 AND effective_from <= ?2 \
+         ORDER BY effective_from DESC LIMIT 1",
+    )?;
+    statement
+        .query_row(params![procedure_code_id, SqlDate(on)], |row| {
+            let effective_from: SqlDate = row.get(1)?;
+            Ok(CodeRevision {
+                edition: row.get(0)?,
+                effective_from: effective_from.0,
+                description: row.get(2)?,
+                is_retired: row.get(3)?,
+            })
+        })
         .optional()
 }
 
@@ -542,11 +541,10 @@ pub(crate) fn description_on(
     procedure_code_id: &str,
     on: NaiveDate,
 ) -> rusqlite::Result<String> {
-    db.conn().query_row(
-        &format!("SELECT {DESCRIPTION_IN_FORCE} FROM procedurecode WHERE procedurecode.id = ?1"),
-        params![procedure_code_id, SqlDate(on)],
-        |row| row.get(0),
-    )
+    let mut statement = db.conn().prepare_cached(&format!(
+        "SELECT {DESCRIPTION_IN_FORCE} FROM procedurecode WHERE procedurecode.id = ?1"
+    ))?;
+    statement.query_row(params![procedure_code_id, SqlDate(on)], |row| row.get(0))
 }
 
 fn load_catalog(db: &Db, chart_id: &str) -> Result<ProcedureCodeCatalog, ClinicalError> {

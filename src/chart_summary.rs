@@ -1276,11 +1276,10 @@ fn cached_description(
 }
 
 fn code_of(db: &Db, procedure_code_id: &str) -> rusqlite::Result<String> {
-    db.conn().query_row(
-        "SELECT code FROM procedurecode WHERE id = ?1",
-        [procedure_code_id],
-        |row| row.get(0),
-    )
+    let mut statement = db
+        .conn()
+        .prepare_cached("SELECT code FROM procedurecode WHERE id = ?1")?;
+    statement.query_row([procedure_code_id], |row| row.get(0))
 }
 
 fn target_of(db: &Db, plan_item_id: &str) -> rusqlite::Result<Option<String>> {

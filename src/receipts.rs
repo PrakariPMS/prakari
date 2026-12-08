@@ -975,15 +975,13 @@ pub(crate) fn receipt_reverse_block(
     db: &Db,
     entry_id: &str,
 ) -> rusqlite::Result<Option<ReverseBlock>> {
-    let receipt_id: Option<String> = db
-        .conn()
-        .query_row(
-            "SELECT receipt.id FROM receipt \
-             JOIN journal_entry entry ON entry.command_id = receipt.command_id \
-             WHERE entry.id = ?1",
-            [entry_id],
-            |row| row.get(0),
-        )
+    let mut statement = db.conn().prepare_cached(
+        "SELECT receipt.id FROM receipt \
+         JOIN journal_entry entry ON entry.command_id = receipt.command_id \
+         WHERE entry.id = ?1",
+    )?;
+    let receipt_id: Option<String> = statement
+        .query_row([entry_id], |row| row.get(0))
         .optional()?;
     match receipt_id {
         Some(receipt_id) => {
@@ -3004,7 +3002,7 @@ pub(crate) fn paid_by_person_since_cents(
 }
 
 fn procedure_detail(db: &Db, procedure_id: &str) -> rusqlite::Result<ProcedureDetail> {
-    db.conn().query_row(
+    let mut statement = db.conn().prepare_cached(
         "SELECT code.code, \
                 (SELECT target.tooth FROM anatomical_target target \
                  WHERE target.procedure_id = procedure.id ORDER BY target.id LIMIT 1), \
@@ -3015,16 +3013,15 @@ fn procedure_detail(db: &Db, procedure_id: &str) -> rusqlite::Result<ProcedureDe
          JOIN procedurecode code ON code.id = procedure.procedure_code_id \
          JOIN provider ON provider.id = procedure.provider_id \
          WHERE procedure.id = ?1",
-        [procedure_id],
-        |row| {
-            Ok(ProcedureDetail {
-                code: row.get(0)?,
-                tooth: row.get(1)?,
-                surfaces: row.get(2)?,
-                provider: row.get(3)?,
-            })
-        },
-    )
+    )?;
+    statement.query_row([procedure_id], |row| {
+        Ok(ProcedureDetail {
+            code: row.get(0)?,
+            tooth: row.get(1)?,
+            surfaces: row.get(2)?,
+            provider: row.get(3)?,
+        })
+    })
 }
 
 fn uncharged_procedures(db: &Db, patient_id: &str) -> rusqlite::Result<Vec<UnchargedProcedure>> {

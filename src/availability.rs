@@ -108,11 +108,10 @@ pub(crate) fn available_intervals(
 }
 
 fn office_closed_on(db: &Db, office_id: &str, on: NaiveDate) -> rusqlite::Result<bool> {
-    db.conn().query_row(
+    let mut statement = db.conn().prepare_cached(
         "SELECT EXISTS (SELECT 1 FROM office_closure WHERE office_id = ?1 AND on_date = ?2)",
-        params![office_id, SqlDate(on)],
-        |row| row.get(0),
-    )
+    )?;
+    statement.query_row(params![office_id, SqlDate(on)], |row| row.get(0))
 }
 
 pub(crate) fn applies_on(table: &str) -> String {
@@ -327,7 +326,7 @@ impl OfficeAvailability {
         from: NaiveDate,
         until: NaiveDate,
     ) -> rusqlite::Result<Self> {
-        let mut closure_stmt = db.conn().prepare(
+        let mut closure_stmt = db.conn().prepare_cached(
             "SELECT on_date FROM office_closure \
              WHERE office_id = ?1 AND on_date >= ?2 AND on_date < ?3",
         )?;
@@ -336,7 +335,7 @@ impl OfficeAvailability {
                 Ok(row.get::<_, SqlDate>(0)?.0)
             })?
             .collect::<rusqlite::Result<BTreeSet<_>>>()?;
-        let mut rule_stmt = db.conn().prepare(
+        let mut rule_stmt = db.conn().prepare_cached(
             "SELECT provider_id, operatory_id, weekday, start_time, end_time, \
                     effective_from, effective_to, repeat_weeks \
              FROM availability_rule \
@@ -358,7 +357,7 @@ impl OfficeAvailability {
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
-        let mut member_stmt = db.conn().prepare(
+        let mut member_stmt = db.conn().prepare_cached(
             "SELECT provider_office.provider_id, provider_office.effective_from, \
                     provider_office.effective_to, provider.terminated_on \
              FROM provider_office \

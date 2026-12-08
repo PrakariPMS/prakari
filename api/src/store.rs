@@ -35,27 +35,40 @@ pub struct StoreStopped;
 pub struct Store {
     jobs: mpsc::Sender<WriterJob>,
     reports: mpsc::Sender<ReportJob>,
+    auth: Option<mpsc::Sender<Job>>,
     stopped: watch::Receiver<()>,
     changes: broadcast::Sender<CommitSignal>,
     latest_commit: watch::Receiver<CommitSignal>,
 }
 
+fn open_file_readers(db: &Db, path: &Path) -> Result<(Db, Db), DbError> {
+    db.tune_for_server()?;
+    let reader = db.report_reader(path)?;
+    reader.tune_for_server()?;
+    let auth = db.auth_reader(path)?;
+    Ok((reader, auth))
+}
+
 impl Store {
     pub fn spawn(db: Db) -> Self {
-        let reader = db
+        let file_path = db
             .conn()
             .path()
             .filter(|path| !path.is_empty())
-            .map(|path| {
-                db.report_reader(Path::new(path))
-                    .expect("open report reader")
-            });
-        Self::start(db, reader, ())
+            .map(PathBuf::from);
+        let (reader, auth) = match file_path {
+            Some(path) => {
+                let (reader, auth) = open_file_readers(&db, &path).expect("open store readers");
+                (Some(reader), Some(auth))
+            }
+            None => (None, None),
+        };
+        Self::start(db, reader, auth, ())
     }
 
     pub fn spawn_holding(db: Db, lock: ServerLock, path: &Path) -> Result<Self, DbError> {
-        let reader = db.report_reader(path)?;
-        Ok(Self::start(db, Some(reader), lock))
+        let (reader, auth) = open_file_readers(&db, path)?;
+        Ok(Self::start(db, Some(reader), Some(auth), lock))
     }
 
     pub(crate) fn spawn_demo(
@@ -63,11 +76,16 @@ impl Store {
         directory: tempfile::TempDir,
         path: &Path,
     ) -> Result<Self, DbError> {
-        let reader = db.report_reader(path)?;
-        Ok(Self::start(db, Some(reader), directory))
+        let (reader, auth) = open_file_readers(&db, path)?;
+        Ok(Self::start(db, Some(reader), Some(auth), directory))
     }
 
-    fn start(db: Db, reader: Option<Db>, lifetime: impl Send + Sync + 'static) -> Self {
+    fn start(
+        db: Db,
+        reader: Option<Db>,
+        auth: Option<Db>,
+        lifetime: impl Send + Sync + 'static,
+    ) -> Self {
         let initial_cursor = db.latest_domain_event_cursor().unwrap_or(0);
         let initial_signal = CommitSignal {
             version: 0,
@@ -83,6 +101,17 @@ impl Store {
         };
         let (signal_stop, stopped) = watch::channel(());
         let lifetime = Arc::new((lifetime, signal_stop));
+        let auth_sender = auth.map(|auth_db| {
+            let (tx, rx) = mpsc::channel::<Job>();
+            let auth_lifetime = Arc::clone(&lifetime);
+            thread::spawn(move || {
+                let _hold = auth_lifetime;
+                for job in rx {
+                    job(&auth_db);
+                }
+            });
+            tx
+        });
         let report_lifetime = Arc::clone(&lifetime);
         thread::spawn(move || {
             let _hold = report_lifetime;
@@ -99,6 +128,7 @@ impl Store {
         Store {
             jobs,
             reports,
+            auth: auth_sender,
             stopped,
             changes,
             latest_commit,
@@ -134,6 +164,27 @@ impl Store {
         F: FnOnce(&Db) -> T + Send + 'static,
     {
         self.submit(work, WriterJob::Report).await
+    }
+
+    pub async fn read_auth<T, F>(&self, low_priority: bool, work: F) -> Result<T, StoreStopped>
+    where
+        T: Send + 'static,
+        F: FnOnce(&Db) -> T + Send + 'static,
+    {
+        if let Some(auth) = &self.auth {
+            let (reply, answer) = oneshot::channel();
+            auth.send(Box::new(move |db| {
+                let _ = reply.send(work(db));
+            }))
+            .map_err(|_| StoreStopped)?;
+            return answer.await.map_err(|_| StoreStopped);
+        }
+        let priority = if low_priority {
+            WriterJob::Report
+        } else {
+            WriterJob::Office
+        };
+        self.submit(work, priority).await
     }
 
     async fn submit<T, F>(&self, work: F, priority: fn(Job) -> WriterJob) -> Result<T, StoreStopped>
@@ -201,6 +252,15 @@ impl Store {
 
     pub async fn set_clock(&self, clock: Clock) -> Result<(), StoreStopped> {
         self.call(move |db| db.replace_clock(clock)).await?;
+        if let Some(auth) = &self.auth {
+            let (reply, answer) = oneshot::channel();
+            auth.send(Box::new(move |db| {
+                db.replace_clock(clock);
+                let _ = reply.send(());
+            }))
+            .map_err(|_| StoreStopped)?;
+            answer.await.map_err(|_| StoreStopped)?;
+        }
         let (reply, answer) = oneshot::channel();
         self.reports
             .send(Box::new(move |source| {
@@ -381,7 +441,7 @@ mod tests {
                 let _ = self.0.send(());
             }
         }
-        let store = Store::start(db, Some(reader), (lock, SignalOnDrop(released)));
+        let store = Store::start(db, Some(reader), None, (lock, SignalOnDrop(released)));
         let (started, running) = mpsc::channel();
         let (release, wait) = mpsc::channel();
         {
@@ -532,5 +592,47 @@ mod tests {
         assert!(replayed.deduplicated);
         assert!(matches!(rx.try_recv(), Err(TryRecvError::Empty)));
         assert_eq!(store.commit_signal(), sig);
+    }
+
+    #[tokio::test]
+    async fn file_backed_auth_reads_do_not_wait_on_blocked_writer_or_report() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("office.sqlite");
+        let db = Db::create_prakari_file(&path, Clock::System).unwrap();
+        let store = Store::spawn(db);
+
+        let (writer_started, writer_running) = mpsc::channel();
+        let (release_writer, writer_wait) = mpsc::channel();
+        let mut held_writer = pin!(store.call(move |_| {
+            writer_started.send(()).unwrap();
+            writer_wait.recv_timeout(DEADLINE).unwrap();
+        }));
+        enqueue(held_writer.as_mut());
+        writer_running.recv_timeout(DEADLINE).unwrap();
+
+        let (report_started, report_running) = mpsc::channel();
+        let (release_report, report_wait) = mpsc::channel();
+        let mut held_report = pin!(store.report(move |_| {
+            report_started.send(()).unwrap();
+            report_wait.recv_timeout(DEADLINE).unwrap();
+            Ok::<_, DbError>(())
+        }));
+        enqueue(held_report.as_mut());
+        report_running.recv_timeout(DEADLINE).unwrap();
+
+        let auth_count = store
+            .read_auth(true, |db| {
+                db.conn()
+                    .query_row("SELECT COUNT(*) FROM user", [], |row| row.get::<_, i64>(0))
+                    .unwrap()
+            })
+            .await
+            .unwrap();
+        assert!(auth_count >= 0);
+
+        release_writer.send(()).unwrap();
+        release_report.send(()).unwrap();
+        held_writer.await.unwrap();
+        held_report.await.unwrap().unwrap();
     }
 }

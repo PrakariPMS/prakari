@@ -855,11 +855,13 @@ pub(crate) fn latest_command_id(
     stream_id: &str,
     excluded_event_type: &str,
 ) -> rusqlite::Result<Option<String>> {
-    db.conn()
+    let mut statement = db.conn().prepare_cached(
+        "SELECT command_id FROM chart_event \
+         WHERE stream_type = ?1 AND stream_id = ?2 AND type <> ?3 \
+         ORDER BY stream_seq DESC LIMIT 1",
+    )?;
+    statement
         .query_row(
-            "SELECT command_id FROM chart_event \
-             WHERE stream_type = ?1 AND stream_id = ?2 AND type <> ?3 \
-             ORDER BY stream_seq DESC LIMIT 1",
             params![stream_type, stream_id, excluded_event_type],
             |row| row.get(0),
         )
