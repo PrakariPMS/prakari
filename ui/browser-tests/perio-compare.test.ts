@@ -383,7 +383,7 @@ test('v x while comparing prints the comparison once, with the previous depth an
   const lines = await page.getByTestId('perio-report-line').allTextContents();
   assert.equal(lines[0], 'Periodontal exam report');
   assert.equal(lines[1], `${PLAIN} · chart ${header.chart_number}`);
-  assert.equal(lines[2], `Exam ${shown} compared with ${previous} · In progress, not finished`);
+  assert.equal(lines[2], `Exam ${shown} compared with ${previous} · In progress`);
   assert.equal(lines[lines.length - 1], `Printed ${shown} · measurements in mm`);
   const paper = await underPrint<{
     shell: string[];
@@ -1203,7 +1203,7 @@ test('a user without chart.view sees the compare row dimmed naming the permissio
   await openPerio();
   await openMenuView();
   await expect(page.getByTestId('menu-row-view.compare')).toHaveClass(/dimmed/);
-  await expect(page.getByTestId('menu-row-view.compare')).toContainText('Needs chart.view');
+  await expect(page.getByTestId('menu-row-view.compare')).toContainText('Needs chart access');
   await page.press('m');
   await expect(page.getByTestId('menu-title')).toHaveText('View');
   await expectComparing(false);

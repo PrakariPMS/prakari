@@ -1516,11 +1516,16 @@
   .secondary-legend {
     grid-column: 2 / 10;
     grid-row: 2;
+    font-family: var(--font-ui);
+    font-variant-numeric: tabular-nums;
+    letter-spacing: 0;
   }
 
   .formula-legend {
     grid-column: 10 / 18;
     grid-row: 2;
+    font-family: var(--font-ui);
+    font-variant-numeric: tabular-nums;
     letter-spacing: 0;
   }
 

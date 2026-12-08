@@ -43,7 +43,7 @@ export const PROMPT_INTERPRETER = 'Interpreter needed';
 export const PROMPT_UPDATE = 'Update details';
 export const PROMPT_PROVIDER = 'Provider of record';
 export const PROMPT_SET_PROVIDER = 'Set provider of record';
-export const LANGUAGE_CODE_REFUSAL = 'Enter the language as a two- or three-letter ISO 639 code.';
+export const LANGUAGE_CODE_REFUSAL = 'Enter a two- or three-letter language code (for example, fr or spa).';
 export const NO_PROVIDERS = 'No provider is listed for this office.';
 export const PROMPT_FOLLOW_UP_OWNER = 'Follow-up owner';
 export const PROMPT_SET_FOLLOW_UP_OWNER = 'Set follow-up owner';
@@ -69,7 +69,7 @@ const sexOptions: SelectOption[] = [
 const languageOptions: SelectOption[] = [
   ...COMMON_LANGUAGES.map((code, index) => ({ id: code, label: languageName(code), key: String(index + 1), glyph: 'user' as const })),
   { id: NONE, label: 'None', key: 'n', glyph: 'x' },
-  { id: OTHER, label: 'Another language code', key: 'o', glyph: 'rows' },
+  { id: OTHER, label: 'Other language (enter code)', key: 'o', glyph: 'rows' },
 ];
 
 const interpreterOptions: SelectOption[] = [

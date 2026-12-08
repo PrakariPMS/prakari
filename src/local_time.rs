@@ -88,38 +88,52 @@ pub(crate) fn parse_zone(timezone: &str) -> Result<Tz, ZoneError> {
 }
 
 pub fn building_zone(db: &Db, office_id: &str) -> Result<Tz, ZoneError> {
-    let timezone: String = db
-        .conn()
-        .query_row(
-            "SELECT building.timezone FROM office \
-             JOIN building ON building.id = office.building_id \
-             WHERE office.id = ?1",
-            params![office_id],
-            |row| row.get(0),
-        )
+    let mut statement = db.conn().prepare_cached(
+        "SELECT building.timezone FROM office \
+         JOIN building ON building.id = office.building_id \
+         WHERE office.id = ?1",
+    )?;
+    let timezone: String = statement
+        .query_row(params![office_id], |row| row.get(0))
         .optional()?
         .ok_or(ZoneError::UnknownOffice)?;
     parse_zone(&timezone)
 }
 
 pub(crate) fn practice_zone(db: &Db, practice_id: &str) -> Result<Tz, ZoneError> {
-    let timezone: String = db
+    let mut statement = db
         .conn()
-        .query_row(
-            "SELECT timezone FROM practice WHERE id = ?1",
-            params![practice_id],
-            |row| row.get(0),
-        )
+        .prepare_cached("SELECT timezone FROM practice WHERE id = ?1")?;
+    let timezone: String = statement
+        .query_row(params![practice_id], |row| row.get(0))
         .optional()?
         .ok_or(ZoneError::UnknownPractice)?;
     parse_zone(&timezone)
 }
 
 pub(crate) fn the_practice_id(db: &Db) -> Result<String, ZoneError> {
-    db.conn()
-        .query_row("SELECT id FROM practice", [], |row| row.get(0))
+    let mut statement = db.conn().prepare_cached("SELECT id FROM practice")?;
+    statement
+        .query_row([], |row| row.get(0))
         .optional()?
         .ok_or(ZoneError::UnknownPractice)
+}
+
+pub(crate) fn the_practice_zone(db: &Db) -> Result<Tz, ZoneError> {
+    let mut statement = db.conn().prepare_cached("SELECT timezone FROM practice")?;
+    let timezone: String = statement
+        .query_row([], |row| row.get(0))
+        .optional()?
+        .ok_or(ZoneError::UnknownPractice)?;
+    parse_zone(&timezone)
+}
+
+pub(crate) fn date_in_zone(zone: Tz, instant_utc: NaiveDateTime) -> NaiveDate {
+    zone.from_utc_datetime(&instant_utc).date_naive()
+}
+
+pub(crate) fn today_for_zone(db: &Db, zone: Tz) -> NaiveDate {
+    date_in(db, zone)
 }
 
 pub fn practice_today(db: &Db, practice_id: &str) -> Result<NaiveDate, ZoneError> {
@@ -131,18 +145,18 @@ pub fn practice_date_at(
     practice_id: &str,
     instant_utc: NaiveDateTime,
 ) -> Result<NaiveDate, ZoneError> {
-    practice_zone(db, practice_id).map(|zone| zone.from_utc_datetime(&instant_utc).date_naive())
+    practice_zone(db, practice_id).map(|zone| date_in_zone(zone, instant_utc))
 }
 
 pub(crate) fn the_practice_today(db: &Db) -> Result<NaiveDate, ZoneError> {
-    practice_today(db, &the_practice_id(db)?)
+    the_practice_zone(db).map(|zone| date_in(db, zone))
 }
 
 pub(crate) fn the_practice_date_at(
     db: &Db,
     instant_utc: NaiveDateTime,
 ) -> Result<NaiveDate, ZoneError> {
-    practice_date_at(db, &the_practice_id(db)?, instant_utc)
+    the_practice_zone(db).map(|zone| date_in_zone(zone, instant_utc))
 }
 
 pub fn local_today(db: &Db, office_id: &str) -> Result<NaiveDate, ZoneError> {
@@ -158,7 +172,7 @@ pub fn local_date_at(
     office_id: &str,
     instant_utc: NaiveDateTime,
 ) -> Result<NaiveDate, ZoneError> {
-    building_zone(db, office_id).map(|zone| zone.from_utc_datetime(&instant_utc).date_naive())
+    building_zone(db, office_id).map(|zone| date_in_zone(zone, instant_utc))
 }
 
 pub fn today_in_zone(db: &Db, timezone: &str) -> Result<NaiveDate, ZoneError> {

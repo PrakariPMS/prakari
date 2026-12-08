@@ -674,81 +674,71 @@ fn tied_to_claim<'a>(claim: &'a ClaimProjection, charge: &'a AllocatedCharge) ->
 }
 
 fn adjudicated_payload(
-    db: &Db,
+    _db: &Db,
     eob: &[EobLine],
     next_coverage_id: Option<&str>,
     override_reason: Option<&str>,
     overridden: &[BalanceBillingExcess],
 ) -> rusqlite::Result<String> {
-    let lines_json = format!(
-        "[{}]",
-        eob.iter()
-            .map(|line| eob_line_json(db, line))
-            .collect::<rusqlite::Result<Vec<_>>>()?
-            .join(",")
-    );
-    let base: String = db.conn().query_row(
-        "SELECT CASE WHEN ?3 IS NULL \
-                THEN json_object('source', ?1, 'inbox_message_id', NULL, 'lines', json(?2)) \
-                ELSE json_object('source', ?1, 'inbox_message_id', NULL, 'lines', json(?2), \
-                                 'next_coverage_id', ?3) END",
-        params![MANUAL_SOURCE, lines_json, next_coverage_id],
-        |row| row.get(0),
-    )?;
-    let Some(reason) = override_reason else {
-        return Ok(base);
-    };
-    let overridden_json = format!(
-        "[{}]",
-        overridden
-            .iter()
-            .map(|excess| excess_json(db, excess))
-            .collect::<rusqlite::Result<Vec<_>>>()?
-            .join(",")
-    );
-    db.conn().query_row(
-        "SELECT json_insert(?1, '$.balance_billing_override', \
-                            json_object('reason', ?2, 'lines', json(?3)))",
-        params![base, reason, overridden_json],
-        |row| row.get(0),
-    )
-}
-
-fn excess_json(db: &Db, excess: &BalanceBillingExcess) -> rusqlite::Result<String> {
-    db.conn().query_row(
-        "SELECT json_object('procedure_id', ?1, 'contracted_allowed_cents', ?2, \
-                            'attempted_cents', ?3)",
-        params![
-            excess.procedure_id,
-            excess.contracted_allowed_cents,
-            excess.attempted_cents,
-        ],
-        |row| row.get(0),
-    )
-}
-
-fn eob_line_json(db: &Db, line: &EobLine) -> rusqlite::Result<String> {
-    let mut reason_codes = String::from("[]");
-    for code in line.reason_codes {
-        reason_codes = db.conn().query_row(
-            "SELECT json_insert(?1, '$[#]', ?2)",
-            params![reason_codes, code],
-            |row| row.get(0),
-        )?;
+    #[derive(serde::Serialize)]
+    struct EobLinePayload<'a> {
+        procedure_id: &'a str,
+        allowed_cents: i64,
+        write_off_cents: i64,
+        paid_cents: i64,
+        patient_cents: i64,
+        open_cents: i64,
+        reason_codes: &'a [&'a str],
     }
-    db.conn().query_row(
-        "SELECT json_object('procedure_id', ?1, 'allowed_cents', ?2, 'write_off_cents', ?3, \
-                            'paid_cents', ?4, 'patient_cents', ?5, 'open_cents', ?7, \
-                            'reason_codes', json(?6))",
-        params![
-            line.procedure_id,
-            line.allowed_cents,
-            line.write_off_cents,
-            line.insurer_cents,
-            line.patient_cents,
-            reason_codes,
-            line.open_cents,
-        ],
-        |row| row.get(0),
-    )
+    #[derive(serde::Serialize)]
+    struct ExcessPayload<'a> {
+        procedure_id: &'a str,
+        contracted_allowed_cents: i64,
+        attempted_cents: i64,
+    }
+    #[derive(serde::Serialize)]
+    struct OverridePayload<'a> {
+        reason: &'a str,
+        lines: Vec<ExcessPayload<'a>>,
+    }
+    #[derive(serde::Serialize)]
+    struct AdjudicatedPayload<'a> {
+        source: &'a str,
+        inbox_message_id: Option<&'a str>,
+        lines: Vec<EobLinePayload<'a>>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        next_coverage_id: Option<&'a str>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        balance_billing_override: Option<OverridePayload<'a>>,
+    }
+    let lines = eob
+        .iter()
+        .map(|line| EobLinePayload {
+            procedure_id: line.procedure_id,
+            allowed_cents: line.allowed_cents,
+            write_off_cents: line.write_off_cents,
+            paid_cents: line.insurer_cents,
+            patient_cents: line.patient_cents,
+            open_cents: line.open_cents,
+            reason_codes: line.reason_codes,
+        })
+        .collect();
+    let balance_billing_override = override_reason.map(|reason| OverridePayload {
+        reason,
+        lines: overridden
+            .iter()
+            .map(|excess| ExcessPayload {
+                procedure_id: &excess.procedure_id,
+                contracted_allowed_cents: excess.contracted_allowed_cents,
+                attempted_cents: excess.attempted_cents,
+            })
+            .collect(),
+    });
+    crate::db::to_json(&AdjudicatedPayload {
+        source: MANUAL_SOURCE,
+        inbox_message_id: None,
+        lines,
+        next_coverage_id,
+        balance_billing_override,
+    })
 }

@@ -41,11 +41,11 @@ const { sessionFor, asUser, api, shownDate, liveLedger, patientWithCompleted, pa
 
 const CARD_PAYMENT_CENTS = 40_000;
 const STALE_NOTICE =
-  'This card could not be read again after the last post, so what it shows is out of date. The next posting key reads it again and posts nothing.';
-const CARD_REREAD_TOAST = 'The card was read again. Nothing was posted.';
-const CARD_STILL_UNREAD_TOAST = 'The card still could not be read. Nothing was posted.';
-const NO_ANSWER_TOAST = 'The server did not answer. If you were saving something, check it before trying again.';
-const SERVER_ERROR_TOAST = 'The server had an error. If you were saving something, check it before trying again.';
+  'This view could not refresh after your last change, so what it shows may be out of date. The next action refreshes it first without saving.';
+const CARD_REREAD_TOAST = 'Refreshed. No changes were saved.';
+const CARD_STILL_UNREAD_TOAST = 'Still could not refresh. No changes were saved.';
+const NO_ANSWER_TOAST = 'Could not reach Prakari. If you were saving something, check it before trying again.';
+const SERVER_ERROR_TOAST = 'Prakari ran into a problem. If you were saving something, check it before trying again.';
 
 async function typeAmount(cents: number): Promise<void> {
   await expect(page.getByTestId('menu-title')).toHaveText('Amount');
@@ -278,7 +278,7 @@ test('p l is dimmed naming money.view_ledger without the permission and reads no
   await pressSequence(page, ['Control+Space', 'p']);
   const listed = page.getByTestId('menu-row-patient.ledger');
   await expect(listed).toHaveClass(/dimmed/);
-  await expect(listed).toContainText('Needs money.view_ledger');
+  await expect(listed).toContainText('Needs ledger viewing access');
   await page.press('l');
   await expect(page.getByTestId('ledger-card')).toHaveCount(0);
   assert.deepEqual(
@@ -299,7 +299,7 @@ test('c is dimmed naming money.charge without the permission and posts nothing w
   await page.press('c');
   const charge = page.getByTestId('menu-row-ledger.charge');
   await expect(charge).toHaveClass(/dimmed/);
-  await expect(charge).toContainText('Needs money.charge');
+  await expect(charge).toContainText('Needs charge posting access');
   await expect(page.getByTestId('menu-row-ledger.payment')).not.toHaveClass(/dimmed/);
   await page.press('c');
   assert.deepEqual(await postsTo(cursor, /\/charges$/), []);
@@ -318,7 +318,7 @@ test('p is dimmed naming money.receive without the permission and takes no payme
   await page.press('p');
   const payment = page.getByTestId('menu-row-ledger.payment');
   await expect(payment).toHaveClass(/dimmed/);
-  await expect(payment).toContainText('Needs money.receive');
+  await expect(payment).toContainText('Needs payment collection access');
   await expect(page.getByTestId('menu-row-ledger.charge')).not.toHaveClass(/dimmed/);
   await expect(page.getByTestId('menu-title')).toHaveText('Ledger');
   await page.press('p');
@@ -1237,7 +1237,7 @@ it('pointer variant, outside the keyboard-only claims: a charge whose pre-post l
     await page.releaseHold();
     await untilReadsDone(cursor, ledgerPath, 1);
     await expect(page.getByTestId('registration-toast')).toHaveText(
-      'The server had an error. If you were saving something, check it before trying again.',
+      'Prakari ran into a problem. If you were saving something, check it before trying again.',
     );
     await expect(page.getByTestId('ledger-card')).toHaveCount(0);
     assert.deepEqual(await postsTo(cursor, /\/charges$/), []);
@@ -1430,7 +1430,7 @@ test('a 500 with no message on a ledger read shows a sentence and never internal
   try {
     await pressSequence(page, ['Control+Space', 'p', 'l']);
     await expect(page.getByTestId('registration-toast')).toHaveText(
-      'The server had an error. If you were saving something, check it before trying again.',
+      'Prakari ran into a problem. If you were saving something, check it before trying again.',
     );
     await expect(page.getByTestId('ledger-card')).toHaveCount(0);
     const pageText = String((await page.evalScript('document.body.innerText')).result ?? '');
@@ -2346,7 +2346,7 @@ test('a is dimmed naming money.receive without the permission and applies nothin
   await page.press('a');
   const applying = page.getByTestId('menu-row-ledger.apply_credit');
   await expect(applying).toHaveClass(/dimmed/);
-  await expect(applying).toContainText('Needs money.receive');
+  await expect(applying).toContainText('Needs payment collection access');
   await expect(page.getByTestId('menu-title')).toHaveText('Ledger');
   assert.deepEqual(await postsTo(cursor, /\/credit\/apply$/), []);
   assert.equal((await liveLedger(patient.patient_id)).credit_cents, CREDIT_ON_FILE_CENTS);

@@ -220,7 +220,7 @@ export async function runWritePrescription(flow: PrescriptionFlow): Promise<void
   const refills = parseRefills(refillsText);
   const summaryLines = [
     ...(pregNote === undefined ? [] : [pregNote]),
-    `${flow.patientName}: ${drugName} ${strength} · ${quantity} · ${refills} refills`,
+    `${flow.patientName}: ${drugName} ${strength} · ${quantity} · ${refills} ${refills === 1 ? 'refill' : 'refills'}`,
     `Directions: ${directions}`,
     ...(safety.dea_schedule === null ? [] : [`Controlled substance: Schedule ${safety.dea_schedule}`]),
     ...(overrideReason === null ? [] : [`Allergy override reason: ${overrideReason}`]),

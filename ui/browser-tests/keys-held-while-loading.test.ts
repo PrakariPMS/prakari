@@ -88,7 +88,7 @@ test('cancel keys typed while the day book reads its permissions reach the confi
   await page.press('x');
   await page.press('s');
   await expect(page.getByTestId('menu-title')).toHaveCount(0);
-  await expect(page.getByText('Needs schedule.book.')).toHaveCount(0);
+  await expect(page.getByText('Needs appointment booking access.')).toHaveCount(0);
   await expect(page.getByTestId('menu-title')).toContainText('(schedule conflict)?');
   await expect(page.getByTestId('menu-row-confirm')).toContainText('Moves to Unscheduled, history kept.');
 });
@@ -291,7 +291,7 @@ test('opening a chart runs its perio exam list and permissions reads alongside c
       const afterState = entries.slice(stateIndex + 1);
       const examListDone = afterState.some((entry) => entry.url.includes(`/charts/${chartId}/perio/exams?on=`) && entry.done);
       const permissions = afterState.filter((entry) => entry.url.includes('/api/permissions'));
-      return examListDone && permissions.length >= 2;
+      return examListDone && permissions.length >= 1;
     });
     const stateIndex = log.findIndex((entry) => entry.url.includes(`/charts/${chartId}/state`));
     assert.equal(log[stateIndex].done, false);

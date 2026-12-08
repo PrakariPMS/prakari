@@ -1,6 +1,7 @@
 import type { CancelledVisitPayload, CancelReasonPayload, ShortNoticePayload } from './api/types.ts';
+import { unscheduledStatusLabel } from './labels.ts';
 import type { FoundVisit, SelectOption } from './menu/model.ts';
-import { displayName } from './time.ts';
+import { clock, displayName, meridiem, shortDate } from './time.ts';
 
 export const NOTHING_TO_DO = 'No action is available for this visit.';
 
@@ -19,7 +20,9 @@ export function rowActions(row: CancelledVisitPayload): SelectOption[] {
 }
 
 function dayAndTime(local: string): string {
-  return local.slice(0, 10) + ' ' + local.slice(11, 16);
+  const day = shortDate(local.slice(0, 10)).replace(/, \d{4}$/, '');
+  const minutes = Number(local.slice(11, 13)) * 60 + Number(local.slice(14, 16));
+  return `${day}, ${clock(minutes)} ${meridiem(minutes)}`;
 }
 
 const CANCEL_REASON_WORDS: Readonly<Record<CancelReasonPayload, string>> = {
@@ -35,7 +38,11 @@ export function cancelReasonWords(token: string | null): string | undefined {
 }
 
 export function unscheduledLabel(row: CancelledVisitPayload, privacy: boolean): string {
-  const parts = [displayName(row.patient_name, privacy), dayAndTime(row.starts_local), row.status];
+  const parts = [
+    displayName(row.patient_name, privacy),
+    dayAndTime(row.starts_local),
+    unscheduledStatusLabel(row.status),
+  ];
   const words = cancelReasonWords(row.cancel_reason);
   if (words !== undefined) parts.push(words);
   return parts.join(' · ');

@@ -310,7 +310,7 @@ export async function runPayment(flow: PaymentFlow): Promise<PaymentTakenPayload
   const source = tender === FINANCING_TENDER ? (await flow.menu.input(PROMPT_FINANCING_SOURCE)).trim() : undefined;
   const from = source !== undefined && source !== '' ? ` from ${source}` : '';
   const summary = `Take ${formatCents(cents)} by ${tenderLabel(tender)}${from}`;
-  await confirmWith(flow, { id: POST, label: summary, glyph: 'check' }, summary);
+  await confirmWith(flow, { id: POST, label: 'Take payment', glyph: 'check' }, summary);
   const body: TakePaymentRequest =
     source === undefined
       ? { idempotency_key: flow.newKey(), tender, amount_cents: cents }
@@ -374,7 +374,7 @@ export async function runRefund(flow: RefundFlow): Promise<RefundSent> {
   const tender = await ask(flow, tenderOptions(), PROMPT_TENDER);
   const reason = await flow.menu.input(PROMPT_REFUND_REASON);
   const summary = `Refund ${formatCents(cents)} by ${tenderLabel(tender)}`;
-  await confirmWith(flow, { id: POST, label: summary, glyph: 'check' }, summary);
+  await confirmWith(flow, { id: POST, label: 'Refund payment', glyph: 'check' }, summary);
   await flow.refund(receiptId, { idempotency_key: flow.newKey(), amount_cents: cents, tender, reason });
   return { amount_cents: cents, tender };
 }
@@ -394,7 +394,7 @@ export async function runUnapply(flow: UnapplyFlow): Promise<number> {
   if (allocation === undefined) throw new MenuCancel();
   const reason = await flow.menu.input(PROMPT_UNAPPLY_REASON);
   const summary = `Un-apply ${formatCents(allocation.amount_cents)} from ${describedProcedure(allocation)}`;
-  await confirmWith(flow, { id: POST, label: summary, glyph: 'check' }, summary);
+  await confirmWith(flow, { id: POST, label: 'Un-apply payment', glyph: 'check' }, summary);
   await flow.unapply(allocationId, { idempotency_key: flow.newKey(), reason });
   return allocation.amount_cents;
 }
@@ -411,7 +411,7 @@ export async function runApplyCredit(flow: ApplyCreditFlow): Promise<number> {
   const offered = flow.ledger.applicable_credit_cents;
   if (offered <= 0) throw new LedgerRefused(NO_CREDIT_TO_APPLY);
   const question = `Apply ${formatCents(offered)} of credit to the oldest charges?`;
-  await confirmWith(flow, { id: POST, label: question, glyph: 'check' }, question);
+  await confirmWith(flow, { id: POST, label: 'Apply credit', glyph: 'check' }, question);
   const applied = await flow.apply({ idempotency_key: flow.newKey() });
   return applied.applied_cents;
 }
@@ -441,7 +441,7 @@ export async function runReverse(flow: ReverseFlow): Promise<LedgerRowPayload> {
   if (row === null) throw new LedgerRefused(SELECT_A_ROW_FIRST);
   if (!reversibleRow(row)) throw new LedgerRefused(NOT_REVERSIBLE);
   const summary = `Reverse the ${dateOf(row)} ${kindWord(row.kind)} of ${formatCents(row.entry_total_cents)}`;
-  await confirmWith(flow, { id: POST, label: summary, glyph: 'check' }, summary);
+  await confirmWith(flow, { id: POST, label: 'Reverse entry', glyph: 'check' }, summary);
   await flow.reverse(row.entry_id, { idempotency_key: flow.newKey() });
   return row;
 }
@@ -540,7 +540,7 @@ export async function runSetUpPaymentPlan(flow: SetUpPaymentPlanFlow): Promise<S
   if (firstMonthlyOn === null) throw new MenuCancel();
   const downPart = downCents > 0 ? `${formatCents(downCents)} down, ` : '';
   const summary = `Set up ${formatCents(totalCents)} plan: ${downPart}${monthlyCount} × ${formatCents(monthlyCents)} monthly from ${shortDate(firstMonthlyOn)}`;
-  await confirmWith(flow, { id: POST, label: summary, glyph: 'check' }, summary);
+  await confirmWith(flow, { id: POST, label: 'Set up payment plan', glyph: 'check' }, summary);
   const body: SetUpPaymentPlanRequest = {
     idempotency_key: flow.newKey(),
     total_cents: totalCents,
@@ -559,7 +559,7 @@ export async function runEndPaymentPlan(flow: EndPaymentPlanFlow): Promise<strin
   if (plan === null || !plan.allowed_actions.includes('end')) throw new LedgerRefused(NO_OPEN_PLAN);
   const reason = (await flow.menu.input(PROMPT_END_PLAN_REASON)).trim();
   const summary = `End ${formatCents(plan.total_cents)} payment plan`;
-  await confirmWith(flow, { id: POST, label: summary, glyph: 'x' }, summary);
+  await confirmWith(flow, { id: POST, label: 'End payment plan', glyph: 'x' }, summary);
   await flow.end(plan.id, { idempotency_key: flow.newKey(), reason });
   return plan.id;
 }

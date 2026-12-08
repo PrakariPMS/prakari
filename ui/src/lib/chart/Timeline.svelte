@@ -31,7 +31,7 @@
     onclick={() => onchoose(stop.date)}
   >
     <span class="mark" aria-hidden="true"></span>
-    <span class="mono date">{shortDate(stop.date)}</span>
+    <span class="tnum date">{shortDate(stop.date)}</span>
     {#if stop.pinned}
       <span class="pin">Today</span>
     {/if}
@@ -90,10 +90,8 @@
 
   .pin {
     margin-left: auto;
-    font-size: 10px;
-    font-weight: 700;
-    letter-spacing: 0.04em;
-    text-transform: uppercase;
+    font-size: var(--text-xs);
+    font-weight: 600;
     color: var(--accent-ink);
   }
 </style>

@@ -1118,16 +1118,8 @@ pub(crate) fn record_report_export(
     Ok(export_id)
 }
 
-fn json_array_text(db: &Db, items: &[String]) -> rusqlite::Result<String> {
-    if items.is_empty() {
-        return Ok("[]".to_string());
-    }
-    let placeholders = vec!["?"; items.len()].join(", ");
-    db.conn().query_row(
-        &format!("SELECT json_array({placeholders})"),
-        rusqlite::params_from_iter(items),
-        |row| row.get(0),
-    )
+fn json_array_text(_db: &Db, items: &[String]) -> rusqlite::Result<String> {
+    crate::db::to_json(items)
 }
 
 pub fn stored_command_id(

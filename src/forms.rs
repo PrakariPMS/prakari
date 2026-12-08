@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use chrono::{NaiveDate, NaiveDateTime};
-use rusqlite::{OptionalExtension, params, params_from_iter};
+use rusqlite::{OptionalExtension, params};
 
 use crate::commands::{self, Command, CommandError, CommandRequest, ReadTarget, Reader};
 use crate::dates::{SqlDate, SqlInstant, date_text, instant_text};
@@ -371,39 +371,30 @@ pub(crate) fn missing_forms_counts_by_patient(
     if patient_ids.is_empty() {
         return Ok(BTreeMap::new());
     }
-    let placeholders = (4..4 + patient_ids.len())
-        .map(|index| format!("?{index}"))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let mut statement = db.conn().prepare(&format!(
+    let ids_json = crate::db::to_json(patient_ids)?;
+    let rows = db.query_cached_all(
         "SELECT form_signature.patient_id, COUNT(DISTINCT form_signature.form_type) \
          FROM form_signature \
          LEFT JOIN document ON document.id = form_signature.document_id \
          WHERE (form_signature.status = ?1 \
                 OR (form_signature.status = ?2 AND document.status = ?3)) \
-           AND form_signature.patient_id IN ({placeholders}) \
-         GROUP BY form_signature.patient_id"
-    ))?;
-    let mut values: Vec<rusqlite::types::Value> = vec![
-        DECLINED_STATUS.to_string().into(),
-        ON_FILE_STATUS.to_string().into(),
-        documents::REGISTERED_STATUS.to_string().into(),
-    ];
-    values.extend(
-        patient_ids
-            .iter()
-            .cloned()
-            .map(rusqlite::types::Value::from),
-    );
-    let satisfied: BTreeMap<String, u8> = statement
-        .query_map(params_from_iter(values), |row| {
+           AND form_signature.patient_id IN (SELECT value FROM json_each(?4)) \
+         GROUP BY form_signature.patient_id",
+        params![
+            DECLINED_STATUS,
+            ON_FILE_STATUS,
+            documents::REGISTERED_STATUS,
+            ids_json
+        ],
+        |row| {
             let count: i64 = row.get(1)?;
             Ok((
                 row.get::<_, String>(0)?,
                 count.clamp(0, i64::from(REQUIRED_FORM_COUNT)) as u8,
             ))
-        })?
-        .collect::<rusqlite::Result<_>>()?;
+        },
+    )?;
+    let satisfied: BTreeMap<String, u8> = rows.into_iter().collect();
     Ok(patient_ids
         .iter()
         .map(|id| {

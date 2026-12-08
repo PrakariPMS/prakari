@@ -192,6 +192,6 @@ test('dental assistant sees prescription write dimmed naming note.sign while ann
 
   await pressSequence(page, ['Control+k', 'r', 'z']);
   await expect(page.getByTestId('menu-row-record.prescription.write')).toHaveClass(/dimmed/);
-  await expect(page.getByTestId('menu-row-record.prescription.write')).toContainText('Needs note.sign');
+  await expect(page.getByTestId('menu-row-record.prescription.write')).toContainText('Needs note signing access');
   await expect(page.getByTestId('menu-row-record.prescription.annotate')).not.toHaveClass(/dimmed/);
 });

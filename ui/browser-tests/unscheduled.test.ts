@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { after, beforeEach, it } from 'node:test';
 
 import type { AppointmentPayload, CancelledVisitPayload } from '../src/lib/api/types.ts';
+import { clock, meridiem, shortDate } from '../src/lib/time.ts';
 import { waitForFetch } from './appointment-undo.ts';
 import { Browser, expectLocator as expect, guard } from './browser.ts';
 import { pageJson, signIn } from './chart.ts';
@@ -94,7 +95,7 @@ keyboardTest('a cancelled visit appears in Unscheduled and rebooking it by keys 
   const cancelled = await cancelWithKeys();
   const row = unscheduledRow(cancelled.appointment_id);
   await expect(row).toContainText(cancelled.patient_name);
-  await expect(row).toContainText('cancelled');
+  await expect(row).toContainText('Cancelled');
   await expect(row).toHaveAttribute('data-rebook', 'true');
   const cursor = await page.fetchCursor();
   await chooseUnscheduledRow(cancelled.appointment_id);
@@ -205,7 +206,7 @@ keyboardTest('a cancelled visit whose allowed actions leave out rebook is not of
   await page.reload();
   const row = unscheduledRow(UNTYPED_ROW.appointment_id);
   await expect(row).toContainText('Una Untyped');
-  await expect(row).toContainText('no-show');
+  await expect(row).toContainText('No-show');
   await expect(row).toHaveAttribute('data-rebook', 'false');
   const cursor = await page.fetchCursor();
   await page.startKeyboardOnly();
@@ -258,10 +259,9 @@ it('the rail queue button filters the grid and clicking it again restores every 
 });
 
 function unscheduledText(visit: AppointmentPayload, reason?: string): string {
-  const day = visit.starts_local.split('T')[0] ?? '';
-  const clock = visit.starts_local.split('T')[1] ?? '';
-  const time = clock.split(':').slice(0, 2).join(':');
-  const label = `${visit.patient_name} · ${day} ${time} · cancelled`;
+  const day = shortDate(visit.starts_local.slice(0, 10)).replace(/, \d{4}$/, '');
+  const minutes = Number(visit.starts_local.slice(11, 13)) * 60 + Number(visit.starts_local.slice(14, 16));
+  const label = `${visit.patient_name} · ${day}, ${clock(minutes)} ${meridiem(minutes)} · Cancelled`;
   return reason === undefined ? label : `${label} · ${reason}`;
 }
 

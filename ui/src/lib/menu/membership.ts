@@ -6,6 +6,7 @@ import type {
   PatientMembershipPayload,
 } from '../api/types.ts';
 import { shortDate } from '../time.ts';
+import { needsPermission } from '../labels.ts';
 import { MenuCancel } from './controller.ts';
 import { formatCents } from './ledger.ts';
 import type { SelectOption } from './model.ts';
@@ -23,7 +24,7 @@ export const PROMPT_RENEW_MEMBERSHIP = 'Renew membership';
 export const COVERAGE_IN_FORCE =
   'This patient has coverage in force. A membership plan is for a patient without insurance.';
 export const NO_MEMBERSHIP_PLANS = 'No membership plans are set up.';
-export const NEEDS_MONEY_CHARGE = 'Needs money.charge';
+export const NEEDS_MONEY_CHARGE = needsPermission('money.charge');
 
 const CONFIRM = 'confirm';
 

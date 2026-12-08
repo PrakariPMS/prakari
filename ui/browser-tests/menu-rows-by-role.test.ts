@@ -9,17 +9,17 @@ import { bindKeyboardTests, pressSequence, typeIntoFocused, untilRequestsSettle 
 import { internalError } from './stubs.ts';
 
 const CHART_VIEW_REFUSAL =
-  'Needs chart.view. Dental assistant, Dentist, Expanded-function hygienist or EFDA, Hygienist or Owner can do this.';
+  'Needs chart access. Dental assistant, Dentist, Expanded-function hygienist or EFDA, Hygienist or Owner can do this.';
 const PATIENT_VIEW_REFUSAL =
-  'Needs patient.view. Agent read-only, Billing, Dental assistant, Dentist, Expanded-function hygienist or EFDA, Front desk, Hygienist, Office manager or Owner can do this.';
+  'Needs patient viewing access. Agent read-only, Billing, Dental assistant, Dentist, Expanded-function hygienist or EFDA, Front desk, Hygienist, Office manager or Owner can do this.';
 const SCHEDULE_VIEW_REFUSAL =
-  'Needs schedule.view. Agent read-only, Billing, Dental assistant, Dentist, Expanded-function hygienist or EFDA, Front desk, Hygienist, Office manager or Owner can do this.';
+  'Needs schedule access. Agent read-only, Billing, Dental assistant, Dentist, Expanded-function hygienist or EFDA, Front desk, Hygienist, Office manager or Owner can do this.';
 const CLAIM_VIEW_REFUSAL =
-  'Needs claim.view. Billing, Dentist, Front desk, Office manager or Owner can do this.';
-const REPORT_PRODUCTION_REFUSAL = 'Needs report.production. Office manager or Owner can do this.';
-const REPORT_FINANCIAL_REFUSAL = 'Needs report.financial. Billing, Office manager or Owner can do this.';
-const MONEY_DEPOSIT_REFUSAL = 'Needs money.deposit. Office manager can do this.';
-const MONEY_CLOSE_REFUSAL = 'Needs money.close_period. Office manager or Owner can do this.';
+  'Needs claims viewing access. Billing, Dentist, Front desk, Office manager or Owner can do this.';
+const REPORT_PRODUCTION_REFUSAL = 'Needs production report access. Office manager or Owner can do this.';
+const REPORT_FINANCIAL_REFUSAL = 'Needs financial report access. Billing, Office manager or Owner can do this.';
+const MONEY_DEPOSIT_REFUSAL = 'Needs deposit recording access. Office manager can do this.';
+const MONEY_CLOSE_REFUSAL = 'Needs period close access. Office manager or Owner can do this.';
 const NO_REPORTS = 'No reports are available to you.';
 const NO_WORKLISTS = 'No worklist reports are available.';
 const UNCONFIRMED_ENTRY = {
@@ -149,7 +149,7 @@ test('stock front desk patient chart row is dimmed with its reason and pressing 
   const chartRow = page.getByTestId('menu-row-patient.chart');
   await expect(chartRow).toBeVisible();
   await expect(chartRow).toHaveClass(/dimmed/);
-  await expect(chartRow).toContainText('Needs chart.view');
+  await expect(chartRow).toContainText('Needs chart access');
 
   const cursor = await page.fetchCursor();
   await page.press('c');
@@ -172,15 +172,15 @@ test('technical support day end rows are dimmed with their reasons and pressing 
   const reopenRow = page.getByTestId('menu-row-dayend.reopen');
   const closeHistoryRow = page.getByTestId('menu-row-dayend.close_history');
   await expect(sheetRow).toHaveClass(/dimmed/);
-  await expect(sheetRow).toContainText('Needs report.production');
+  await expect(sheetRow).toContainText('Needs production report access');
   await expect(depositRow).toHaveClass(/dimmed/);
-  await expect(depositRow).toContainText('Needs money.deposit');
+  await expect(depositRow).toContainText('Needs deposit recording access');
   await expect(closeRow).toHaveClass(/dimmed/);
-  await expect(closeRow).toContainText('Needs money.close_period');
+  await expect(closeRow).toContainText('Needs period close access');
   await expect(reopenRow).toHaveClass(/dimmed/);
-  await expect(reopenRow).toContainText('Needs money.close_period');
+  await expect(reopenRow).toContainText('Needs period close access');
   await expect(closeHistoryRow).toHaveClass(/dimmed/);
-  await expect(closeHistoryRow).toContainText('Needs report.financial');
+  await expect(closeHistoryRow).toContainText('Needs financial report access');
 
   const menu = page.getByRole('dialog', { name: 'Command menu' });
   const checks: Array<[string, string]> = [
@@ -212,7 +212,7 @@ test('slash and Find patient row refuse cleanly with Needs patient.view and send
   await expect(page.getByTestId('menu-title')).toHaveText('Schedule');
   await expect(menu.getByRole('status')).toHaveText(PATIENT_VIEW_REFUSAL);
   await expect(page.getByTestId('menu-row-find')).toHaveClass(/dimmed/);
-  await expect(page.getByTestId('menu-row-find')).toContainText('Needs patient.view');
+  await expect(page.getByTestId('menu-row-find')).toContainText('Needs patient viewing access');
   assert.deepEqual(apiFetchesAfter(await page.fetchLog(), cursor), []);
 
   const menuCursor = await page.fetchCursor();
@@ -247,9 +247,9 @@ test('technical support sees reports and worklists disabled, and schedule and re
   await page.press('g');
   const menu = page.getByRole('dialog', { name: 'Command menu' });
   await expect(page.getByTestId('menu-row-goto.schedule')).toHaveClass(/dimmed/);
-  await expect(page.getByTestId('menu-row-goto.schedule')).toContainText('Needs schedule.view');
+  await expect(page.getByTestId('menu-row-goto.schedule')).toContainText('Needs schedule access');
   await expect(page.getByTestId('menu-row-goto.recall')).toHaveClass(/dimmed/);
-  await expect(page.getByTestId('menu-row-goto.recall')).toContainText('Needs schedule.view');
+  await expect(page.getByTestId('menu-row-goto.recall')).toContainText('Needs schedule access');
   const worklistsRow = page.getByTestId('menu-row-goto.worklists');
   await expect(worklistsRow).toHaveClass(/disabled/);
   await expect(worklistsRow).toHaveAttribute('disabled', '');
@@ -334,7 +334,7 @@ test('outside accountant sees patient schedule dimmed with Needs schedule.view, 
 
   const menu = page.getByRole('dialog', { name: 'Command menu' });
   await expect(page.getByTestId('menu-row-patient.schedule')).toHaveClass(/dimmed/);
-  await expect(page.getByTestId('menu-row-patient.schedule')).toContainText('Needs schedule.view');
+  await expect(page.getByTestId('menu-row-patient.schedule')).toContainText('Needs schedule access');
   await expect(page.getByTestId('menu-row-patient.next')).toHaveCount(0);
 
   const scheduleCursor = await page.fetchCursor();

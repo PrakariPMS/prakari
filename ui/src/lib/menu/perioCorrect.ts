@@ -77,7 +77,7 @@ export async function runPerioExamError(flow: PerioCorrectFlow): Promise<void> {
   const exam = flow.exam();
   if (exam === null) throw new NoteRefused(NO_PERIO_EXAM_TO_MARK);
   if (!exam.allowed_actions.includes('entered_in_error')) {
-    throw new NoteRefused(exam.enter_in_error_refusal ?? exam.status);
+    throw new NoteRefused(exam.enter_in_error_refusal ?? 'This perio exam cannot be marked entered in error.');
   }
   const reason = await reasonFor(flow);
   const day = recallDay(exam.exam_on, flow.today());

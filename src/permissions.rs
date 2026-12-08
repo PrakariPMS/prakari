@@ -1333,9 +1333,11 @@ pub fn office_permissions(
 }
 
 fn office_is_known(db: &Db, office_id: &str) -> rusqlite::Result<bool> {
-    Ok(db
+    let mut statement = db
         .conn()
-        .query_row("SELECT 1 FROM office WHERE id = ?1", [office_id], |_| Ok(1))
+        .prepare_cached("SELECT 1 FROM office WHERE id = ?1")?;
+    Ok(statement
+        .query_row([office_id], |_| Ok(1))
         .optional()?
         .is_some())
 }
@@ -1345,17 +1347,13 @@ fn effective_permissions(
     user_id: &str,
     office_id: &str,
 ) -> rusqlite::Result<BTreeSet<Permission>> {
-    let mut held = BTreeSet::new();
-    for permission in Permission::ALL {
-        let access = Access {
-            permission,
-            office_id: Some(office_id),
-        };
-        if would_permit(db, user_id, &access)? {
-            held.insert(permission);
-        }
-    }
-    Ok(held)
+    let holdings = holdings(db, user_id, |permission, assigned_office| {
+        assignment_covers(permission, assigned_office, Some(office_id))
+    })?;
+    Ok(Permission::ALL
+        .into_iter()
+        .filter(|&permission| holdings.satisfies(permission))
+        .collect())
 }
 
 fn permission_holders(db: &Db) -> rusqlite::Result<BTreeMap<String, Vec<String>>> {
@@ -1363,7 +1361,7 @@ fn permission_holders(db: &Db) -> rusqlite::Result<BTreeMap<String, Vec<String>>
         .into_iter()
         .map(|permission| (permission.as_str().to_string(), BTreeSet::new()))
         .collect();
-    let mut statement = db.conn().prepare(
+    let mut statement = db.conn().prepare_cached(
         "SELECT role_permission.permission, role.name \
          FROM role \
          JOIN role_permission ON role_permission.role_id = role.id \
@@ -1459,8 +1457,9 @@ impl Authorship {
             return Ok(false);
         }
         for office_id in &self.office_ids {
-            let entered_on = local_time::local_date_at(db, office_id, self.recorded_at)?;
-            if entered_on != local_time::local_today(db, office_id)? {
+            let zone = local_time::building_zone(db, office_id)?;
+            let entered_on = local_time::date_in_zone(zone, self.recorded_at);
+            if entered_on != local_time::today_for_zone(db, zone) {
                 return Ok(false);
             }
         }
@@ -1501,18 +1500,16 @@ fn authorships(db: &Db, original: Original) -> rusqlite::Result<Vec<Option<Autho
 }
 
 fn journal_authorship(db: &Db, entry_id: &str) -> rusqlite::Result<Option<Authorship>> {
-    let entry: Option<(String, SqlInstant)> = db
+    let mut entry_stmt = db
         .conn()
-        .query_row(
-            "SELECT entered_by, entered_at FROM journal_entry WHERE id = ?1",
-            [entry_id],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
+        .prepare_cached("SELECT entered_by, entered_at FROM journal_entry WHERE id = ?1")?;
+    let entry: Option<(String, SqlInstant)> = entry_stmt
+        .query_row([entry_id], |row| Ok((row.get(0)?, row.get(1)?)))
         .optional()?;
     let Some((user_id, entered_at)) = entry else {
         return Ok(None);
     };
-    let mut statement = db.conn().prepare(
+    let mut statement = db.conn().prepare_cached(
         "SELECT DISTINCT office_id FROM journal_line WHERE entry_id = ?1 ORDER BY office_id",
     )?;
     let office_ids = statement
@@ -1530,21 +1527,44 @@ pub(crate) fn offices_permitting(
     user_id: &str,
     permission: Permission,
 ) -> rusqlite::Result<BTreeSet<String>> {
-    let mut statement = db.conn().prepare("SELECT id FROM office ORDER BY id")?;
+    if users::is_deactivated(db, user_id)? {
+        return Ok(BTreeSet::new());
+    }
+    let mut statement = db
+        .conn()
+        .prepare_cached("SELECT id FROM office ORDER BY id")?;
     let offices = statement
         .query_map([], |row| row.get::<_, String>(0))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    let mut held = BTreeSet::new();
-    for office_id in offices {
-        let access = Access {
-            permission,
-            office_id: Some(&office_id),
-        };
-        if permits(db, user_id, &access)? {
-            held.insert(office_id);
+    let assigned = assigned_permissions(db, user_id)?;
+    let overrides = unexpired_overrides(db, user_id)?;
+    let mut override_granted = BTreeSet::new();
+    let mut denied = BTreeSet::new();
+    for (override_perm, effect) in overrides {
+        match effect {
+            OverrideEffect::Grant => override_granted.extend([override_perm]),
+            OverrideEffect::Deny => denied.extend([override_perm]),
         }
     }
-    Ok(held)
+    Ok(offices
+        .into_iter()
+        .filter(|office_id| {
+            let mut granted = override_granted.clone();
+            granted.extend(
+                assigned
+                    .iter()
+                    .filter(|(perm, assigned_office)| {
+                        assignment_covers(*perm, assigned_office.as_deref(), Some(office_id))
+                    })
+                    .map(|(perm, _)| *perm),
+            );
+            Holdings {
+                granted,
+                denied: denied.clone(),
+            }
+            .satisfies(permission)
+        })
+        .collect())
 }
 
 pub(crate) fn patient_visible_in_offices(
@@ -1616,7 +1636,7 @@ struct AssignmentGrant {
 
 fn assignment_grants(db: &Db, user_id: &str) -> rusqlite::Result<Vec<AssignmentGrant>> {
     let today = SqlDate(local_time::the_practice_today(db)?);
-    let mut statement = db.conn().prepare(
+    let mut statement = db.conn().prepare_cached(
         "SELECT role_permission.permission, user_role.office_id, role.id, role.name \
          FROM user_role \
          JOIN role ON role.id = user_role.role_id \
@@ -1697,7 +1717,7 @@ fn unexpired_overrides(
     db: &Db,
     user_id: &str,
 ) -> rusqlite::Result<Vec<(Permission, OverrideEffect)>> {
-    let mut statement = db.conn().prepare(
+    let mut statement = db.conn().prepare_cached(
         "SELECT permission, effect FROM user_override \
          WHERE user_id = ?1 AND (expires_at IS NULL OR ?2 < expires_at)",
     )?;

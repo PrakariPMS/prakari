@@ -320,9 +320,9 @@ test('a billing user without chart view breaks glass for the selected visit and 
   const chart = page.getByTestId('menu-row-goto.chart');
   await expect(chart).toBeVisible();
   await expect(chart).toHaveClass(/dimmed/);
-  await expect(chart).toContainText('Needs chart.view');
+  await expect(chart).toContainText('Needs chart access');
   await page.press('c');
-  await expect(menu(page).getByRole('status')).toContainText('Needs chart.view');
+  await expect(menu(page).getByRole('status')).toContainText('Needs chart access');
   const glass = page.getByTestId('menu-row-break-glass');
   await expect(glass).toBeVisible();
   await expect(glass).toContainText('Break glass');
@@ -339,7 +339,7 @@ test('a billing user without chart view breaks glass for the selected visit and 
   await expect(page.getByTestId('appointment-toast-undo')).toHaveCount(0);
   await expect(chart).toBeVisible();
   await expect(chart).not.toHaveClass(/dimmed/);
-  await expect(chart).not.toContainText('Needs chart.view');
+  await expect(chart).not.toContainText('Needs chart access');
 });
 
 test('control space o 6 highlights 60 minute gaps and the pill removes them', async ({ page }) => {

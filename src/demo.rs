@@ -1007,32 +1007,37 @@ fn seed_migrated_patient_and_consent(
         office_id: None,
     };
     let procedure_id = new_ulid(db)?;
-    let payload: String = db.conn().query_row(
-        "SELECT json_object( \
-           'procedure_code_id', ?1, \
-           'code_edition', ?2, \
-           'service_date', ?3, \
-           'provider_id', ?4, \
-           'office_id', ?5, \
-           'fee_cents', NULL, \
-           'material', 'composite', \
-           'alloy', NULL, \
-           'plan_item_id', NULL, \
-           'target', json_object( \
-             'numbering_system', 'universal', \
-             'tooth', '19', \
-             'surfaces', 'MO', \
-             'region_kind', NULL, \
-             'region', NULL))",
-        params![
-            COMPOSITE_CODE,
-            edition_text,
-            date_text(historical_date),
-            DENTIST_ID,
-            DEMO_OFFICE_ID,
-        ],
-        |row| row.get(0),
-    )?;
+    #[derive(serde::Serialize)]
+    struct HistoricalProcedurePayload<'a> {
+        procedure_code_id: &'a str,
+        code_edition: &'a str,
+        service_date: String,
+        provider_id: &'a str,
+        office_id: &'a str,
+        fee_cents: Option<i64>,
+        material: &'a str,
+        alloy: Option<&'a str>,
+        plan_item_id: Option<&'a str>,
+        target: AnatomicalTargetInput<'a>,
+    }
+    let payload = crate::db::to_json(&HistoricalProcedurePayload {
+        procedure_code_id: COMPOSITE_CODE,
+        code_edition: &edition_text,
+        service_date: date_text(historical_date),
+        provider_id: DENTIST_ID,
+        office_id: DEMO_OFFICE_ID,
+        fee_cents: None,
+        material: "composite",
+        alloy: None,
+        plan_item_id: None,
+        target: AnatomicalTargetInput {
+            numbering_system: Some("universal"),
+            tooth: Some("19"),
+            surfaces: Some("MO"),
+            region_kind: None,
+            region: None,
+        },
+    })?;
     let proc_req = CommandRequest {
         user_id: OWNER_USER_ID,
         idempotency_key: "demo-migrated-historical-procedure",
@@ -1834,19 +1839,27 @@ fn seed_reactivation_radiograph(
         Some(patient_id),
         |db, command_id| {
             let document_id = new_ulid(db)?;
-            let payload: String = db.conn().query_row(
-                "SELECT json_object('relative_path', ?1, 'checksum', ?2, 'kind', ?3, \
-                                    'media_type', ?4, 'teeth', json('[]'), \
-                                    'procedure_id', NULL, 'provider_id', NULL, 'acquired_on', ?5)",
-                params![
-                    relative_path,
-                    sha256_hex(DEMO_RADIOGRAPH_BYTES),
-                    DocumentKind::Radiograph.as_str(),
-                    REACTIVATION_RADIOGRAPH_MEDIA_TYPE,
-                    date_text(acquired_on),
-                ],
-                |row| row.get(0),
-            )?;
+            #[derive(serde::Serialize)]
+            struct DemoDocumentPayload<'a> {
+                relative_path: &'a str,
+                checksum: String,
+                kind: &'a str,
+                media_type: &'a str,
+                teeth: [&'a str; 0],
+                procedure_id: Option<&'a str>,
+                provider_id: Option<&'a str>,
+                acquired_on: String,
+            }
+            let payload = crate::db::to_json(&DemoDocumentPayload {
+                relative_path: &relative_path,
+                checksum: sha256_hex(DEMO_RADIOGRAPH_BYTES),
+                kind: DocumentKind::Radiograph.as_str(),
+                media_type: REACTIVATION_RADIOGRAPH_MEDIA_TYPE,
+                teeth: [],
+                procedure_id: None,
+                provider_id: None,
+                acquired_on: date_text(acquired_on),
+            })?;
             chart_events::append_event(
                 db,
                 command_id,

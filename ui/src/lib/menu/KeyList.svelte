@@ -232,10 +232,8 @@
 
   h3 {
     margin: 16px 0 4px;
-    font-size: 12px;
-    font-weight: 650;
-    letter-spacing: 0.06em;
-    text-transform: uppercase;
+    font-size: var(--text-base);
+    font-weight: 600;
     color: var(--muted);
   }
 

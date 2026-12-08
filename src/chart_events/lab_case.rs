@@ -173,11 +173,18 @@ fn sent(
     )
 }
 
-fn payload_items(db: &Db, payload: &str) -> rusqlite::Result<Vec<String>> {
-    db.conn()
-        .prepare("SELECT value FROM json_each(?1, '$.plan_item_ids') ORDER BY key")?
-        .query_map([payload], |row| row.get(0))?
-        .collect()
+fn payload_items(_db: &Db, payload: &str) -> rusqlite::Result<Vec<String>> {
+    let value: serde_json::Value = crate::db::from_json(payload)?;
+    match value.get("plan_item_ids") {
+        Some(items) => serde_json::from_value(items.clone()).map_err(|failure| {
+            rusqlite::Error::FromSqlConversionFailure(
+                0,
+                rusqlite::types::Type::Text,
+                Box::new(failure),
+            )
+        }),
+        None => Ok(Vec::new()),
+    }
 }
 
 fn office_day(db: &Db, event: &StoredEvent) -> rusqlite::Result<NaiveDate> {

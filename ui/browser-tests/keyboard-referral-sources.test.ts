@@ -305,7 +305,7 @@ test('the hygienist without patient.edit sees p a dimmed naming it and nothing i
   const cursor = await page.fetchCursor();
   await pressSequence(page, ['Control+Space', 'p']);
   await expect(page.getByTestId('menu-row-patient.referral')).toHaveClass(/dimmed/);
-  await expect(page.getByTestId('menu-row-patient.referral')).toContainText('Needs patient.edit');
+  await expect(page.getByTestId('menu-row-patient.referral')).toContainText('Needs patient editing access');
   await page.press('a');
   await expect(menuTitle()).toHaveText('Patient');
   assert.equal(await requestsSince(cursor, '/referral'), 0);
@@ -318,7 +318,7 @@ test('the front desk without setup.catalog sees s r dimmed naming it and nothing
   const cursor = await page.fetchCursor();
   await pressSequence(page, ['Control+Space', 's']);
   await expect(page.getByTestId('menu-row-setup.referral_sources')).toHaveClass(/dimmed/);
-  await expect(page.getByTestId('menu-row-setup.referral_sources')).toContainText('Needs setup.catalog');
+  await expect(page.getByTestId('menu-row-setup.referral_sources')).toContainText('Needs practice catalog setup access');
   await page.press('r');
   await expect(menuTitle()).toHaveText('Setup');
   assert.equal(await requestsSince(cursor, '/api/referral-sources'), 0);

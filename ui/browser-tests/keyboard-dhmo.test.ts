@@ -335,10 +335,10 @@ test('setup DHMO plan (s d) creates a DHMO plan with monthly capitation and is g
   const dhmoRow = page.getByTestId('menu-row-setup.dhmo_plan');
   await expect(dhmoRow).toBeVisible();
   await expect(dhmoRow).toHaveClass(/dimmed/);
-  await expect(dhmoRow).toContainText('Needs setup.catalog');
+  await expect(dhmoRow).toContainText('Needs practice catalog setup access');
   await page.press('d');
   await expect(page.getByRole('dialog', { name: 'Command menu' }).getByRole('status')).toContainText(
-    'Needs setup.catalog',
+    'Needs practice catalog setup access',
   );
   assert.deepEqual(
     (await page.fetchLog())

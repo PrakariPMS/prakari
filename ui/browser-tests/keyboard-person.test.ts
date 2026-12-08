@@ -246,7 +246,7 @@ test('p v is dimmed naming schedule.view when it is held only at another office 
   const cursor = await page.fetchCursor();
   await pressSequence(page, ['Control+k', 'p']);
   await expect(page.getByTestId('menu-row-patient.provider')).toHaveClass(/dimmed/);
-  await expect(page.getByTestId('menu-row-patient.provider')).toContainText('Needs schedule.view');
+  await expect(page.getByTestId('menu-row-patient.provider')).toContainText('Needs schedule access');
   await expect(page.getByTestId('menu-row-patient.update')).not.toHaveClass(/dimmed/);
   await page.press('v');
   await expect(page.getByTestId('menu-title')).toHaveText('Patient');
@@ -286,7 +286,7 @@ test('on the day book a user who holds patient.edit only at another office than 
     await expect(page.getByTestId(`menu-row-${row}`)).not.toHaveClass(/dimmed/);
   }
   await expect(page.getByTestId('menu-row-patient.provider')).toHaveClass(/dimmed/);
-  await expect(page.getByTestId('menu-row-patient.provider')).toContainText('Needs schedule.view');
+  await expect(page.getByTestId('menu-row-patient.provider')).toContainText('Needs schedule access');
   await page.press('u');
   await expectStep('Preferred name');
   await page.press('Escape');

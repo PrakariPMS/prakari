@@ -650,13 +650,8 @@ fn load_radiographs(
     Ok(result)
 }
 
-fn json_string_array(db: &Db, json_text: &str) -> rusqlite::Result<Vec<String>> {
-    let mut statement = db
-        .conn()
-        .prepare("SELECT value FROM json_each(?1) ORDER BY key")?;
-    statement
-        .query_map([json_text], |row| row.get(0))?
-        .collect()
+fn json_string_array(_db: &Db, json_text: &str) -> rusqlite::Result<Vec<String>> {
+    crate::db::from_json(json_text)
 }
 
 fn load_consents(db: &Db, patient_id: &str) -> rusqlite::Result<Vec<BundleConsent>> {

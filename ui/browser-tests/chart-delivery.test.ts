@@ -44,7 +44,7 @@ async function oneEntry(tooth: number): Promise<void> {
   await expect(page.getByTestId(`tooth-${tooth}`)).toContainText('MISS');
 }
 
-const NO_ANSWER_SEND = 'The server did not answer, so this entry may not be saved. Send it again.';
+const NO_ANSWER_SEND = 'Could not reach Prakari, so this entry may not be saved. Try again.';
 
 async function undoKey(): Promise<string> {
   const source = await page.evaluate(() => ({
@@ -55,11 +55,11 @@ async function undoKey(): Promise<string> {
 }
 
 async function serverErrorUndo(): Promise<string> {
-  return `The server had an error, so the undo may not have gone through. Press ${await undoKey()} to undo again.`;
+  return `Prakari ran into a problem, so the undo may not have gone through. Press ${await undoKey()} to try again.`;
 }
 
 const RELOAD_FAILED_SENTENCE =
-  'The chart could not be read again, so what it shows may be out of date. Reopen the chart to read it again.';
+  'Could not refresh the chart, so what it shows may be out of date. Reopen the chart to refresh it.';
 
 async function oneEntryGone(tooth: number): Promise<void> {
   assert.equal((await entries()).filter((entry) => entry.tooth === String(tooth) && entry.status !== 'undone').length, 0);
@@ -329,12 +329,12 @@ const FAILURES: Failure[] = [
     code: 'request_failed',
     apply: () => page.run(ABORT_COMMANDS_ROUTE).then(() => undefined),
     send: NO_ANSWER_SEND,
-    undo: async () => `The server did not answer, so the undo may not have gone through. Press ${await undoKey()} to undo again.`,
+    undo: async () => `Could not reach Prakari, so the undo may not have gone through. Press ${await undoKey()} to try again.`,
   },
   {
     code: 'internal',
     apply: () => stubCommands(500, 'internal'),
-    send: 'The server had an error, so this entry may not be saved. Send it again.',
+    send: 'Prakari ran into a problem, so this entry may not be saved. Try again.',
     undo: serverErrorUndo,
   },
   {
@@ -388,7 +388,7 @@ test('sending a failed line again posts with the same key, records it once and c
   const cursor = await page.fetchCursor();
   await enter(tooth);
   await expect(page.getByTestId('quick-line-error')).toHaveText(
-    'The server had an error, so this entry may not be saved. Send it again.',
+    'Prakari ran into a problem, so this entry may not be saved. Try again.',
   );
   await expect(page.getByTestId('quick-line')).toHaveValue(`m ${tooth}`);
   await clearStubs();

@@ -15,7 +15,7 @@ const BOOKED_PATIENT = 'Tobias Marchetti';
 const LOW_RISK_ADULT = 'Lowell Ahern';
 
 const PATIENT_EDIT_REFUSAL =
-  'Needs patient.edit. Billing, Dentist, Front desk or Office manager can do this.';
+  'Needs patient editing access. Billing, Dentist, Front desk or Office manager can do this.';
 
 const page = new Browser('prakari-keyboard-recall-plan', process.env.PRAKARI_DEMO_URL ?? '');
 
@@ -263,7 +263,7 @@ test('hygienist without patient.edit sees Recall plan dimmed naming patient.edit
   const row = page.getByTestId('menu-row-patient.recall_plan');
   await expect(row).toBeVisible();
   await expect(row).toHaveClass(/dimmed/);
-  await expect(row).toContainText('Needs patient.edit');
+  await expect(row).toContainText('Needs patient editing access');
 
   const cursor = await page.fetchCursor();
   await page.press('h');

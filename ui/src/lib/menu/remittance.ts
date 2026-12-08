@@ -93,7 +93,7 @@ async function requireText(flow: RemittanceFlow, prompt: string, initial: string
 
 async function postEobProposal(flow: RemittanceFlow, proposal: RemittanceProposalPayload, outcome: OutcomeOf<'eob'>): Promise<string> {
   const sentence = eobSentence(outcome);
-  await confirmWith(flow, { id: POST, label: sentence, glyph: 'check' }, sentence);
+  await confirmWith(flow, { id: POST, label: 'Post EOB', glyph: 'check' }, sentence);
   const posted = await postConfirmingDisplacement(
     {
       menu: flow.menu,
@@ -119,7 +119,7 @@ async function postDenialProposal(flow: RemittanceFlow, proposal: RemittanceProp
   const text = await requireText(flow, PROMPT_TEXT, outcome.text);
   const appealDueOn = await flow.menu.typed(PROMPT_APPEAL, { kind: 'date', today: flow.today });
   const sentence = `Payer denied${SEPARATOR}${code}${SEPARATOR}${text}${SEPARATOR}appeal by ${shortDate(appealDueOn)}`;
-  await confirmWith(flow, { id: POST, label: sentence, glyph: 'check' }, sentence);
+  await confirmWith(flow, { id: POST, label: 'Deny claim', glyph: 'check' }, sentence);
   await flow.deny(outcome.claim_id, { idempotency_key: proposal.idempotency_key, code, text, appeal_due_on: appealDueOn });
   return `Claim denied for ${proposal.patient_name}.`;
 }
@@ -132,7 +132,7 @@ async function postPredeterminationProposal(
 ): Promise<string> {
   const expiresOn = await flow.menu.typed(PROMPT_EXPIRES, { kind: 'date', today: flow.today });
   const sentence = predeterminationSentence(outcome);
-  await confirmWith(flow, { id: POST, label: sentence, glyph: 'check' }, sentence);
+  await confirmWith(flow, { id: POST, label: 'Record predetermination', glyph: 'check' }, sentence);
   await flow.recordPredetermination(patientId, {
     idempotency_key: proposal.idempotency_key,
     coverage_id: outcome.coverage_id,

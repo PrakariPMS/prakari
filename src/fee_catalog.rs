@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use chrono::NaiveDate;
 use rusqlite::{OptionalExtension, params};
 
@@ -624,11 +626,28 @@ fn load_provider_plan_networks(db: &Db) -> Result<ProviderPlanNetworks, CommandE
             ))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut network_stmt = db.conn().prepare(
+        "SELECT ppn.provider_id, ppn.insurance_plan_id, ppn.in_network \
+         FROM provider_plan_network ppn \
+         JOIN insurance_plan plan ON plan.id = ppn.insurance_plan_id \
+         WHERE plan.practice_id = ?1",
+    )?;
+    let network_overrides: BTreeMap<(String, String), bool> = network_stmt
+        .query_map([&practice_id], |row| {
+            Ok((
+                (row.get::<_, String>(0)?, row.get::<_, String>(1)?),
+                row.get::<_, i64>(2)? != 0,
+            ))
+        })?
+        .collect::<rusqlite::Result<BTreeMap<_, _>>>()?;
     let mut statuses = Vec::with_capacity(providers.len() * raw_plans.len());
     for provider in &providers {
         for (plan_id, _, _, allowed_schedule) in &raw_plans {
-            let in_network =
-                provider_is_in_network(db, &provider.id, plan_id, allowed_schedule.as_deref())?;
+            let in_network = allowed_schedule.is_some()
+                && network_overrides
+                    .get(&(provider.id.clone(), plan_id.clone()))
+                    .copied()
+                    .unwrap_or(true);
             statuses.push(ProviderPlanNetworkStatus {
                 provider_id: provider.id.clone(),
                 insurance_plan_id: plan_id.clone(),
@@ -666,14 +685,12 @@ pub(crate) fn provider_is_in_network(
     if provider_id == NO_PROVIDER {
         return Ok(true);
     }
-    let stored: Option<i64> = db
-        .conn()
-        .query_row(
-            "SELECT in_network FROM provider_plan_network \
-             WHERE provider_id = ?1 AND insurance_plan_id = ?2",
-            params![provider_id, insurance_plan_id],
-            |row| row.get(0),
-        )
+    let mut statement = db.conn().prepare_cached(
+        "SELECT in_network FROM provider_plan_network \
+         WHERE provider_id = ?1 AND insurance_plan_id = ?2",
+    )?;
+    let stored: Option<i64> = statement
+        .query_row(params![provider_id, insurance_plan_id], |row| row.get(0))
         .optional()?;
     Ok(stored.is_none_or(|flag| flag != 0))
 }
@@ -692,22 +709,23 @@ pub fn chosen_fee_schedule(
     provider_id: &str,
     service_date: NaiveDate,
 ) -> rusqlite::Result<Option<String>> {
-    let chosen: Option<Option<String>> = db
-        .conn()
+    let mut statement = db.conn().prepare_cached(
+        "SELECT COALESCE(chart.fee_schedule_override_id, \
+                (SELECT plan.fee_schedule_id FROM coverage \
+                 JOIN insurance_plan plan ON plan.id = coverage.insurance_plan_id \
+                 WHERE coverage.chart_id = chart.id AND coverage.ordinal = 'primary' \
+                   AND plan.plan_kind <> 'dhmo' \
+                   AND coverage.effective_from <= ?3 \
+                   AND (coverage.effective_to IS NULL OR ?3 < coverage.effective_to)), \
+                provider.fee_schedule_id, practice.default_fee_schedule_id) \
+         FROM chart \
+         JOIN patient ON patient.id = chart.patient_id \
+         JOIN practice ON practice.id = patient.practice_id \
+         LEFT JOIN provider ON provider.id = ?2 \
+         WHERE chart.id = ?1",
+    )?;
+    let chosen: Option<Option<String>> = statement
         .query_row(
-            "SELECT COALESCE(chart.fee_schedule_override_id, \
-                    (SELECT plan.fee_schedule_id FROM coverage \
-                     JOIN insurance_plan plan ON plan.id = coverage.insurance_plan_id \
-                     WHERE coverage.chart_id = chart.id AND coverage.ordinal = 'primary' \
-                       AND plan.plan_kind <> 'dhmo' \
-                       AND coverage.effective_from <= ?3 \
-                       AND (coverage.effective_to IS NULL OR ?3 < coverage.effective_to)), \
-                    provider.fee_schedule_id, practice.default_fee_schedule_id) \
-             FROM chart \
-             JOIN patient ON patient.id = chart.patient_id \
-             JOIN practice ON practice.id = patient.practice_id \
-             LEFT JOIN provider ON provider.id = ?2 \
-             WHERE chart.id = ?1",
             params![chart_id, provider_id, SqlDate(service_date)],
             |row| row.get(0),
         )
@@ -834,23 +852,23 @@ fn in_network_allowed_fee_cents(
     coverage_date: NaiveDate,
     fee_date: NaiveDate,
 ) -> rusqlite::Result<Option<i64>> {
-    let row: Option<(String, Option<String>)> = db
-        .conn()
-        .query_row(
-            "SELECT plan.id, plan.allowed_fee_schedule_id \
-             FROM chart \
-             JOIN coverage ON coverage.chart_id = chart.id \
-             JOIN insurance_plan plan ON plan.id = coverage.insurance_plan_id \
-             WHERE chart.id = ?1 \
-               AND chart.fee_schedule_override_id IS NULL \
-               AND plan.fee_schedule_id IS NULL \
-               AND plan.plan_kind <> 'dhmo' \
-               AND coverage.ordinal = 'primary' \
-               AND coverage.effective_from <= ?2 \
-               AND (coverage.effective_to IS NULL OR ?2 < coverage.effective_to)",
-            params![chart_id, SqlDate(coverage_date)],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
+    let mut statement = db.conn().prepare_cached(
+        "SELECT plan.id, plan.allowed_fee_schedule_id \
+         FROM chart \
+         JOIN coverage ON coverage.chart_id = chart.id \
+         JOIN insurance_plan plan ON plan.id = coverage.insurance_plan_id \
+         WHERE chart.id = ?1 \
+           AND chart.fee_schedule_override_id IS NULL \
+           AND plan.fee_schedule_id IS NULL \
+           AND plan.plan_kind <> 'dhmo' \
+           AND coverage.ordinal = 'primary' \
+           AND coverage.effective_from <= ?2 \
+           AND (coverage.effective_to IS NULL OR ?2 < coverage.effective_to)",
+    )?;
+    let row: Option<(String, Option<String>)> = statement
+        .query_row(params![chart_id, SqlDate(coverage_date)], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })
         .optional()?;
     let Some((plan_id, fallback_allowed)) = row else {
         return Ok(None);
@@ -906,13 +924,11 @@ pub fn find_fee_cents(
 }
 
 fn is_hidden(db: &Db, fee_schedule_id: &str) -> rusqlite::Result<bool> {
-    let is_hidden: Option<i64> = db
+    let mut statement = db
         .conn()
-        .query_row(
-            "SELECT is_hidden FROM fee_schedule WHERE id = ?1",
-            [fee_schedule_id],
-            |row| row.get(0),
-        )
+        .prepare_cached("SELECT is_hidden FROM fee_schedule WHERE id = ?1")?;
+    let is_hidden: Option<i64> = statement
+        .query_row([fee_schedule_id], |row| row.get(0))
         .optional()?;
     Ok(is_hidden != Some(0))
 }
@@ -925,12 +941,14 @@ fn latest_fee(
     provider_id: Option<&str>,
     service_date: NaiveDate,
 ) -> rusqlite::Result<Option<Option<i64>>> {
-    db.conn()
+    let mut statement = db.conn().prepare_cached(
+        "SELECT amount_cents FROM fee \
+         WHERE fee_schedule_id = ?1 AND procedure_code_id = ?2 \
+           AND office_id IS ?3 AND provider_id IS ?4 AND effective_from <= ?5 \
+         ORDER BY effective_from DESC LIMIT 1",
+    )?;
+    statement
         .query_row(
-            "SELECT amount_cents FROM fee \
-             WHERE fee_schedule_id = ?1 AND procedure_code_id = ?2 \
-               AND office_id IS ?3 AND provider_id IS ?4 AND effective_from <= ?5 \
-             ORDER BY effective_from DESC LIMIT 1",
             params![
                 fee_schedule_id,
                 procedure_code_id,

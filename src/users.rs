@@ -40,21 +40,23 @@ pub fn sign_in(db: &Db, user_id: &str) -> Result<User, SignInError> {
     if user_id == SYSTEM_USER_ID {
         return Err(SignInError::SystemUser);
     }
-    let user = db
+    let mut statement = db
         .conn()
-        .query_row(
-            "SELECT id, name FROM user WHERE id = ?1",
-            [user_id],
-            |row| {
-                Ok(User {
+        .prepare_cached("SELECT id, name, deactivation_state FROM user WHERE id = ?1")?;
+    let (user, state) = statement
+        .query_row([user_id], |row| {
+            let state = closed_list(row, 2, DEACTIVATION_STATE, DeactivationState::parse)?;
+            Ok((
+                User {
                     id: row.get(0)?,
                     name: row.get(1)?,
-                })
-            },
-        )
+                },
+                state,
+            ))
+        })
         .optional()?
         .ok_or(SignInError::UnknownUser)?;
-    if is_deactivated(db, user_id)? {
+    if state == DeactivationState::Deactivated {
         return Err(SignInError::Deactivated);
     }
     Ok(user)
@@ -77,13 +79,13 @@ pub fn list_staff(db: &Db, reader: &Reader) -> Result<Vec<User>, CommandError> {
 }
 
 pub(crate) fn is_deactivated(db: &Db, user_id: &str) -> rusqlite::Result<bool> {
-    Ok(db
+    let mut statement = db
         .conn()
-        .query_row(
-            "SELECT deactivation_state FROM user WHERE id = ?1",
-            [user_id],
-            |row| closed_list(row, 0, DEACTIVATION_STATE, DeactivationState::parse),
-        )
+        .prepare_cached("SELECT deactivation_state FROM user WHERE id = ?1")?;
+    Ok(statement
+        .query_row([user_id], |row| {
+            closed_list(row, 0, DEACTIVATION_STATE, DeactivationState::parse)
+        })
         .optional()?
         == Some(DeactivationState::Deactivated))
 }

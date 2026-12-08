@@ -551,7 +551,7 @@ async fn a_disconnected_request_still_audits_its_admitted_report() {
     waiting.await.unwrap();
     let mut response = Box::pin(world.get("/api/reports/production", &cookie));
     assert!(poll_fn(|cx| Poll::Ready(response.as_mut().poll(cx).is_pending())).await);
-    world.store.report_write(|_| ()).await.unwrap();
+    world.store.read_auth(true, |_| ()).await.unwrap();
     assert!(poll_fn(|cx| Poll::Ready(response.as_mut().poll(cx).is_pending())).await);
     drop(response);
     release.send(()).unwrap();

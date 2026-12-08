@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { auditTableLabel, integrationKindLabel } from './labels';
   import type { IntegrationPayload, OutboundMessagingStatusPayload } from './api/types';
 
   type Props = {
@@ -132,11 +133,11 @@
                 onclick={() => onhighlight(item.id)}
               >
                 <td data-field="name">{item.name}</td>
-                <td data-field="kind">{item.kind}</td>
+                <td data-field="kind">{integrationKindLabel(item.kind)}</td>
                 <td data-field="status">{labelFor(item.status)}</td>
-                <td data-field="last-success" class="mono">{item.last_success_at ?? 'Never'}</td>
+                <td data-field="last-success" class:mono={item.last_success_at !== null}>{item.last_success_at ?? 'Never'}</td>
                 <td data-field="alert-role">{item.alert_role_name}</td>
-                <td data-field="unsynced" class="mono">{item.unsynced_records.length}</td>
+                <td data-field="unsynced" class="tnum">{item.unsynced_records.length}</td>
                 <td class="actions">
                   {#if item.allowed_actions.includes('rerun')}
                     <button
@@ -214,8 +215,8 @@
           <table data-testid="integration-unsynced">
             <thead>
               <tr>
-                <th>Entity type</th>
-                <th>Entity ID</th>
+                <th>Record type</th>
+                <th>Record ID</th>
                 <th>Status</th>
                 <th>Attempts</th>
                 <th>Error</th>
@@ -224,10 +225,10 @@
             <tbody>
               {#each selected.unsynced_records as record (record.id)}
                 <tr data-testid="integration-unsynced-row" data-record-id={record.id} data-status={record.status}>
-                  <td data-field="entity-type" class="mono">{record.entity_type}</td>
+                  <td data-field="entity-type">{auditTableLabel(record.entity_type)}</td>
                   <td data-field="entity-id" class="mono">{record.entity_id}</td>
                   <td data-field="status">{labelFor(record.status)}</td>
-                  <td data-field="attempts" class="mono">{record.attempts}</td>
+                  <td data-field="attempts" class="tnum">{record.attempts}</td>
                   <td data-field="error">{record.error_message ?? '—'}</td>
                 </tr>
               {/each}
@@ -308,10 +309,9 @@
 
   h3 {
     margin: 4px 0 0;
-    font-size: var(--text-sm);
-    font-weight: 650;
+    font-size: var(--text-base);
+    font-weight: 600;
     color: var(--secondary);
-    text-transform: uppercase;
   }
 
   .muted {

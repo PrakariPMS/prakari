@@ -23,8 +23,8 @@ const { sessionFor, asUser, api, shownDate, liveLedger, patientWithCompleted, pa
 const REFUND_REASON = 'Patient paid twice';
 const UNAPPLY_REASON = 'Insurance pays this charge';
 const STALE_NOTICE =
-  'This card could not be read again after the last post, so what it shows is out of date. The next posting key reads it again and posts nothing.';
-const CARD_REREAD_TOAST = 'The card was read again. Nothing was posted.';
+  'This view could not refresh after your last change, so what it shows may be out of date. The next action refreshes it first without saving.';
+const CARD_REREAD_TOAST = 'Refreshed. No changes were saved.';
 
 async function creditedPatient(): Promise<{ patient: RegisteredPatientPayload; fee: number }> {
   const paid = await paidPatient();
@@ -180,7 +180,7 @@ test('r is dimmed naming money.refund for the front desk and no refund is sent',
   await page.press('r');
   const refund = page.getByTestId('menu-row-ledger.refund');
   await expect(refund).toHaveClass(/dimmed/);
-  await expect(refund).toContainText('Needs money.refund');
+  await expect(refund).toContainText('Needs refund access');
   await expect(page.getByTestId('menu-row-ledger.unapply')).not.toHaveClass(/dimmed/);
   await page.press('r');
   await expect(page.getByTestId('menu-title')).toHaveText('Ledger');
@@ -196,7 +196,7 @@ test('u is dimmed naming money.receive for the office manager and no un-apply is
   await page.press('u');
   const unapply = page.getByTestId('menu-row-ledger.unapply');
   await expect(unapply).toHaveClass(/dimmed/);
-  await expect(unapply).toContainText('Needs money.receive');
+  await expect(unapply).toContainText('Needs payment collection access');
   await page.press('u');
   await expect(page.getByTestId('menu-title')).toHaveText('Ledger');
   assert.deepEqual(await postsTo(cursor, /\/unapply$/), []);

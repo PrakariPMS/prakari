@@ -531,6 +531,12 @@ export type LabContactFlow = {
   record(outcome: LabCaseContactOutcomePayload): Promise<void>;
 };
 
+const LAB_CONTACT_OUTCOME_TEXT: Readonly<Record<LabCaseContactOutcomePayload, string>> = {
+  told: 'notified of lab delay',
+  left_message: 'left message about lab delay',
+  no_answer: 'no answer about lab delay',
+};
+
 export async function runLabPatientContact(flow: LabContactFlow): Promise<string> {
   const picked = await flow.menu.select(LAB_CONTACT_OPTIONS, {
     prompt: PROMPT_PATIENT_TOLD,
@@ -539,5 +545,5 @@ export async function runLabPatientContact(flow: LabContactFlow): Promise<string
   if (typeof picked !== 'string' || !(picked in LAB_CONTACT_LABELS)) throw new MenuCancel();
   const outcome = picked as LabCaseContactOutcomePayload;
   await flow.record(outcome);
-  return `Recorded ${LAB_CONTACT_LABELS[outcome].toLowerCase()} for ${flow.patientName}: lab late.`;
+  return `Recorded for ${flow.patientName}: ${LAB_CONTACT_OUTCOME_TEXT[outcome]}.`;
 }

@@ -83,21 +83,21 @@
             {#each phase.rows as row (row.id)}
               <tr data-testid="estimate-line" data-plan-item-id={row.id}>
                 <td data-column="procedure">{row.procedure}</td>
-                <td class="right mono" data-column="fee">{row.fee}</td>
-                <td class="right mono" data-column="allowed">{row.allowed}</td>
-                <td class="right mono" data-column="writeoff">{row.writeoff}</td>
-                <td class="right mono" data-column="insurer">{row.insurer}</td>
-                <td class="right mono" data-column="patient">{row.patient}</td>
+                <td class="right tnum" data-column="fee">{row.fee}</td>
+                <td class="right tnum" data-column="allowed">{row.allowed}</td>
+                <td class="right tnum" data-column="writeoff">{row.writeoff}</td>
+                <td class="right tnum" data-column="insurer">{row.insurer}</td>
+                <td class="right tnum" data-column="patient">{row.patient}</td>
               </tr>
             {/each}
           {/each}
           <tr class="total" data-testid="estimate-totals">
             <td data-column="procedure">Total</td>
-            <td class="right mono" data-column="fee">{totals.fee}</td>
-            <td class="right mono" data-column="allowed">{totals.allowed}</td>
-            <td class="right mono" data-column="writeoff">{totals.writeoff}</td>
-            <td class="right mono" data-column="insurer">{totals.insurer}</td>
-            <td class="right mono" data-column="patient">{totals.patient}</td>
+            <td class="right tnum" data-column="fee">{totals.fee}</td>
+            <td class="right tnum" data-column="allowed">{totals.allowed}</td>
+            <td class="right tnum" data-column="writeoff">{totals.writeoff}</td>
+            <td class="right tnum" data-column="insurer">{totals.insurer}</td>
+            <td class="right tnum" data-column="patient">{totals.patient}</td>
           </tr>
         </tbody>
       </table>

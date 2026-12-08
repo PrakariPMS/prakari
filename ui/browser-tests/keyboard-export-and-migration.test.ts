@@ -107,14 +107,14 @@ test('W19-01: Front desk sees setup.export dimmed naming phi.export and pressing
   const exportRow = page.getByTestId('menu-row-setup.export');
   await expect(exportRow).toBeVisible();
   await expect(exportRow).toHaveClass(/dimmed/);
-  await expect(exportRow).toContainText('Needs phi.export');
+  await expect(exportRow).toContainText('Needs record export access');
 
   const cursor = await page.fetchCursor();
   await page.press('x');
   await untilRequestsSettle(page);
   const menu = page.getByRole('dialog', { name: 'Command menu' });
   await expect(menu).toBeVisible();
-  await expect(menu.getByRole('status')).toContainText('Needs phi.export');
+  await expect(menu.getByRole('status')).toContainText('Needs record export access');
   assert.equal(postsTo(await page.fetchLog(), cursor, '/api/practice/export').length, 0);
 });
 

@@ -12,7 +12,7 @@ use crate::clinical::{
 };
 use crate::code_anatomy::{self, CodeAnatomyWarning};
 use crate::commands::{self, Command, CommandError, CommandRequest};
-use crate::dates::{SqlDate, date_text, parse_date};
+use crate::dates::{date_text, parse_date};
 use crate::db::Db;
 use crate::finding_types::{AlloyGrade, Material, MissingReason};
 use crate::journal;
@@ -375,11 +375,15 @@ fn write_procedure_cause(
     if !chart_state::procedure_code_is_extraction(db, &current.procedure_code_id)? {
         return Err(ClinicalError::CauseNeedsExtraction);
     }
-    let payload: String = db.conn().query_row(
-        "SELECT json_object('missing_reason', ?1, 'reason', ?2)",
-        params![missing_reason.as_str(), reason],
-        |row| row.get(0),
-    )?;
+    #[derive(serde::Serialize)]
+    struct ReviseCausePayload<'a> {
+        missing_reason: &'a str,
+        reason: &'a str,
+    }
+    let payload = crate::db::to_json(&ReviseCausePayload {
+        missing_reason: missing_reason.as_str(),
+        reason,
+    })?;
     clinical::append(
         db,
         command_id,
@@ -609,11 +613,15 @@ fn write_resolution(
     let current = clinical::load_finding(db, finding_id)?.ok_or(ClinicalError::UnknownFinding)?;
     clinical::require_finding_event(&current.status, FindingEvent::Resolve)?;
     let owner = clinical::writable_chart(db, &current.chart_id)?;
-    let payload: String = db.conn().query_row(
-        "SELECT json_object('resolved_on', ?1, 'reason', ?2)",
-        params![SqlDate(resolved_on), reason],
-        |row| row.get(0),
-    )?;
+    #[derive(serde::Serialize)]
+    struct ResolvePayload<'a> {
+        resolved_on: String,
+        reason: Option<&'a str>,
+    }
+    let payload = crate::db::to_json(&ResolvePayload {
+        resolved_on: crate::dates::date_text(resolved_on),
+        reason,
+    })?;
     clinical::append(
         db,
         command_id,

@@ -165,10 +165,10 @@ test('Setup Provider network row is dimmed without setup.catalog and sends no ne
   const networkRow = page.getByTestId('menu-row-setup.provider_network');
   await expect(networkRow).toBeVisible();
   await expect(networkRow).toHaveClass(/dimmed/);
-  await expect(networkRow).toContainText('Needs setup.catalog');
+  await expect(networkRow).toContainText('Needs practice catalog setup access');
   await page.press('n');
   await expect(page.getByRole('dialog', { name: 'Command menu' }).getByRole('status')).toContainText(
-    'Needs setup.catalog',
+    'Needs practice catalog setup access',
   );
   await expect(page.getByTestId('menu-title')).toHaveText('Setup');
   assert.deepEqual(

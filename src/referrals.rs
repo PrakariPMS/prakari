@@ -1073,13 +1073,8 @@ pub fn list_outgoing_referrals(
     )
 }
 
-fn document_teeth(db: &Db, teeth_json: &str) -> rusqlite::Result<Vec<String>> {
-    let mut statement = db
-        .conn()
-        .prepare("SELECT value FROM json_each(?1) ORDER BY key")?;
-    statement
-        .query_map([teeth_json], |row| row.get(0))?
-        .collect()
+fn document_teeth(_db: &Db, teeth_json: &str) -> rusqlite::Result<Vec<String>> {
+    crate::db::from_json(teeth_json)
 }
 
 fn referral_documents(

@@ -711,7 +711,7 @@ test('W11-02: p y records what is left of the annual maximum, r w dates phase 3 
   );
 
   await pressSequence(page, ['Control+k', 'r', 'w']);
-  await chooseStep('Phase to date', '3');
+  await chooseStep('Phase for target date', '3');
   await typeStep('Target date (Enter to clear)', `${year + 1}-01-15`);
   await confirmWithY(page, 'Phase date', `Set the phase 3 target to ${MONTH_NAMES[0]} 15, ${year + 1} for ${patient.fullName}?`);
   await expect(page.getByTestId('plan-phase').nth(2)).toHaveText(`Phase 3 · $3,250 · target Jan 15, ${year + 1}`);
@@ -752,7 +752,7 @@ test('p y refuses cleanly with no coverage on file and is dimmed naming patient.
   const row = page.getByTestId('menu-row-patient.verify_coverage');
   await expect(row).toBeVisible();
   await expect(row).toHaveClass(/dimmed/);
-  await expect(row).toContainText('Needs patient.edit');
+  await expect(row).toContainText('Needs patient editing access');
   const deniedCursor = await page.fetchCursor();
   await page.press('y');
   await untilRequestsSettle(page);

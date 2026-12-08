@@ -1346,11 +1346,15 @@ fn write_no_known_allergies(
     ) {
         return Err(ClinicalError::ActiveAllergiesOnChart);
     }
-    let payload: String = db.conn().query_row(
-        "SELECT json_object('reviewed', json_array(?1), 'reviewed_negative', json_array(?1))",
-        [ALLERGY_LIST],
-        |row| row.get(0),
-    )?;
+    #[derive(serde::Serialize)]
+    struct NegativeReviewPayload<'a> {
+        reviewed: [&'a str; 1],
+        reviewed_negative: [&'a str; 1],
+    }
+    let payload = crate::db::to_json(&NegativeReviewPayload {
+        reviewed: [ALLERGY_LIST],
+        reviewed_negative: [ALLERGY_LIST],
+    })?;
     write_review_event(
         db,
         request,
@@ -1380,23 +1384,20 @@ fn write_review(
     if let Some(appointment_id) = details.appointment_id {
         require_appointment_on_chart(db, appointment_id, chart_id)?;
     }
-    let reviewed = details
-        .lists
-        .iter()
-        .map(|kind| format!("\"{}\"", kind.table()))
-        .collect::<Vec<_>>()
-        .join(",");
-    let confirmed = if details.patient_confirmed {
-        "true"
-    } else {
-        "false"
-    };
-    let payload: String = db.conn().query_row(
-        "SELECT json_object('reviewed', json(?1), 'reviewed_negative', json_array(), \
-                            'patient_confirmed', json(?2), 'appointment_id', ?3)",
-        params![format!("[{reviewed}]"), confirmed, details.appointment_id],
-        |row| row.get(0),
-    )?;
+    let reviewed: Vec<&str> = details.lists.iter().map(|kind| kind.table()).collect();
+    #[derive(serde::Serialize)]
+    struct ReviewPayload<'a> {
+        reviewed: Vec<&'a str>,
+        reviewed_negative: [&'a str; 0],
+        patient_confirmed: bool,
+        appointment_id: Option<&'a str>,
+    }
+    let payload = crate::db::to_json(&ReviewPayload {
+        reviewed,
+        reviewed_negative: [],
+        patient_confirmed: details.patient_confirmed,
+        appointment_id: details.appointment_id,
+    })?;
     write_review_event(
         db,
         request,
@@ -1514,33 +1515,30 @@ fn normalized_source(kind: HistoryKind, source: Option<&str>) -> Option<&str> {
 }
 
 fn details_payload(
-    db: &Db,
+    _db: &Db,
     kind: HistoryKind,
     details: &EntryDetails,
     extra: Option<(&str, &str)>,
 ) -> rusqlite::Result<String> {
     let source = normalized_source(kind, details.source);
-    let (field, value) = extra.unzip();
-    db.conn().query_row(
-        &format!(
-            "WITH details(json) AS (SELECT json_object('{name}', :name, '{detail}', :detail)), \
-                  sourced(json) AS (SELECT CASE WHEN :source IS NULL THEN json \
-                                                ELSE json_set(json, '$.source', :source) END FROM details) \
-             SELECT CASE WHEN :field IS NULL THEN json \
-                         ELSE json_set(json, '$.' || :field, :value) END \
-             FROM sourced",
-            name = kind.name_column(),
-            detail = kind.detail_column(),
+    let mut fields: Vec<(String, serde_json::Value)> = vec![
+        (
+            kind.name_column().to_string(),
+            serde_json::json!(details.name),
         ),
-        rusqlite::named_params! {
-            ":name": details.name,
-            ":detail": details.detail,
-            ":source": source,
-            ":field": field,
-            ":value": value,
-        },
-        |row| row.get(0),
-    )
+        (
+            kind.detail_column().to_string(),
+            serde_json::json!(details.detail),
+        ),
+    ];
+    if let Some(source) = source {
+        fields.push(("source".to_string(), serde_json::json!(source)));
+    }
+    if let Some((field, value)) = extra {
+        fields.push((field.to_string(), serde_json::json!(value)));
+    }
+    let object: serde_json::Map<String, serde_json::Value> = fields.into_iter().collect();
+    crate::db::to_json(&object)
 }
 
 fn write_acknowledgment(
@@ -1613,9 +1611,10 @@ fn write_acknowledgment(
     Ok(ack_id)
 }
 
-fn reason_payload(db: &Db, reason: &str) -> rusqlite::Result<String> {
-    db.conn()
-        .query_row("SELECT json_object('reason', ?1)", [reason], |row| {
-            row.get(0)
-        })
+fn reason_payload(_db: &Db, reason: &str) -> rusqlite::Result<String> {
+    #[derive(serde::Serialize)]
+    struct ReasonPayload<'a> {
+        reason: &'a str,
+    }
+    crate::db::to_json(&ReasonPayload { reason })
 }

@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
 use chrono::{Duration, NaiveDate, NaiveDateTime};
-use rusqlite::{OptionalExtension, params, params_from_iter};
+use rusqlite::{OptionalExtension, params};
 
 use crate::commands::{self, Command, CommandError, CommandRequest, ReadTarget, Reader};
 use crate::dates::{SqlInstant, date_text};
@@ -863,20 +863,15 @@ fn parse_stored_scopes(db: &Db, scopes_json: &str) -> rusqlite::Result<Vec<Permi
         .collect())
 }
 
-fn json_array_strings(db: &Db, json: &str) -> rusqlite::Result<Vec<String>> {
-    let mut statement = db
-        .conn()
-        .prepare("SELECT value FROM json_each(?1) WHERE value IS NOT NULL ORDER BY key")?;
-    statement.query_map([json], |row| row.get(0))?.collect()
+fn json_array_strings(_db: &Db, json: &str) -> rusqlite::Result<Vec<String>> {
+    Ok(crate::db::from_json::<Vec<Option<String>>>(json)?
+        .into_iter()
+        .flatten()
+        .collect())
 }
 
-fn json_string_array(db: &Db, values: &[String]) -> rusqlite::Result<String> {
-    let placeholders = vec!["?"; values.len()].join(", ");
-    db.conn().query_row(
-        &format!("SELECT json_array({placeholders})"),
-        params_from_iter(values.iter().map(String::as_str)),
-        |row| row.get(0),
-    )
+fn json_string_array(_db: &Db, values: &[String]) -> rusqlite::Result<String> {
+    crate::db::to_json(values)
 }
 
 fn generate_token(sandbox: bool) -> rusqlite::Result<String> {

@@ -472,7 +472,7 @@ test('k c skips scope step on a plan without family max and is refused naming pa
   await page.press('c');
   await untilRequestsSettle(page);
   const menu = page.getByRole('dialog', { name: 'Command menu' });
-  await expect(menu.getByRole('status')).toContainText('Needs patient.edit.');
+  await expect(menu.getByRole('status')).toContainText('Needs patient editing access.');
   assert.deepEqual(
     (await page.fetchLog()).slice(deniedCursor).filter((entry) => entry.method === 'POST'),
     [],

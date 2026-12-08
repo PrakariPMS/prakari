@@ -1,8 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::NaiveDate;
-use rusqlite::types::Value;
-use rusqlite::{OptionalExtension, params, params_from_iter};
+use rusqlite::{OptionalExtension, params};
 
 use crate::chart_events::{StoredEvent, StreamType, creating_event_join, read_stream, targets};
 use crate::clinical::procedure_lifecycle::ENTERED_IN_ERROR_STATUS;
@@ -91,7 +90,7 @@ pub(crate) fn load(db: &Db, plan_id: &str) -> rusqlite::Result<Option<PlanProjec
 
 fn stored_phases(db: &Db, plan_id: &str) -> rusqlite::Result<Vec<PhaseProjection>> {
     db.conn()
-        .prepare(
+        .prepare_cached(
             "SELECT phase, target_on, last_event_id FROM treatment_plan_phase \
              WHERE plan_id = ?1 ORDER BY phase",
         )?
@@ -107,7 +106,7 @@ fn stored_phases(db: &Db, plan_id: &str) -> rusqlite::Result<Vec<PhaseProjection
 
 pub(crate) fn phase_targets(db: &Db, version_id: &str) -> rusqlite::Result<Vec<(i64, SqlDate)>> {
     db.conn()
-        .prepare(
+        .prepare_cached(
             "SELECT phase.phase, phase.target_on FROM treatment_plan_version version \
              JOIN treatment_plan_phase phase ON phase.plan_id = version.plan_id \
              WHERE version.id = ?1 ORDER BY phase.phase",
@@ -519,7 +518,7 @@ pub(crate) fn item_recorded_at(db: &Db, plan_item_id: &str) -> rusqlite::Result<
 }
 
 pub(crate) fn version_items(db: &Db, version_id: &str) -> rusqlite::Result<Vec<ListedPlanItem>> {
-    let mut statement = db.conn().prepare(&format!(
+    let mut statement = db.conn().prepare_cached(&format!(
         "SELECT item.id, item.procedure_code_id, \
                 COALESCE(procedurecode.chart_effect, procedurecode.code), \
                 item.phase, item.material, item.alloy, item.status, item.referred, \
@@ -711,24 +710,23 @@ pub(crate) fn latest_decision(
     db: &Db,
     plan_item_id: &str,
 ) -> rusqlite::Result<Option<LatestDecision>> {
-    db.conn()
-        .query_row(
-            "SELECT decision.decision, decision.reason, decision.follow_up_on, event.recorded_at, \
-                    event.user_id \
-             FROM treatment_plan_item_acceptance decision \
-             JOIN chart_event event ON event.id = decision.last_event_id \
-             WHERE decision.plan_item_id = ?1 ORDER BY decision.position DESC LIMIT 1",
-            [plan_item_id],
-            |row| {
-                Ok(LatestDecision {
-                    decision: row.get(0)?,
-                    reason: row.get(1)?,
-                    follow_up_on: row.get(2)?,
-                    decided_at: row.get(3)?,
-                    decided_by: row.get(4)?,
-                })
-            },
-        )
+    let mut statement = db.conn().prepare_cached(
+        "SELECT decision.decision, decision.reason, decision.follow_up_on, event.recorded_at, \
+                event.user_id \
+         FROM treatment_plan_item_acceptance decision \
+         JOIN chart_event event ON event.id = decision.last_event_id \
+         WHERE decision.plan_item_id = ?1 ORDER BY decision.position DESC LIMIT 1",
+    )?;
+    statement
+        .query_row([plan_item_id], |row| {
+            Ok(LatestDecision {
+                decision: row.get(0)?,
+                reason: row.get(1)?,
+                follow_up_on: row.get(2)?,
+                decided_at: row.get(3)?,
+                decided_by: row.get(4)?,
+            })
+        })
         .optional()
 }
 
@@ -736,12 +734,11 @@ pub(crate) fn completion_procedure_id(
     db: &Db,
     plan_item_id: &str,
 ) -> rusqlite::Result<Option<String>> {
-    db.conn()
-        .query_row(
-            "SELECT procedure_id FROM procedure_plan_item WHERE plan_item_id = ?1",
-            [plan_item_id],
-            |row| row.get(0),
-        )
+    let mut statement = db
+        .conn()
+        .prepare_cached("SELECT procedure_id FROM procedure_plan_item WHERE plan_item_id = ?1")?;
+    statement
+        .query_row([plan_item_id], |row| row.get(0))
         .optional()
 }
 
@@ -831,15 +828,13 @@ pub(crate) fn phase_open_items(
 }
 
 pub(crate) fn completion_date(db: &Db, plan_item_id: &str) -> rusqlite::Result<Option<NaiveDate>> {
-    let service_date: Option<SqlDate> = db
-        .conn()
-        .query_row(
-            "SELECT procedure.service_date FROM procedure_plan_item link \
-             JOIN procedure ON procedure.id = link.procedure_id \
-             WHERE link.plan_item_id = ?1",
-            [plan_item_id],
-            |row| row.get(0),
-        )
+    let mut statement = db.conn().prepare_cached(
+        "SELECT procedure.service_date FROM procedure_plan_item link \
+         JOIN procedure ON procedure.id = link.procedure_id \
+         WHERE link.plan_item_id = ?1",
+    )?;
+    let service_date: Option<SqlDate> = statement
+        .query_row([plan_item_id], |row| row.get(0))
         .optional()?;
     Ok(service_date.map(|date| date.0))
 }
@@ -1025,35 +1020,32 @@ pub(crate) fn appointment_item_rows(
     if appointment_ids.is_empty() {
         return Ok(Vec::new());
     }
-    let placeholders = (1..=appointment_ids.len())
-        .map(|index| format!("?{index}"))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let mut statement = db.conn().prepare(&format!(
-        "SELECT appointment.id, appointment.chart_id, appointment_item.id, \
-                appointment_item.plan_item_id, appointment_item.procedure_id, \
-                COALESCE(treatment_plan_item.procedure_code_id, procedure.procedure_code_id), \
-                procedurecode.code, \
-                (SELECT COALESCE(target.tooth, target.region) FROM anatomical_target target \
-                 WHERE (appointment_item.plan_item_id IS NOT NULL \
-                        AND target.plan_item_id = appointment_item.plan_item_id) \
-                    OR (appointment_item.procedure_id IS NOT NULL \
-                        AND target.procedure_id = appointment_item.procedure_id) \
-                 ORDER BY target.id LIMIT 1) \
-         FROM appointment_item \
-         JOIN appointment ON appointment.id = appointment_item.appointment_id \
-         LEFT JOIN treatment_plan_item ON treatment_plan_item.id = appointment_item.plan_item_id \
-         LEFT JOIN procedure ON procedure.id = appointment_item.procedure_id \
-         JOIN procedurecode ON procedurecode.id = \
-              COALESCE(treatment_plan_item.procedure_code_id, procedure.procedure_code_id) \
-         WHERE appointment_item.appointment_id IN ({placeholders}) \
-           AND COALESCE(procedure.status, '') NOT IN ({voided}) \
-         ORDER BY appointment_item.position",
-        voided = ProcedureState::sql_voided(),
-    ))?;
-    let bound = appointment_ids.iter().cloned().map(Value::Text);
-    statement
-        .query_map(params_from_iter(bound), |row| {
+    let ids_json = crate::db::to_json(appointment_ids)?;
+    db.query_cached_all(
+        &format!(
+            "SELECT appointment.id, appointment.chart_id, appointment_item.id, \
+                    appointment_item.plan_item_id, appointment_item.procedure_id, \
+                    COALESCE(treatment_plan_item.procedure_code_id, procedure.procedure_code_id), \
+                    procedurecode.code, \
+                    (SELECT COALESCE(target.tooth, target.region) FROM anatomical_target target \
+                     WHERE (appointment_item.plan_item_id IS NOT NULL \
+                            AND target.plan_item_id = appointment_item.plan_item_id) \
+                        OR (appointment_item.procedure_id IS NOT NULL \
+                            AND target.procedure_id = appointment_item.procedure_id) \
+                     ORDER BY target.id LIMIT 1) \
+             FROM appointment_item \
+             JOIN appointment ON appointment.id = appointment_item.appointment_id \
+             LEFT JOIN treatment_plan_item ON treatment_plan_item.id = appointment_item.plan_item_id \
+             LEFT JOIN procedure ON procedure.id = appointment_item.procedure_id \
+             JOIN procedurecode ON procedurecode.id = \
+                  COALESCE(treatment_plan_item.procedure_code_id, procedure.procedure_code_id) \
+             WHERE appointment_item.appointment_id IN (SELECT value FROM json_each(?1)) \
+               AND COALESCE(procedure.status, '') NOT IN ({voided}) \
+             ORDER BY appointment_item.position",
+            voided = ProcedureState::sql_voided(),
+        ),
+        [ids_json],
+        |row| {
             Ok(AppointmentItemRow {
                 appointment_id: row.get(0)?,
                 chart_id: row.get(1)?,
@@ -1064,8 +1056,8 @@ pub(crate) fn appointment_item_rows(
                 code: row.get(6)?,
                 target: row.get(7)?,
             })
-        })?
-        .collect()
+        },
+    )
 }
 
 pub(super) fn project(db: &Db, plan_id: &str, event: &StoredEvent) -> rusqlite::Result<()> {

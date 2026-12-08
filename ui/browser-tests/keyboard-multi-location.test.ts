@@ -301,6 +301,6 @@ test('W17-01 and W17-05: office switcher reflects server-filtered offices and no
   await pressSequence(page, ['Control+Space', 's']);
   await expect(page.getByTestId('menu-title')).toHaveText('Setup');
   await expect(page.getByTestId('menu-row-setup.office_billing')).toHaveAttribute('aria-disabled', 'true');
-  await expect(page.getByTestId('menu-row-setup.office_billing')).toContainText('Needs setup.office');
+  await expect(page.getByTestId('menu-row-setup.office_billing')).toContainText('Needs office setup access');
   await page.press('Escape');
 });

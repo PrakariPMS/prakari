@@ -44,7 +44,7 @@
       <div>
         <h2>Intake requests · {officeName}</h2>
         <p class="muted" data-testid="intake-requests-summary">
-          {requests.length} pending request(s)
+          {requests.length} pending {requests.length === 1 ? 'request' : 'requests'}
         </p>
       </div>
       <button class="close" type="button" aria-label="Close" onclick={onclose}>×</button>

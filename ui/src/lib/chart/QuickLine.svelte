@@ -385,7 +385,7 @@
     if (date) {
       const stop = nearestStopOnOrBefore(stops, date);
       if (!stop) {
-        return { preview: '', error: 'No chart stop on or before that date.', warnings: [] as string[], runnable: null };
+        return { preview: '', error: 'No chart history on or before that date.', warnings: [] as string[], runnable: null };
       }
       return { preview: `View ${stop}`, error: '', warnings: [] as string[], runnable: null };
     }

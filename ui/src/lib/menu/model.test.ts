@@ -122,7 +122,7 @@ describe('menu model permission and navigation invariants', () => {
     assert.equal(breakGlassOffered('payment.take', ['chart.view'], true, 'p1'), false);
     assert.equal(breakGlassOffered('chart.view', ['chart.view'], false, 'p1'), false);
     assert.equal(breakGlassOffered('chart.view', ['chart.view'], true, null), false);
-    assert.match(deniedMessage('ledger.view', ['Billing']), /ledger\.view/);
+    assert.match(deniedMessage('ledger.view', ['Billing']), /ledger view/);
     assert.deepEqual(permissionsForPatient(['patient.view'], ['chart.view'], ['p1'], 'p1'), ['patient.view', 'chart.view']);
     assert.deepEqual(permissionsForPatient(['patient.view'], ['chart.view'], ['p1'], 'p2'), ['patient.view']);
     assert.deepEqual(permissionsForPatient(['patient.view'], ['chart.view'], ['p1'], null), ['patient.view']);

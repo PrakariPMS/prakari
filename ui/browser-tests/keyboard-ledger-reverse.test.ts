@@ -21,8 +21,8 @@ const { sessionFor, asUser, api, shownDate, liveLedger, patientWithCompleted, pa
 
 const NOT_REVERSIBLE_SENTENCE = 'This row cannot be reversed.';
 const STALE_NOTICE =
-  'This card could not be read again after the last post, so what it shows is out of date. The next posting key reads it again and posts nothing.';
-const CARD_REREAD_TOAST = 'The card was read again. Nothing was posted.';
+  'This view could not refresh after your last change, so what it shows may be out of date. The next action refreshes it first without saving.';
+const CARD_REREAD_TOAST = 'Refreshed. No changes were saved.';
 
 async function highlightedKinds(): Promise<string[]> {
   return page.locator('[data-testid="ledger-row"][data-highlighted="true"] [data-field="kind"]').allTextContents();
@@ -230,7 +230,7 @@ test('x is dimmed naming money.reverse_own for the clinician and no reverse is s
   await page.press('x');
   const reverse = page.getByTestId('menu-row-ledger.reverse');
   await expect(reverse).toHaveClass(/dimmed/);
-  await expect(reverse).toContainText('Needs money.reverse_own');
+  await expect(reverse).toContainText('Needs own ledger reversal access');
   await page.press('x');
   await expect(page.getByTestId('menu-title')).toHaveText('Ledger');
   assert.deepEqual(await postsTo(cursor, /\/reverse$/), []);

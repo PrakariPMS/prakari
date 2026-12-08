@@ -182,7 +182,7 @@ test('W15-04: treatment coordinator checks Lab not back on tomorrow, converts la
   await page.press('t');
   const contactPost = await waitForFetch(page, contactCursor, '/patient-contacts', 'POST');
   assert.equal(contactPost.status, 200);
-  await expect(page.getByTestId('appointment-toast')).toContainText('Recorded told for Maren Solberg: lab late.');
+  await expect(page.getByTestId('appointment-toast')).toContainText('Recorded for Maren Solberg: notified of lab delay.');
 
   const updatedBook = await liveBook(page);
   const updatedVisit = updatedBook.appointments.find((entry) => entry.appointment_id === lateVisit.appointment_id);

@@ -1,4 +1,5 @@
 import type { ChartEntryPayload, CoreCommandPayload, DocumentKindPayload, OfficeProviderPayload } from '../api/types.ts';
+import { documentKindLabel } from '../labels.ts';
 import { recallDay } from '../chart/banner.ts';
 import { entryDateOf } from '../chart/entryDate.ts';
 import { formatChartTeeth } from './chart.ts';
@@ -145,7 +146,7 @@ export async function runAttachImage(flow: ImageFlow): Promise<void> {
   await confirm(
     flow,
     PROMPT_CONFIRM,
-    `File ${name} for ${flow.patientName}: ${kind}, ${toothText(teeth)}, ${procedureText}, by ${provider.name}, acquired ${recallDay(day, flow.today())}?`,
+    `File ${name} for ${flow.patientName}: ${documentKindLabel(kind)}, ${toothText(teeth)}, ${procedureText}, by ${provider.name}, acquired ${recallDay(day, flow.today())}?`,
   );
   const command: CoreCommandPayload = {
     command: 'register_document',

@@ -11,7 +11,7 @@
 
   type Props = { onsignedin: (session: SessionPayload, mode: ModeKind) => void };
 
-  const DEMO_FAILURE = 'Sign-in is unavailable. Is the server running in demo mode?';
+  const DEMO_FAILURE = 'Sign-in is unavailable right now. Try again in a moment.';
 
   let { onsignedin }: Props = $props();
 
@@ -63,7 +63,7 @@
         }
       })
       .catch(() => {
-        if (current) failure = 'Sign-in is unavailable. Is the server running?';
+        if (current) failure = 'Sign-in is unavailable right now. Try again in a moment.';
       });
     return () => {
       current = false;

@@ -263,14 +263,12 @@
         <span class="forms-chip" data-testid="card-forms-missing">Forms missing · {card.missing_forms_count}</span>
       </span>
     {/if}
-    {#if card.deposit !== null}
+    {#if card.deposit !== null && (card.deposit.status === 'pending_deposit' || card.deposit.status === 'held')}
       <span class="row wrap">
         {#if card.deposit.status === 'pending_deposit'}
           <span class="deposit-badge pending" data-testid="card-deposit-badge">Deposit required {formatCents(card.deposit.required_cents)}</span>
         {:else if card.deposit.status === 'held'}
           <span class="deposit-badge held" data-testid="card-deposit-badge">Deposit held</span>
-        {:else if card.deposit.status === 'applied'}
-          <span class="deposit-badge applied" data-testid="card-deposit-badge">Deposit applied</span>
         {/if}
       </span>
     {/if}
@@ -574,15 +572,14 @@
     color: var(--warn-ink);
   }
 
-  .deposit-badge.held,
-  .deposit-badge.applied {
-    background: var(--accent-soft);
-    color: var(--accent-ink);
+  .deposit-badge.held {
+    background: var(--chip-bg);
+    color: var(--secondary);
   }
 
   .chip.seat {
-    background: var(--accent-soft);
-    color: var(--accent-ink);
+    background: var(--chip-bg);
+    color: var(--secondary);
   }
 
   .chip.grey {

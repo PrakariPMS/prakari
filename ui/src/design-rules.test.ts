@@ -345,7 +345,7 @@ const PAIRS: CheckedPair[] = [
     ink: 'var(--accent-ink)',
     surface: 'var(--accent-soft)',
     ratio: '7.97',
-    uses: [at(CARD, '.chip.seat', 'color: var(--accent-ink)'), at(CARD, '.chip.seat', 'background: var(--accent-soft)')],
+    uses: [at(RAIL, '.btn.on', 'color: var(--accent-ink)'), at(RAIL, '.btn.on', 'background: var(--accent-soft)')],
   },
   {
     kind: 'text',
@@ -995,7 +995,6 @@ const FLOOR_FILES = [
   'ui/src/lib/chart/Odontogram.svelte',
   'ui/src/lib/chart/PerioGrid.svelte',
   'ui/src/lib/chart/PerioSummaryCard.svelte',
-  'ui/src/lib/chart/Timeline.svelte',
 ];
 
 function pairKey(pair: { theme: string; inkTheme?: string; kind: string; ink: string; surface: string }): string {

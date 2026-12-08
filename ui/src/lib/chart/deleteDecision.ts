@@ -18,7 +18,7 @@ export type DeleteDecision =
   | { action: 'none'; reason: string };
 
 function refusalOf(entry: DeleteEntry): string {
-  return entry.enter_in_error_refusal ?? entry.status;
+  return entry.enter_in_error_refusal ?? 'This entry cannot be removed.';
 }
 
 export function deleteDecision(entry: DeleteEntry): DeleteDecision {

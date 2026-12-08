@@ -1,5 +1,5 @@
 use chrono::NaiveDate;
-use rusqlite::{OptionalExtension, params, params_from_iter};
+use rusqlite::{OptionalExtension, params};
 
 use crate::chart_events::{self, NewEvent, StreamType};
 use crate::clinical::{
@@ -398,23 +398,29 @@ fn write_send(
         .shade
         .map(str::trim)
         .filter(|text| !text.is_empty());
-    let payload: String = db.conn().query_row(
-        "SELECT json_object('plan_item_ids', json(?1), 'lab_id', ?2, 'provider_id', ?3, \
-                'appointment_id', ?4, 'material', ?5, 'shade', ?6, 'impression_on', ?7, \
-                'impression_method', ?8, 'due_on', ?9)",
-        params![
-            json_array_text(db, &items)?,
-            lab_case.lab_id,
-            lab_case.provider_id,
-            lab_case.appointment_id,
-            material,
-            shade,
-            date_text(lab_case.impression_on),
-            lab_case.impression_method.as_str(),
-            date_text(lab_case.due_on),
-        ],
-        |row| row.get(0),
-    )?;
+    #[derive(serde::Serialize)]
+    struct SentPayload<'a> {
+        plan_item_ids: &'a [String],
+        lab_id: &'a str,
+        provider_id: &'a str,
+        appointment_id: Option<&'a str>,
+        material: &'a str,
+        shade: Option<&'a str>,
+        impression_on: String,
+        impression_method: &'a str,
+        due_on: String,
+    }
+    let payload = crate::db::to_json(&SentPayload {
+        plan_item_ids: &items,
+        lab_id: lab_case.lab_id,
+        provider_id: lab_case.provider_id,
+        appointment_id: lab_case.appointment_id,
+        material,
+        shade,
+        impression_on: date_text(lab_case.impression_on),
+        impression_method: lab_case.impression_method.as_str(),
+        due_on: date_text(lab_case.due_on),
+    })?;
     append(db, command_id, chart_id, &lab_case_id, SENT_EVENT, &payload)?;
     commands::audit_success(
         db,
@@ -455,15 +461,6 @@ fn distinct_items(plan_item_ids: &[String]) -> Vec<String> {
         }
     }
     items
-}
-
-fn json_array_text(db: &Db, items: &[String]) -> rusqlite::Result<String> {
-    let placeholders = vec!["?"; items.len()].join(", ");
-    db.conn().query_row(
-        &format!("SELECT json_array({placeholders})"),
-        params_from_iter(items),
-        |row| row.get(0),
-    )
 }
 
 fn require_item_on_chart(db: &Db, plan_item_id: &str, chart_id: &str) -> Result<(), ClinicalError> {
@@ -651,11 +648,15 @@ fn write_invoice(
     let number = invoice_number
         .map(str::trim)
         .filter(|text| !text.is_empty());
-    let payload: String = db.conn().query_row(
-        "SELECT json_object('amount_cents', ?1, 'invoice_number', ?2)",
-        params![amount_cents, number],
-        |row| row.get(0),
-    )?;
+    #[derive(serde::Serialize)]
+    struct InvoicedPayload<'a> {
+        amount_cents: i64,
+        invoice_number: Option<&'a str>,
+    }
+    let payload = crate::db::to_json(&InvoicedPayload {
+        amount_cents,
+        invoice_number: number,
+    })?;
     append(
         db,
         command_id,
@@ -687,11 +688,11 @@ fn write_try_in(
     let owner = writable_chart(db, &existing.chart_id)?;
     let is_seat = existing.appointment_id.as_deref() == Some(appointment_id);
     try_in_guard(Some(read_state(&existing)?), is_seat)?;
-    let payload: String = db.conn().query_row(
-        "SELECT json_object('appointment_id', ?1)",
-        params![appointment_id],
-        |row| row.get(0),
-    )?;
+    #[derive(serde::Serialize)]
+    struct AppointmentPayload<'a> {
+        appointment_id: &'a str,
+    }
+    let payload = crate::db::to_json(&AppointmentPayload { appointment_id })?;
     append(
         db,
         command_id,
@@ -775,11 +776,11 @@ fn write_link_visit(
             return Err(ClinicalError::LabCaseVisitIsTryIn);
         }
     }
-    let payload: String = db.conn().query_row(
-        "SELECT json_object('appointment_id', ?1)",
-        params![appointment_id],
-        |row| row.get(0),
-    )?;
+    #[derive(serde::Serialize)]
+    struct SeatLinkedPayload<'a> {
+        appointment_id: Option<&'a str>,
+    }
+    let payload = crate::db::to_json(&SeatLinkedPayload { appointment_id })?;
     append(
         db,
         command_id,

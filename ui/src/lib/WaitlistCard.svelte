@@ -30,6 +30,10 @@
     onremove,
   }: Props = $props();
 
+  const activeOfferCount = $derived(
+    board.offers.filter((offer) => offer.allowed_actions.includes('accept')).length,
+  );
+
   function statusLabel(status: string): string {
     if (status === 'offered') return 'Offered';
     if (status === 'queued') return 'Queued';
@@ -55,7 +59,7 @@
       <div>
         <h2>Waitlist · {officeName}</h2>
         <p class="muted" data-testid="waitlist-summary">
-          {board.entries.length} waiting · {board.offers.filter((offer) => offer.allowed_actions.includes('accept')).length} active offer(s)
+          {board.entries.length} waiting · {activeOfferCount} active {activeOfferCount === 1 ? 'offer' : 'offers'}
         </p>
       </div>
       <button class="close" type="button" aria-label="Close" onclick={onclose}>×</button>
@@ -140,7 +144,7 @@
             >
               <td data-field="patient">{entry.patient_name}</td>
               <td data-field="provider">{entry.provider_name ?? 'Any provider'}</td>
-              <td data-field="minutes" class="mono">{entry.needed_minutes} min</td>
+              <td data-field="minutes" class="tnum">{entry.needed_minutes} min</td>
               <td data-field="priority">{entry.priority === 'urgent' ? 'Urgent' : 'Normal'}</td>
               <td data-field="notes">{entry.notes ?? '—'}</td>
               <td class="actions">
@@ -155,7 +159,7 @@
     <div class="foot">
       <button type="button" class="action" data-testid="waitlist-add" onclick={onadd}>Add patient <kbd>a</kbd></button>
       <p class="keys muted">
-        <kbd>a</kbd> Add · <kbd>y</kbd> Accept offer · <kbd>d</kbd> Decline offer · <kbd>r</kbd> Remove · <kbd>j</kbd>/<kbd>k</kbd> Row · <kbd>Esc</kbd> Close
+        <kbd>y</kbd> Accept offer · <kbd>d</kbd> Decline offer · <kbd>r</kbd> Remove · <kbd>j</kbd>/<kbd>k</kbd> Row · <kbd>Esc</kbd> Close
       </p>
     </div>
   </div>
@@ -210,10 +214,9 @@
 
   h3 {
     margin: 16px 0 6px;
-    font-size: var(--text-sm);
-    font-weight: 650;
+    font-size: var(--text-base);
+    font-weight: 600;
     color: var(--secondary);
-    text-transform: uppercase;
   }
 
   .close {

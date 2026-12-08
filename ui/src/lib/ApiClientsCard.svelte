@@ -25,7 +25,7 @@
       <div>
         <h2>API clients</h2>
         <p class="muted" data-testid="api-clients-reference">
-          Versioned API v1.0.0 · OpenAPI reference at <span class="mono">/api/v1/openapi.json</span> · Sandbox &amp; per-client rate limits
+          Versioned API v1.0.0 · OpenAPI reference at <span class="mono">/api/v1/openapi.json</span>
         </p>
       </div>
       <button class="close" type="button" aria-label="Close" onclick={onclose}>×</button>
@@ -43,7 +43,7 @@
     <div class="body-scroll">
       <h3>Scoped clients</h3>
       {#if clients.length === 0}
-        <p class="muted" data-testid="api-clients-empty">No API clients configured yet. Press n to create one.</p>
+        <p class="muted" data-testid="api-clients-empty">No API clients configured.</p>
       {:else}
         <table data-testid="api-clients-table">
           <thead>
@@ -72,8 +72,8 @@
                 <td data-field="prefix" class="mono">{client.key_prefix}</td>
                 <td data-field="env">{client.sandbox ? 'Sandbox' : 'Production'}</td>
                 <td data-field="scopes" class="mono">{client.scopes.join(', ')}</td>
-                <td data-field="limit" class="mono">{client.rate_limit_per_minute}/min</td>
-                <td data-field="requests" class="mono">
+                <td data-field="limit" class="tnum">{client.rate_limit_per_minute}/min</td>
+                <td data-field="requests" class="tnum">
                   {client.total_requests} ({client.rate_limited_requests} limited)
                 </td>
                 <td data-field="status">{client.revoked_at === null ? 'Active' : 'Revoked'}</td>
@@ -131,12 +131,11 @@
     <div class="foot">
       <div class="hints">
         <span><kbd>j</kbd>/<kbd>k</kbd> Select</span>
-        <span><kbd>n</kbd> New API client</span>
         <span><kbd>x</kbd> Revoke</span>
         <span><kbd>Esc</kbd> Close</span>
       </div>
       <button type="button" class="action primary" data-testid="api-client-new" onclick={oncreate}>
-        New API client
+        New API client <kbd>n</kbd>
       </button>
     </div>
   </div>
@@ -202,10 +201,9 @@
 
   h3 {
     margin: 4px 0 0;
-    font-size: var(--text-sm);
-    font-weight: 650;
+    font-size: var(--text-base);
+    font-weight: 600;
     color: var(--secondary);
-    text-transform: uppercase;
   }
 
   .muted {
@@ -287,6 +285,11 @@
     background: var(--accent);
     border-color: var(--accent);
     color: var(--on-accent);
+  }
+
+  .action.primary kbd {
+    background: var(--surface);
+    color: var(--ink);
   }
 
   .foot {

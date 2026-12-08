@@ -379,6 +379,7 @@
   } from './lib/tasksCardState';
   import { TaskFlowStopped } from './lib/menu/tasks';
   import { failureText } from './lib/failureText';
+  import { needsPermission } from './lib/labels';
   import type { ApiClientPayload, AppointmentPayload, BatchActionSpecPayload, BreakglassReviewPayload, CreatedApiClientPayload, DaySheetPayload, FamilyStatementPayload, GlobalAutomationStatusPayload, IntegrationPayload, LedgerPayload, ModeKind, OfficePayload, OutboundMessagingStatusPayload, PatientClaimsPayload, PatientFormsPayload, PerioExamVersionsPayload, PracticeExportPayload, RecordBundlePayload, ReportIndexEntryPayload, RegistrationPayload, RulePackImportPreviewPayload, RulePackImportResultPayload, SavedWorklistPayload, SessionPayload, StaffTaskPayload, TakePaymentRequest, WaitlistBoardPayload, WaitlistEntryPayload, WaitlistOfferPayload, WebIntakeRequestPayload, WorkflowAlertPayload, WorkflowApprovalPayload, WorkflowRulePayload, WorkflowRuleVersionPayload, WorkflowRunPayload, WorklistBatchTargetPayload } from './lib/api/types';
   import { watchIdle, type IdleWatcher } from './lib/idle';
   import LockScreen from './lib/LockScreen.svelte';
@@ -1211,7 +1212,7 @@
       (permission) => !sessionHeldAnywhere.includes(permission),
     );
     if (missing !== undefined) {
-      showRegistrationToast(`Needs ${missing}.`);
+      showRegistrationToast(`${needsPermission(missing)}.`);
       return;
     }
     void startPredeterminationRequest();
@@ -2345,7 +2346,8 @@
         waive: (feeId, body) => trackLedgerPost(token, patient.patientId, () => waiveLateCancelFee(feeId, body)),
         newKey: newIdempotencyKey,
       });
-      return `Waived ${waived.code} late cancellation fee of ${formatCents(waived.amount_cents)} (${waived.waive_reason ?? ''})`;
+      const reasonSuffix = waived.waive_reason ? ` (${waived.waive_reason})` : '';
+      return `Waived ${waived.code} late cancellation fee of ${formatCents(waived.amount_cents)}${reasonSuffix}`;
     });
   }
 
@@ -5426,7 +5428,7 @@
     return () => window.removeEventListener('hashchange', onHash);
   });
 
-  const CHART_WITHHELD = 'This sign-in does not hold chart.view, so the chart was not opened.';
+  const CHART_WITHHELD = 'Your account does not have chart access, so the chart was not opened.';
   const CHART_WITHHELD_BREAK_GLASS = `${CHART_WITHHELD} Break glass from the patient menu to open it.`;
 
   let schedulePlace = $state<SchedulePlace | null>(null);

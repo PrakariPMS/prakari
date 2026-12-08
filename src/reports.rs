@@ -1,8 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::NaiveDate;
-use rusqlite::types::ToSql;
-use rusqlite::{params, params_from_iter};
+use rusqlite::params;
 
 use crate::commands::{self, CommandError, CommandRequest, ReadTarget, Reader};
 use crate::dates::SqlDate;
@@ -387,11 +386,10 @@ fn selected_lines(
     from: Option<NaiveDate>,
     selection: &LineSelection,
 ) -> rusqlite::Result<Vec<SelectedLine>> {
-    let operation_filter = if selection.operations.is_empty() {
-        ANY_LINE.to_string()
+    let operations_json = if selection.operations.is_empty() {
+        None
     } else {
-        let placeholders = vec!["?"; selection.operations.len()].join(", ");
-        format!("command.operation IN ({placeholders})")
+        Some(crate::db::to_json(selection.operations)?)
     };
     let sql = format!(
         "SELECT line.id, line.office_id, {amount}, line.responsible_person_id, \
@@ -403,35 +401,29 @@ fn selected_lines(
          JOIN journal_entry entry ON entry.id = line.entry_id \
          JOIN command ON command.id = entry.command_id \
          JOIN account ON account.id = line.account_id \
-         WHERE entry.practice_id = ? AND entry.occurred_on <= ? \
-           AND (? IS NULL OR entry.occurred_on >= ?) \
-           AND account.practice_id = entry.practice_id AND account.role = ? \
-           AND (? IS NULL OR line.office_id = ?) \
-           AND {line_filter} AND {operation_filter} \
+         WHERE entry.practice_id = ?1 AND entry.occurred_on <= ?2 \
+           AND (?3 IS NULL OR entry.occurred_on >= ?3) \
+           AND account.practice_id = entry.practice_id AND account.role = ?4 \
+           AND (?5 IS NULL OR line.office_id = ?5) \
+           AND {line_filter} \
+           AND (?6 IS NULL OR command.operation IN (SELECT value FROM json_each(?6))) \
          ORDER BY line.id",
         amount = selection.amount_sql,
         line_filter = selection.line_filter,
     );
     let as_of = SqlDate(scope.as_of);
     let from = from.map(SqlDate);
-    let mut bound: Vec<&dyn ToSql> = vec![
-        &scope.practice_id,
-        &as_of,
-        &from,
-        &from,
-        &selection.account_role,
-        &scope.office_id,
-        &scope.office_id,
-    ];
-    bound.extend(
-        selection
-            .operations
-            .iter()
-            .map(|operation| operation as &dyn ToSql),
-    );
-    let mut statement = db.conn().prepare(&sql)?;
-    statement
-        .query_map(params_from_iter(bound), |row| {
+    db.query_cached_all(
+        &sql,
+        params![
+            scope.practice_id,
+            as_of,
+            from,
+            selection.account_role,
+            scope.office_id,
+            operations_json,
+        ],
+        |row| {
             Ok(SelectedLine {
                 id: row.get(0)?,
                 office_id: row.get(1)?,
@@ -442,8 +434,8 @@ fn selected_lines(
                 provider_id: row.get(6)?,
                 claim_id: row.get(7)?,
             })
-        })?
-        .collect()
+        },
+    )
 }
 
 pub fn post_deposit(

@@ -1323,12 +1323,11 @@ impl<const REPORT: bool> FromRequestParts<AppState> for Authenticated<REPORT> {
         };
         let checked = user_id.clone();
         let check = move |db: &prakari::db::Db| prakari::users::sign_in(db, &checked);
-        let signed_in = if REPORT {
-            state.store.report_write(check).await
-        } else {
-            state.store.call(check).await
-        }
-        .map_err(ApiError::internal)?;
+        let signed_in = state
+            .store
+            .read_auth(REPORT, check)
+            .await
+            .map_err(ApiError::internal)?;
         match signed_in {
             Ok(_) => Ok(Authenticated {
                 user_id,

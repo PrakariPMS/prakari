@@ -272,7 +272,7 @@ test('without chart.record the Image row is dimmed naming it, and no key of the 
   const cursor = await page.fetchCursor();
   await pressSequence(page, ['Control+Space', 'r']);
   await expect(page.getByTestId('menu-row-record.image')).toHaveClass(/dimmed/);
-  await expect(page.getByTestId('menu-row-record.image')).toContainText('Needs chart.record');
+  await expect(page.getByTestId('menu-row-record.image')).toContainText('Needs clinical charting access');
   await page.press('i');
   await expect(page.getByTestId('menu-title')).toHaveText('Record');
   const touched = (await page.fetchLog())
@@ -291,7 +291,7 @@ test('without schedule.view at the office the Image row is dimmed naming it, bec
   const cursor = await page.fetchCursor();
   await pressSequence(page, ['Control+Space', 'r']);
   await expect(page.getByTestId('menu-row-record.image')).toHaveClass(/dimmed/);
-  await expect(page.getByTestId('menu-row-record.image')).toContainText('Needs schedule.view');
+  await expect(page.getByTestId('menu-row-record.image')).toContainText('Needs schedule access');
   await expect(page.getByTestId('menu-row-record.note')).not.toHaveClass(/dimmed/);
   await page.press('i');
   await expect(page.getByTestId('menu-title')).toHaveText('Record');

@@ -198,7 +198,7 @@ test('a visit action the network drops shows a sentence and no code', async () =
   try {
     await actOnVisit(visit.patient_name, 'c');
     await expect(page.getByTestId('appointment-toast')).toHaveText(
-      'The server did not answer. If you were saving something, check it before trying again.',
+      'Could not reach Prakari. If you were saving something, check it before trying again.',
     );
     const posts = (await page.fetchLog())
       .slice(cursor)
@@ -213,7 +213,7 @@ test('a visit action the network drops shows a sentence and no code', async () =
 
 const LOAD_BOOK_FAILURE = 'The day book could not be loaded.';
 const STALE_BOOK_NOTICE =
-  'The day book could not be read again, so what it shows may be out of date.';
+  'Could not refresh the schedule. What is shown may be out of date.';
 
 async function activateRetry(): Promise<void> {
   for (let step = 0; step < 80; step += 1) {

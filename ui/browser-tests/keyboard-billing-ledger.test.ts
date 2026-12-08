@@ -25,7 +25,7 @@ after(async () => {
 
 describe('billing-role', () => {
   const CHART_VIEW_REFUSAL =
-    'Needs chart.view. Dental assistant, Dentist, Expanded-function hygienist or EFDA, Hygienist or Owner can do this.';
+    'Needs chart access. Dental assistant, Dentist, Expanded-function hygienist or EFDA, Hygienist or Owner can do this.';
 
   const MARISOL = 'Marisol Vega';
 
@@ -266,7 +266,7 @@ describe('billing-role', () => {
     const chartRow = page.getByTestId('menu-row-patient.chart');
     await expect(chartRow).toBeVisible();
     await expect(chartRow).toHaveClass(/dimmed/);
-    await expect(chartRow).toContainText('Needs chart.view');
+    await expect(chartRow).toContainText('Needs chart access');
     for (const testId of CLOSED_ROWS) await expect(page.getByTestId(testId)).toHaveCount(0);
     const cursor = await page.fetchCursor();
     await page.press('c');
@@ -609,9 +609,9 @@ describe('ledger-statement', () => {
   const ZERO_HEADER = 'Patient owes $0.00 · Awaiting insurance $0.00 · Credit $0.00';
 
   const STALE_NOTICE =
-    'This card could not be read again after the last post, so what it shows is out of date. The next posting key reads it again and posts nothing.';
+    'This view could not refresh after your last change, so what it shows may be out of date. The next action refreshes it first without saving.';
 
-  const CARD_REREAD_TOAST = 'The card was read again. Nothing was posted.';
+  const CARD_REREAD_TOAST = 'Refreshed. No changes were saved.';
 
   const CARD_PAYMENT_CENTS = 4_000;
 

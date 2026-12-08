@@ -6,6 +6,7 @@ import type {
 } from '../api/types.ts';
 import { recallDay } from '../chart/banner.ts';
 import { romanStage } from '../chart/perioSummary.ts';
+import { missingReasonLabel, needsPermission } from '../labels.ts';
 import { MenuCancel } from './controller.ts';
 import type { SelectOption } from './model.ts';
 import { ask, confirm, NoteRefused, type NoteFlow } from './notes.ts';
@@ -36,13 +37,12 @@ export const PROMPT_CAUSE_CONFIRM = 'Cause of loss';
 
 const NOT_RECORDED = 'not recorded';
 const NO_ATTACHMENT = 'no site has both depth and recession';
-const FOOTER_LABEL = 'Evidence only';
 const CHART_VIEW = 'chart.view';
 const CHART_RECORD = 'chart.record';
 const CHART_CORRECT_OWN = 'chart.correct_own';
 const WHOLE_NUMBER = /^-?\d+$/;
 
-type RowId = 'attachment' | 'bone_loss' | 'tooth_loss' | 'tobacco' | 'diabetes' | 'stage' | 'footer';
+type RowId = 'attachment' | 'bone_loss' | 'tooth_loss' | 'tobacco' | 'diabetes' | 'stage';
 
 export const ROW_PERMISSIONS: Readonly<Record<RowId, readonly string[]>> = {
   attachment: [CHART_VIEW],
@@ -51,7 +51,6 @@ export const ROW_PERMISSIONS: Readonly<Record<RowId, readonly string[]>> = {
   tobacco: [CHART_RECORD, CHART_VIEW],
   diabetes: [CHART_RECORD, CHART_VIEW],
   stage: [CHART_RECORD, CHART_VIEW],
-  footer: [],
 };
 
 export const CAUSE_OPTIONS: readonly SelectOption[] = [
@@ -85,7 +84,7 @@ function toothLossText(evidence: StagingEvidencePayload): string {
   const parts = [`perio: ${periodontal.length}${periodontal.length === 0 ? '' : ` (${teethList(periodontal)})`}`];
   if (cause_not_recorded.length > 0) parts.push(`cause not recorded: ${teethList(cause_not_recorded)}`);
   if (not_counted.length > 0) {
-    parts.push(`not counted: ${not_counted.map((lost) => `#${lost.tooth} ${lost.reason ?? ''}`.trim()).join(', ')}`);
+    parts.push(`not counted: ${not_counted.map((lost) => `#${lost.tooth} ${lost.reason === null ? '' : missingReasonLabel(lost.reason)}`.trim()).join(', ')}`);
   }
   return parts.join(' · ');
 }
@@ -111,14 +110,14 @@ export function evidenceRows(
   held: readonly string[],
   today: string,
 ): SelectOption[] {
-  const row = (id: Exclude<RowId, 'footer'>, key: string, name: string, text: string): SelectOption => {
+  const row = (id: RowId, key: string, name: string, text: string): SelectOption => {
     const missing = missingPermission(id, held);
     return {
       id,
       key,
       label: `${name} · ${text}`,
       glyph: 'rows',
-      ...(missing === undefined ? {} : { disabled: `Needs ${missing}` }),
+      ...(missing === undefined ? {} : { disabled: needsPermission(missing) }),
     };
   };
   return [
@@ -128,7 +127,6 @@ export function evidenceRows(
     row('tobacco', 't', 'Tobacco', evidence.tobacco ?? NOT_RECORDED),
     row('diabetes', 'd', 'Diabetes', diabetesText(evidence.diabetes)),
     row('stage', 's', 'Stage', stageText(evidence, today)),
-    { id: 'footer', label: FOOTER_LABEL, glyph: 'rows', disabled: STAGING_FOOTER },
   ];
 }
 
@@ -147,7 +145,7 @@ async function runBoneLoss(flow: StagingEvidenceFlow, evidence: StagingEvidenceP
 }
 
 function causeLabel(reason: MissingReasonPayload | null): string {
-  return reason === null ? 'cause not recorded' : reason;
+  return reason === null ? 'cause not recorded' : missingReasonLabel(reason);
 }
 
 type RevisableTooth = {
@@ -187,14 +185,15 @@ async function runToothLoss(flow: StagingEvidenceFlow, evidence: StagingEvidence
   const cause = await ask(flow, options, PROMPT_CAUSE);
   const reason = (await flow.menu.input(PROMPT_CAUSE_REASON)).trim();
   if (reason === '') throw new NoteRefused(NEEDS_A_REASON);
+  const causeWord = missingReasonLabel(cause);
   await confirm(
     flow,
     PROMPT_CAUSE_CONFIRM,
-    `Set the cause of #${chosen.lost.tooth} to ${cause} for ${flow.patientName}?`,
+    `Set the cause of #${chosen.lost.tooth} to ${causeWord} for ${flow.patientName}?`,
   );
   await flow.post(
     { command: 'revise_missing_reason', ...chosen.subject, missing_reason: cause as MissingReasonPayload, reason },
-    `Set the cause of #${chosen.lost.tooth} to ${cause} for ${flow.patientName}`,
+    `Set the cause of #${chosen.lost.tooth} to ${causeWord} for ${flow.patientName}`,
   );
 }
 
@@ -202,11 +201,12 @@ export async function runStagingEvidence(flow: StagingEvidenceFlow): Promise<voi
   const evidence = await flow.evidence();
   if (evidence === null) throw new NoteRefused(NO_PERIO_EXAM);
   const today = flow.today();
-  const row = await ask(
-    flow,
+  const picked = await flow.menu.select(
     evidenceRows(evidence, flow.permissions(), today),
-    stagingTitle(flow.patientName, evidence.exam_on, today),
+    { prompt: stagingTitle(flow.patientName, evidence.exam_on, today), note: STAGING_FOOTER },
   );
+  if (typeof picked !== 'string') throw new MenuCancel();
+  const row = picked;
   if (row === 'bone_loss') return runBoneLoss(flow, evidence);
   if (row === 'tooth_loss') return runToothLoss(flow, evidence);
   if (row === 'tobacco' || row === 'diabetes') return flow.recordRiskFlag(row);

@@ -1,3 +1,4 @@
+import { needsPermission } from '../labels.ts';
 import { fillVisitPrompt } from './appointment.ts';
 import { COUNTS_PLACEHOLDER, NO_REVIEWS, reviewsSuffix } from './breakglass.ts';
 import type { ReviewCounts } from './breakglass.ts';
@@ -601,7 +602,7 @@ export function offered(registry: Registry, route: string, ctx: MenuContext, han
 }
 
 export function deniedMessage(permission: string, holders: readonly string[]): string {
-  const need = 'Needs ' + permission + '. ';
+  const need = `${needsPermission(permission)}. `;
   if (holders.length === 0) return need + 'No role grants it.';
   return need + holderClause(holders) + ' can do this.';
 }

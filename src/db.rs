@@ -6,12 +6,20 @@ use std::time::Duration;
 
 use chrono::{DateTime, FixedOffset, Local, NaiveDateTime, TimeDelta};
 use rusqlite::backup::Backup;
-use rusqlite::{Connection, OpenFlags, ffi};
+use rusqlite::{Connection, OpenFlags, Params, Row, ffi};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
 
 use crate::migrations::{self, MigrationError, Step};
 use crate::permissions;
 
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+const SERVER_CACHE_SIZE_KIB: i32 = -16_384;
+const AUTH_CACHE_SIZE_KIB: i32 = -2_048;
+const SERVER_MMAP_BYTES: i64 = 67_108_864;
+const DEFAULT_STMT_CACHE_CAPACITY: usize = 64;
+const SERVER_STMT_CACHE_CAPACITY: usize = 128;
+const AUTH_STMT_CACHE_CAPACITY: usize = 32;
 const PRAKARI_SCHEMA: &str = include_str!("../schema/prakari/schema.sql");
 
 pub use rusqlite::Error as DbError;
@@ -158,6 +166,34 @@ impl Db {
         Ok(reader)
     }
 
+    pub fn auth_reader(&self, path: &Path) -> rusqlite::Result<Self> {
+        self.use_write_ahead_log()?;
+        let mut reader = Self::open_prakari_read_only(path, self.clock.get())?;
+        reader.share_root.clone_from(&self.share_root);
+        reader.tune_for_auth_reader()?;
+        Ok(reader)
+    }
+
+    pub fn tune_for_server(&self) -> rusqlite::Result<()> {
+        self.conn.pragma_update(None, "temp_store", "MEMORY")?;
+        self.conn
+            .pragma_update(None, "cache_size", SERVER_CACHE_SIZE_KIB)?;
+        self.conn
+            .pragma_update(None, "mmap_size", SERVER_MMAP_BYTES)?;
+        self.conn
+            .set_prepared_statement_cache_capacity(SERVER_STMT_CACHE_CAPACITY);
+        Ok(())
+    }
+
+    fn tune_for_auth_reader(&self) -> rusqlite::Result<()> {
+        self.conn.pragma_update(None, "temp_store", "MEMORY")?;
+        self.conn
+            .pragma_update(None, "cache_size", AUTH_CACHE_SIZE_KIB)?;
+        self.conn
+            .set_prepared_statement_cache_capacity(AUTH_STMT_CACHE_CAPACITY);
+        Ok(())
+    }
+
     pub fn memory_report_snapshot(&self) -> rusqlite::Result<Self> {
         let mut copy = Connection::open_in_memory()?;
         Backup::new(&self.conn, &mut copy)?.run_to_completion(i32::MAX, Duration::ZERO, None)?;
@@ -227,6 +263,7 @@ impl Db {
     fn configured(conn: Connection, clock: Clock) -> rusqlite::Result<Self> {
         conn.busy_timeout(BUSY_TIMEOUT)?;
         conn.pragma_update(None, "synchronous", "FULL")?;
+        conn.set_prepared_statement_cache_capacity(DEFAULT_STMT_CACHE_CAPACITY);
         Ok(Self {
             conn,
             clock: Cell::new(clock),
@@ -251,6 +288,21 @@ impl Db {
                 "journal_mode stayed {mode} instead of switching to wal"
             )),
         ))
+    }
+
+    pub(crate) fn query_cached_all<T, P, F>(
+        &self,
+        sql: &str,
+        params: P,
+        f: F,
+    ) -> rusqlite::Result<Vec<T>>
+    where
+        P: Params,
+        F: FnMut(&Row<'_>) -> rusqlite::Result<T>,
+    {
+        let mut statement = self.conn.prepare_cached(sql)?;
+        let rows = statement.query_map(params, f)?;
+        rows.collect()
     }
 
     pub fn in_transaction<T, E>(&self, operation: impl FnOnce(&Db) -> Result<T, E>) -> Result<T, E>
@@ -390,6 +442,17 @@ fn pre_migration_copy(path: &Path, first_pending_version: i64) -> PathBuf {
     let mut name = path.as_os_str().to_os_string();
     name.push(format!(".pre-v{first_pending_version}"));
     PathBuf::from(name)
+}
+
+pub(crate) fn to_json<T: Serialize + ?Sized>(value: &T) -> rusqlite::Result<String> {
+    serde_json::to_string(value)
+        .map_err(|failure| rusqlite::Error::ToSqlConversionFailure(Box::new(failure)))
+}
+
+pub(crate) fn from_json<T: DeserializeOwned>(json: &str) -> rusqlite::Result<T> {
+    serde_json::from_str(json).map_err(|failure| {
+        rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(failure))
+    })
 }
 
 pub(crate) fn require_balanced_journal(conn: &Connection) -> rusqlite::Result<()> {

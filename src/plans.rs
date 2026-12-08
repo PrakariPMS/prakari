@@ -6,15 +6,15 @@ use rusqlite::{OptionalExtension, params};
 
 use crate::chart_events::{self, NewEvent, StreamType};
 use crate::clinical::{
-    AnatomicalTargetInput, ClinicalError, Reference, TARGET_JSON, TargetProjection,
-    patient_of_chart, procedure_chart, require_alloy_on_metal, require_reference,
-    require_valid_region, writable_chart,
+    AnatomicalTargetInput, ClinicalError, Reference, TargetProjection, patient_of_chart,
+    procedure_chart, require_alloy_on_metal, require_reference, require_valid_region,
+    writable_chart,
 };
 use crate::clinical_corrections;
 use crate::code_anatomy::{self, CodeAnatomyWarning};
 use crate::commands::{self, Command, CommandError, CommandRequest, ReadTarget, Reader};
 use crate::coverage::{self, NewEstimate};
-use crate::dates::{SqlDate, parse_local_datetime};
+use crate::dates::{date_text, parse_local_datetime};
 use crate::db::Db;
 use crate::domain_events::{self, DomainEventType, NewDomainEvent};
 use crate::fee_catalog::{self, NO_PROVIDER};
@@ -952,17 +952,19 @@ fn write_plan_undo(
     let created = created_plan_version(db, undone_command_id)?;
     screen_plan_undo(db, undone_command_id, &created)?;
     let owner = writable_chart(db, &created.chart_id)?;
-    let payload: String = db.conn().query_row(
-        "SELECT json_object('reason', ?1, 'undone_command_id', ?2, 'undone_event_id', ?3, \
-                'version_id', ?4)",
-        params![
-            reason,
-            undone_command_id,
-            created.event_id,
-            created.version_id
-        ],
-        |row| row.get(0),
-    )?;
+    #[derive(serde::Serialize)]
+    struct VersionUndonePayload<'a> {
+        reason: &'a str,
+        undone_command_id: &'a str,
+        undone_event_id: &'a str,
+        version_id: &'a str,
+    }
+    let payload = crate::db::to_json(&VersionUndonePayload {
+        reason,
+        undone_command_id,
+        undone_event_id: &created.event_id,
+        version_id: &created.version_id,
+    })?;
     chart_events::append_event(
         db,
         command_id,
@@ -1104,52 +1106,56 @@ fn next_version_number(db: &Db, plan_id: &str) -> rusqlite::Result<i64> {
 }
 
 fn version_payload(
-    db: &Db,
+    _db: &Db,
     version_id: &str,
     version_number: i64,
     label: &str,
 ) -> rusqlite::Result<String> {
-    db.conn().query_row(
-        "SELECT json_object('version_id', ?1, 'version_number', ?2, 'label', ?3)",
-        params![version_id, version_number, label],
-        |row| row.get(0),
-    )
+    #[derive(serde::Serialize)]
+    struct VersionPayload<'a> {
+        version_id: &'a str,
+        version_number: i64,
+        label: &'a str,
+    }
+    crate::db::to_json(&VersionPayload {
+        version_id,
+        version_number,
+        label,
+    })
 }
 
 fn item_payload(
-    db: &Db,
+    _db: &Db,
     version_id: &str,
     item_id: &str,
     item: &PlannedItem,
 ) -> rusqlite::Result<String> {
-    let target = item.target.as_ref();
-    db.conn().query_row(
-        &format!(
-            "SELECT json_object('version_id', :version_id, 'item_id', :item_id, \
-                    'procedure_code_id', :procedure_code_id, 'phase', :phase, \
-                    'material', :material, 'alloy', :alloy, 'target', {TARGET_JSON})"
-        ),
-        rusqlite::named_params! {
-            ":version_id": version_id,
-            ":item_id": item_id,
-            ":procedure_code_id": item.procedure_code_id,
-            ":phase": item.phase,
-            ":material": item.material.map(Material::as_str),
-            ":alloy": item.alloy.map(AlloyGrade::as_str),
-            ":has_target": target.is_some(),
-            ":numbering_system": target.and_then(|target| {
-                target.numbering_system.or_else(|| {
-                    matches!(target.region_kind, Some("arch" | "quadrant" | "sextant"))
-                        .then_some("universal")
-                })
-            }),
-            ":tooth": target.and_then(|target| target.tooth),
-            ":surfaces": target.and_then(|target| target.surfaces),
-            ":region_kind": target.and_then(|target| target.region_kind),
-            ":region": target.and_then(|target| target.region),
-        },
-        |row| row.get(0),
-    )
+    let target = item.target.map(|target| AnatomicalTargetInput {
+        numbering_system: target.numbering_system.or_else(|| {
+            matches!(target.region_kind, Some("arch" | "quadrant" | "sextant"))
+                .then_some("universal")
+        }),
+        ..target
+    });
+    #[derive(serde::Serialize)]
+    struct ItemPayload<'a> {
+        version_id: &'a str,
+        item_id: &'a str,
+        procedure_code_id: &'a str,
+        phase: i64,
+        material: Option<&'a str>,
+        alloy: Option<&'a str>,
+        target: Option<AnatomicalTargetInput<'a>>,
+    }
+    crate::db::to_json(&ItemPayload {
+        version_id,
+        item_id,
+        procedure_code_id: item.procedure_code_id,
+        phase: item.phase,
+        material: item.material.map(Material::as_str),
+        alloy: item.alloy.map(AlloyGrade::as_str),
+        target,
+    })
 }
 
 #[derive(Clone, Copy)]
@@ -1187,17 +1193,33 @@ fn write_decision(
             follow_up_on,
         } => (reason, follow_up_on),
     };
-    let payload: String = match decision {
-        Decision::Accept => db.conn().query_row(
-            "SELECT json_object('item_id', ?1, 'estimate_id', ?2)",
-            params![plan_item_id, estimate_id],
-            |row| row.get(0),
-        )?,
-        Decision::Decline { .. } => db.conn().query_row(
-            "SELECT json_object('item_id', ?1, 'reason', ?2, 'follow_up_on', ?3, 'estimate_id', ?4)",
-            params![plan_item_id, reason, follow_up_on.map(SqlDate), estimate_id],
-            |row| row.get(0),
-        )?,
+    let payload = match decision {
+        Decision::Accept => {
+            #[derive(serde::Serialize)]
+            struct AcceptPayload<'a> {
+                item_id: &'a str,
+                estimate_id: Option<&'a str>,
+            }
+            crate::db::to_json(&AcceptPayload {
+                item_id: plan_item_id,
+                estimate_id: estimate_id.as_deref(),
+            })?
+        }
+        Decision::Decline { .. } => {
+            #[derive(serde::Serialize)]
+            struct DeclinePayload<'a> {
+                item_id: &'a str,
+                reason: Option<&'a str>,
+                follow_up_on: Option<String>,
+                estimate_id: Option<&'a str>,
+            }
+            crate::db::to_json(&DeclinePayload {
+                item_id: plan_item_id,
+                reason,
+                follow_up_on: follow_up_on.map(date_text),
+                estimate_id: estimate_id.as_deref(),
+            })?
+        }
     };
     chart_events::append_event(
         db,
@@ -1306,11 +1328,19 @@ fn decline_other_options(
         if completed || status == PlanItemState::Declined.as_str() {
             continue;
         }
-        let payload: String = db.conn().query_row(
-            "SELECT json_object('item_id', ?1, 'reason', ?2, 'follow_up_on', NULL, 'estimate_id', NULL)",
-            params![sibling_id, reason],
-            |row| row.get(0),
-        )?;
+        #[derive(serde::Serialize)]
+        struct SiblingDeclinePayload<'a> {
+            item_id: &'a str,
+            reason: &'a str,
+            follow_up_on: Option<&'a str>,
+            estimate_id: Option<&'a str>,
+        }
+        let payload = crate::db::to_json(&SiblingDeclinePayload {
+            item_id: &sibling_id,
+            reason,
+            follow_up_on: None,
+            estimate_id: None,
+        })?;
         chart_events::append_event(
             db,
             command_id,
@@ -1424,11 +1454,15 @@ pub(crate) fn mark_referred_for_outgoing_referral(
     if chart_events::plan::item_referred(db, plan_item_id)? == Some(true) {
         return Ok(());
     }
-    let payload: String = db.conn().query_row(
-        "SELECT json_object('item_id', ?1, 'referred', json('true'))",
-        [plan_item_id],
-        |row| row.get(0),
-    )?;
+    #[derive(serde::Serialize)]
+    struct ReferredPayload<'a> {
+        item_id: &'a str,
+        referred: bool,
+    }
+    let payload = crate::db::to_json(&ReferredPayload {
+        item_id: plan_item_id,
+        referred: true,
+    })?;
     chart_events::append_event(
         db,
         command_id,
@@ -1455,11 +1489,15 @@ fn write_referral(
     let item = stored_plan_item(db, plan_item_id, chart_events::next_position(db)?)?;
     let owner = writable_chart(db, &item.chart_id)?;
     referral_guard(&item.ctx).map_err(clinical_refusal)?;
-    let payload: String = db.conn().query_row(
-        "SELECT json_object('item_id', ?1, 'referred', json(?2))",
-        params![plan_item_id, if referred { "true" } else { "false" }],
-        |row| row.get(0),
-    )?;
+    #[derive(serde::Serialize)]
+    struct ReferredPayload<'a> {
+        item_id: &'a str,
+        referred: bool,
+    }
+    let payload = crate::db::to_json(&ReferredPayload {
+        item_id: plan_item_id,
+        referred,
+    })?;
     chart_events::append_event(
         db,
         command_id,
@@ -1495,11 +1533,15 @@ fn write_phase_target(
     let owner = writable_chart(db, chart_id)?;
     let plan_id = chart_events::plan::current_plan_with_phase(db, chart_id, phase)?
         .ok_or(ClinicalError::PlanPhaseUnknown { phase })?;
-    let payload: String = db.conn().query_row(
-        "SELECT json_object('phase', ?1, 'target_on', ?2)",
-        params![phase, target_on.map(SqlDate)],
-        |row| row.get(0),
-    )?;
+    #[derive(serde::Serialize)]
+    struct PhaseTargetPayload {
+        phase: i64,
+        target_on: Option<String>,
+    }
+    let payload = crate::db::to_json(&PhaseTargetPayload {
+        phase,
+        target_on: target_on.map(date_text),
+    })?;
     chart_events::append_event(
         db,
         command_id,
@@ -1545,11 +1587,15 @@ fn write_alternatives(
         .iter()
         .map(|note| note.map(str::trim).filter(|note| !note.is_empty()))
         .collect();
-    let payload: String = db.conn().query_row(
-        "SELECT json_object('item_ids', json(?1), 'longevity_notes', json(?2))",
-        params![json_array(db, item_ids)?, json_array(db, &notes)?],
-        |row| row.get(0),
-    )?;
+    #[derive(serde::Serialize)]
+    struct AlternativesPayload<'a> {
+        item_ids: &'a [&'a str],
+        longevity_notes: &'a [Option<&'a str>],
+    }
+    let payload = crate::db::to_json(&AlternativesPayload {
+        item_ids,
+        longevity_notes: &notes,
+    })?;
     chart_events::append_event(
         db,
         command_id,
@@ -1573,15 +1619,6 @@ fn write_alternatives(
         command_id,
     )?;
     Ok(plan_id)
-}
-
-fn json_array<T: rusqlite::ToSql>(db: &Db, values: &[T]) -> rusqlite::Result<String> {
-    let placeholders = vec!["?"; values.len()].join(", ");
-    db.conn().query_row(
-        &format!("SELECT json_array({placeholders})"),
-        rusqlite::params_from_iter(values),
-        |row| row.get(0),
-    )
 }
 
 fn require_offerable(db: &Db, chart_id: &str, item_ids: &[&str]) -> Result<String, ClinicalError> {

@@ -1,6 +1,7 @@
 <script lang="ts">
   import { noChartText } from './chart/noChart';
   import { failureText } from './failureText';
+  import { needsPermission } from './labels';
   import { formatCents } from './menu/ledger';
   import { WaitlistPolicyStopped, runCollectDeposit } from './menu/waitlistPolicy';
   import { sentLabDueOn, visitStartClock } from './visitDetail';
@@ -261,14 +262,14 @@
   const LEDGER_PERMISSION = 'money.view_ledger';
   const BOOK_LOAD_FAILURE = 'The day book could not be loaded.';
   const BOOK_STALE_FAILURE =
-    'The day book could not be read again, so what it shows may be out of date.';
+    'Could not refresh the schedule. What is shown may be out of date.';
   const UNDO_CONFIRMATION = 'Undone.';
   const SCHEDULE_WITHHELD =
-    'This sign-in does not hold schedule.view, so there is no day book. Open the menu for what it can do.';
-  const HOME_HEADING = 'This sign-in can open';
+    'Your account does not have schedule access, so no schedule is shown. Open the menu to see what is available.';
+  const HOME_HEADING = 'Available actions';
   const ALWAYS_OFFERED = new Set(['help', 'signout', 'setup.second_factor']);
   const NO_SCREEN_PERMISSIONS: ReadonlyArray<readonly [DirectPermission, string]> = [
-    ['setup.office', 'Office setup has no screen yet.'],
+    ['setup.office', 'Office setup is not available in the browser.'],
   ];
   let held = $state<string[]>([]);
   let permissionsRead = $state(false);
@@ -443,17 +444,43 @@
     if (!offeredItems.every((item) => ALWAYS_OFFERED.has(item.id))) return null;
     const heldOnly = NO_SCREEN_PERMISSIONS.find(([permission]) => shellState.holds(permission));
     if (heldOnly === undefined) return null;
-    return `This sign-in holds ${heldOnly[0]}. ${heldOnly[1]}`;
+    return heldOnly[1];
   });
+
+  const inFlightDayBooks = new Map<string, Promise<DayBookPayload>>();
+  let loadedBookReload = -1;
+
+  function fetchDayBook(wantedOffice: string, day: string): Promise<DayBookPayload> {
+    const key = `${wantedOffice}\0${day}`;
+    const pending = inFlightDayBooks.get(key);
+    if (pending !== undefined) return pending;
+    const promise = readDayBook(wantedOffice, day).finally(() => {
+      if (inFlightDayBooks.get(key) === promise) inFlightDayBooks.delete(key);
+    });
+    inFlightDayBooks.set(key, promise);
+    return promise;
+  }
 
   $effect(() => {
     const wantedOffice = officeId;
     const dates = weekKey === '' ? [] : weekKey.split(',');
-    void reload;
+    const currentReload = reload;
     if (!scheduleReadsAllowed() || !wantedOffice || dates.length === 0) return;
     let current = true;
     weekLoading = true;
-    Promise.all(dates.map((day) => readDayBook(wantedOffice, day)))
+    const cachedBook = untrack(() => book);
+    const stale = untrack(() => staleBook);
+    Promise.all(
+      dates.map((day) =>
+        cachedBook !== null &&
+        loadedBookReload === currentReload &&
+        cachedBook.office_id === wantedOffice &&
+        cachedBook.date === day &&
+        !(stale !== null && stale.officeId === wantedOffice && stale.date === day)
+          ? Promise.resolve(cachedBook)
+          : fetchDayBook(wantedOffice, day),
+      ),
+    )
       .then((books) => {
         if (current) week = visibleWeek(books);
       })
@@ -502,14 +529,15 @@
   $effect(() => {
     const wantedOffice = officeId;
     const wantedDate = date;
-    void reload;
+    const currentReload = reload;
     if (!wantedOffice || !wantedDate || !scheduleReadsAllowed()) return;
     let current = true;
     loading = true;
     failure = '';
-    readDayBook(wantedOffice, wantedDate)
+    fetchDayBook(wantedOffice, wantedDate)
       .then((payload) => {
         if (!current) return;
+        loadedBookReload = currentReload;
         acceptBook(payload);
         const closed = payload.open_hours === null;
         const known = closedDates.includes(payload.date);
@@ -649,6 +677,18 @@
     }
   }
 
+  const inFlightPermissions = new Map<string, Promise<PermissionsPayload>>();
+
+  function fetchOfficePermissions(id: string): Promise<PermissionsPayload> {
+    const pending = inFlightPermissions.get(id);
+    if (pending !== undefined) return pending;
+    const promise = readPermissions(id).finally(() => {
+      if (inFlightPermissions.get(id) === promise) inFlightPermissions.delete(id);
+    });
+    inFlightPermissions.set(id, promise);
+    return promise;
+  }
+
   $effect(() => {
     const wantedOffice = officeId;
     if (!wantedOffice) return;
@@ -661,7 +701,7 @@
     breakGlassReasons = [];
     breakGlassPatients = [];
     canBreakGlass = false;
-    readPermissions(wantedOffice)
+    fetchOfficePermissions(wantedOffice)
       .then((payload) => {
         if (!current) return;
         applyPermissions(payload);
@@ -683,7 +723,7 @@
     heldAnywhereRead = false;
     Promise.all(
       listed.map((entry) =>
-        readPermissions(entry.id).then(
+        fetchOfficePermissions(entry.id).then(
           (payload) => payload.held,
           (error: unknown) => {
             if (error instanceof ApiError && error.status === 401) throw error;
@@ -2354,7 +2394,7 @@
         {/if}
         {#if offeredGroups.length > 0}
           <section class="panel-card home-list" data-testid="home-offered-list" aria-labelledby="home-offered-heading">
-            <h2 class="panel-title" id="home-offered-heading" data-testid="home-offered-heading">{HOME_HEADING}</h2>
+            <h2 class="home-heading" id="home-offered-heading" data-testid="home-offered-heading">{HOME_HEADING}</h2>
             {#each offeredGroups as group (`${group.group}:${group.items.map((item) => item.id).join(' ')}`)}
               <div class="home-group">
                 {#if group.group !== ''}
@@ -2491,7 +2531,7 @@
               <div class="gap-fill-head">
                 <div class="gap-fill-titles">
                   <h2 class="gap-fill-title" id="gap-fill-title">Fill {gapFill.operatoryName}</h2>
-                  <p class="gap-fill-meta mono">{longRange(gapFill.from, gapFill.to)} · {gapFill.durationMinutes} min</p>
+                  <p class="gap-fill-meta"><span class="mono">{longRange(gapFill.from, gapFill.to)}</span> · <span class="tnum">{gapFill.durationMinutes} min</span></p>
                 </div>
                 <button
                   type="button"
@@ -2519,7 +2559,7 @@
                       data-source={candidate.source}
                       data-matches-zone={candidate.matches_zone}
                       disabled={!candidate.can_fill || gapFill.filling}
-                      title={candidate.can_fill ? undefined : held.includes('schedule.book') ? 'Cannot fill this gap' : 'Needs schedule.book'}
+                      title={candidate.can_fill ? undefined : held.includes('schedule.book') ? undefined : needsPermission('schedule.book')}
                       onclick={() => void fillGapWithCandidate(candidate)}
                     >
                       <span class="gap-fill-row-top">
@@ -2535,7 +2575,7 @@
                       </span>
                       <span class="gap-fill-row-sub">
                         <span>{candidate.appointment_type_name}</span>
-                        <span class="mono">{candidate.duration_minutes} min</span>
+                        <span class="tnum">{candidate.duration_minutes} min</span>
                       </span>
                     </button>
                   {/each}
@@ -2961,6 +3001,13 @@
     font-weight: 600;
   }
 
+  .home-heading {
+    margin: 0 0 var(--space-2);
+    font-size: var(--text-base);
+    font-weight: 600;
+    color: var(--ink);
+  }
+
   .gap-fill-menu {
     position: absolute;
     top: 64px;
@@ -3014,7 +3061,6 @@
   .gap-fill-list {
     display: flex;
     flex-direction: column;
-    gap: 6px;
   }
 
   .gap-fill-item {
@@ -3022,18 +3068,22 @@
     flex-direction: column;
     gap: 4px;
     width: 100%;
-    padding: 8px 10px;
-    border: 1px solid var(--hairline);
-    border-radius: 8px;
-    background: var(--surface);
+    padding: 8px 6px;
+    border: 0;
+    border-bottom: 1px solid var(--hairline);
+    border-radius: 6px;
+    background: transparent;
     color: var(--ink);
     text-align: left;
+  }
+
+  .gap-fill-item:last-child {
+    border-bottom: 0;
   }
 
   .gap-fill-item:hover:not(:disabled),
   .gap-fill-item:focus-visible:not(:disabled) {
     background: var(--hover);
-    border-color: var(--accent-line);
   }
 
   .gap-fill-item:disabled {

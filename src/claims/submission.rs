@@ -171,11 +171,15 @@ pub(crate) fn append_acknowledged(
     let claim = load_claim(db, claim_id)?.ok_or(ClaimError::UnknownClaim)?;
     let owner = writable_chart(db, &claim.chart_id).map_err(ClaimError::Chart)?;
     require_transition(&claim, ClaimEvent::Acknowledged)?;
-    let payload: String = db.conn().query_row(
-        "SELECT json_object('outbox_message_id', ?1, 'reference', ?2)",
-        params![outbox_message_id, reference],
-        |row| row.get(0),
-    )?;
+    #[derive(serde::Serialize)]
+    struct AcknowledgedPayload<'a> {
+        outbox_message_id: &'a str,
+        reference: &'a str,
+    }
+    let payload = crate::db::to_json(&AcknowledgedPayload {
+        outbox_message_id,
+        reference,
+    })?;
     let event_id = chart_events::append_event(
         db,
         command_id,

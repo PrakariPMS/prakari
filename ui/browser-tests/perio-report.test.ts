@@ -250,13 +250,13 @@ test('v x calls window.print once and draws the report head with the patient, th
   assert.deepEqual(lines, [
     'Periodontal exam report',
     `${PATIENT} · chart ${(await chartHeader()).chart_number}`,
-    `Exam ${shortDate(today)} · In progress, not finished`,
+    `Exam ${shortDate(today)} · In progress`,
     `Coverage: ${exam.sites_assessed}/${exam.sites_eligible} sites assessed · partial`,
     `Bleeding on probing ${bleedingPercent(exam)} of probed sites (${exam.bleeding_sites} of ${exam.sites_assessed})`,
     `No readings on the exam date (missing, unerupted or pontic): #${ABSENT_TOOTH}`,
     `Recorded by ${exam.recorded_by.join(', ')}`,
     `${exam.sites_carried} sites show values carried from the ${shortDate(SOURCE_EXAM_ON)} exam, not remeasured`,
-    'Stage III · Grade B · bone loss 33% (as entered; not computed)',
+    'Stage III · Grade B · bone loss 33%',
     `Printed ${shortDate(today)} · measurements in mm`,
   ]);
   assert.ok(exam.recorded_by.length > 0);
@@ -554,7 +554,7 @@ test('v x while comparing prints the comparison, and with Compare off prints the
   await pressSequence(page, ['Control+Space', 'v', 'm']);
   await expect(page.getByTestId('perio-grid')).toHaveAttribute('data-compare', 'true');
   await expect(page.getByTestId('perio-report-line').nth(2)).toHaveText(
-    `Exam ${shortDate(SOURCE_EXAM_ON)} compared with ${shortDate(OLDER_EXAM_ON)} · In progress, not finished`,
+    `Exam ${shortDate(SOURCE_EXAM_ON)} compared with ${shortDate(OLDER_EXAM_ON)} · In progress`,
   );
   await printReportByKeys();
   await expect(page.getByTestId('chart-status')).toHaveCount(0);
@@ -564,7 +564,7 @@ test('v x while comparing prints the comparison, and with Compare off prints the
   await expect(page.getByTestId('perio-grid')).toHaveAttribute('data-compare', 'false');
   await expect(page.getByTestId('perio-report')).toHaveCount(1);
   await expect(page.getByTestId('perio-report-line').nth(2)).toHaveText(
-    `Exam ${shortDate(SOURCE_EXAM_ON)} · In progress, not finished`,
+    `Exam ${shortDate(SOURCE_EXAM_ON)} · In progress`,
   );
   await printReportByKeys();
   await waitForPrinted(2);

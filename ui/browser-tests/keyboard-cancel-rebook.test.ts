@@ -267,7 +267,7 @@ test('W3-08: cancelling a future hygiene visit by keys with reason schedule conf
   const row = unscheduledRow(booked.appointmentId);
   await expect(row).toBeVisible();
   await expect(row).toContainText(RECALL_PATIENT);
-  await expect(row).toContainText('cancelled');
+  await expect(row).toContainText('Cancelled');
   await expect(row).toContainText('schedule conflict');
 
   await pressSequence(page, ['Control+Space', 'g', 'r']);

@@ -47,14 +47,14 @@ export const FONT_SIZE_ALLOWANCE: Record<string, Allowance> = {
   'ui/src/lib/chart/ContextMenu.svelte': { count: 2 },
   'ui/src/lib/chart/GlanceCard.svelte': { count: 1 },
   'ui/src/lib/chart/Odontogram.svelte': { count: 4 },
-  'ui/src/lib/chart/PerioExams.svelte': { count: 3 },
+  'ui/src/lib/chart/PerioExams.svelte': { count: 1 },
   'ui/src/lib/chart/PerioGrid.svelte': { count: 10 },
   'ui/src/lib/chart/PerioReportHead.svelte': { count: 2 },
   'ui/src/lib/chart/PerioSummaryCard.svelte': { count: 1 },
   'ui/src/lib/chart/QuickLine.svelte': { count: 2 },
-  'ui/src/lib/chart/Timeline.svelte': { count: 3 },
+  'ui/src/lib/chart/Timeline.svelte': { count: 2 },
   'ui/src/lib/chart/ToothCard.svelte': { count: 4 },
-  'ui/src/lib/menu/KeyList.svelte': { count: 4 },
+  'ui/src/lib/menu/KeyList.svelte': { count: 3 },
   'ui/src/lib/menu/Menu.svelte': { count: 7 },
 };
 
@@ -67,7 +67,6 @@ export const READING_FLOOR_ALLOWANCE: Record<string, Allowance> = {
   'ui/src/lib/chart/Odontogram.svelte': { count: 3 },
   'ui/src/lib/chart/PerioGrid.svelte': { count: 8 },
   'ui/src/lib/chart/PerioSummaryCard.svelte': { count: 1 },
-  'ui/src/lib/chart/Timeline.svelte': { count: 1 },
 };
 
 export const CONTRAST_EXCEPTIONS: ContrastException[] = [

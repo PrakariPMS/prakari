@@ -27,7 +27,7 @@
     { key: 'journal_lines', label: 'Ledger journal lines', value: bundle.counts.journal_lines },
     { key: 'documents', label: 'Images & documents', value: bundle.counts.documents },
     { key: 'imported_claims', label: 'Historical reference claims', value: bundle.counts.imported_claims },
-    { key: 'tables', label: 'SQLite tables in data dictionary', value: bundle.tables.length },
+    { key: 'tables', label: 'Record tables in data dictionary', value: bundle.tables.length },
   ]);
 </script>
 
@@ -45,7 +45,7 @@
       {bundle.reconciliation_ok ? 'Reconciled' : 'Reconciliation discrepancy'} · {bundle.ledger_balanced ? 'Ledger balanced' : 'Ledger unbalanced'}
     </p>
     <p class="muted" data-testid="export-ledger-tie">
-      Accounts receivable: {formatCents(bundle.receivable_cents)} · A/R aging report: {formatCents(bundle.ar_report_cents)} · Manifest rows: {bundle.documents_manifest.length}
+      Accounts receivable: {formatCents(bundle.receivable_cents)} · A/R aging report: {formatCents(bundle.ar_report_cents)} · Documents indexed: {bundle.documents_manifest.length}
     </p>
 
     <h3>Included record sets</h3>
@@ -62,10 +62,10 @@
 
     <div class="actions">
       <button class="download" type="button" data-testid="export-download-dictionary" onclick={ondownload}>
-        Download data dictionary (dictionary.md)
+        Download data dictionary <kbd>d</kbd>
       </button>
     </div>
-    <p class="keys muted"><kbd>d</kbd> Download data dictionary · <kbd>Esc</kbd> Close card</p>
+    <p class="keys muted"><kbd>Esc</kbd> Close</p>
   </div>
 </div>
 

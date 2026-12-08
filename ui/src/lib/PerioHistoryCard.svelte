@@ -6,6 +6,7 @@
     PerioSnapshotSitePayload,
     PerioSnapshotToothPayload,
   } from './api/types';
+  import { chartEntryStatusLabel, perioFieldLabel } from './labels';
   import { localDateOf } from './menu/notes';
 
   type Props = {
@@ -79,14 +80,14 @@
     const place = change.site !== null ? `${change.tooth}/${change.site}` : `#${change.tooth}`;
     const before = changeValue(change.field, change.before);
     const after = changeValue(change.field, change.after);
-    return `${place} ${change.field}: ${before} -> ${after}`;
+    return `${place} ${perioFieldLabel(change.field)}: ${before} → ${after}`;
   }
 
   function snapshotStatusLabel(snapshot: PerioExamSnapshotPayload): string {
     if (snapshot.finished_at !== null) {
       return `Finished ${formatInstant(snapshot.finished_at)}`;
     }
-    return snapshot.status;
+    return chartEntryStatusLabel(snapshot.status);
   }
 </script>
 
@@ -100,8 +101,7 @@
         </h2>
         <p class="muted" data-testid="perio-history-meta">
           Status: {snapshotStatusLabel(versions.current)}
-          · Revision {versions.revision}
-          · {versions.revisions.length} {versions.revisions.length === 1 ? 'revision' : 'revisions'}
+          · {versions.revisions.length === 0 ? 'Original version' : `Revision ${versions.revision}`}
         </p>
       </div>
       <div class="head-actions">
@@ -169,7 +169,7 @@
               </div>
               <ul class="changes">
                 {#each revision.changes as change, index (`${revision.event_id}:${index}`)}
-                  <li class="mono" data-testid="perio-history-change">{formatChange(change)}</li>
+                  <li class="tnum" data-testid="perio-history-change">{formatChange(change)}</li>
                 {/each}
               </ul>
             </li>
@@ -244,10 +244,9 @@
 
   h3 {
     margin: 18px 0 6px;
-    font-size: var(--text-sm);
-    font-weight: 650;
+    font-size: var(--text-base);
+    font-weight: 600;
     color: var(--secondary);
-    text-transform: uppercase;
   }
 
   .close {
@@ -299,9 +298,5 @@
 
   .muted {
     color: var(--secondary);
-  }
-
-  .mono {
-    font-variant-numeric: tabular-nums;
   }
 </style>

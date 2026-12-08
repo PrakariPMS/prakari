@@ -221,7 +221,7 @@ test('roles without setup.catalog see s l dimmed naming setup.catalog and send n
     await pressSequence(page, ['Control+Space', 's']);
     const row = page.getByTestId('menu-row-setup.labs');
     await expect(row).toHaveClass(/dimmed/);
-    await expect(row).toContainText('Needs setup.catalog');
+    await expect(row).toContainText('Needs practice catalog setup access');
     await page.press('l');
     await expect(menuTitle()).toHaveText('Setup');
     assert.equal(await requestsSince(cursor), 0);

@@ -328,11 +328,11 @@ test('hygienist without patient.edit sees Communication dimmed naming patient.ed
   const row = page.getByTestId('menu-row-patient.communication');
   await expect(row).toBeVisible();
   await expect(row).toHaveClass(/dimmed/);
-  await expect(row).toContainText('Needs patient.edit');
+  await expect(row).toContainText('Needs patient editing access');
   const cursor = await page.fetchCursor();
   await page.press('z');
   await expect(page.getByRole('dialog', { name: 'Command menu' }).getByRole('status')).toHaveText(
-    'Needs patient.edit. Billing, Dentist, Front desk or Office manager can do this.',
+    'Needs patient editing access. Billing, Dentist, Front desk or Office manager can do this.',
   );
   const posts = (await page.fetchLog()).slice(cursor).filter((entry) => entry.method === 'POST');
   assert.deepEqual(posts, []);

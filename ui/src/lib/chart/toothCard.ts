@@ -1,4 +1,5 @@
 import type { DocumentPayload } from '../api/types.ts';
+import { documentKindLabel } from '../labels.ts';
 import { recallDay } from './banner.ts';
 
 export const RADIOGRAPH_NOTICE = 'Reference only. Not for diagnostic use.';
@@ -31,7 +32,7 @@ export function toothImageRows(documents: readonly DocumentPayload[], tooth: str
     .map((document) => ({
       id: document.id,
       text: [
-        document.kind,
+        documentKindLabel(document.kind),
         document.acquired_on === null ? '' : recallDay(document.acquired_on, today),
         document.provider_name ?? '',
       ]

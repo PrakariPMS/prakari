@@ -108,7 +108,7 @@ async function setPoliciesByKeyboard(values: {
   await expect(title).toContainText('Long appointment deposit');
   await typeIntoFocused(page, input, values.deposit);
   await page.press('Enter');
-  await expect(title).toContainText('Forbid deleting finalized perio exams');
+  await expect(title).toContainText('Finalized perio exam changes');
   await page.press('a');
   await expect(page.getByTestId('menu-row-save')).toBeVisible();
   const cursor = await page.fetchCursor();

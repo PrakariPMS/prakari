@@ -34,7 +34,7 @@ const COMMANDS = /\/commands$/;
 const EMERGENCY_TYPE_ID = '01JD0000000000000000000055';
 const EMERGENCY_MINUTES = 30;
 const RELOAD_FAILED_SENTENCE =
-  'The chart could not be read again, so what it shows may be out of date. Reopen the chart to read it again.';
+  'Could not refresh the chart, so what it shows may be out of date. Reopen the chart to refresh it.';
 const STALE_VISIT_SENTENCE =
   'The visit or plan item this entry names could not be found, so nothing was recorded. The chart has been read again; send the line again.';
 

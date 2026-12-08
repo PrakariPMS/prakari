@@ -1,4 +1,5 @@
 import type { PerioExamPayload } from '../api/types.ts';
+import { perioCoverageLabel } from '../labels.ts';
 import { localDateTime, shortDate } from '../time.ts';
 import { PERIO_CAL_FORMULA, UNDER_THRESHOLD_MARK } from './perioGrid.ts';
 import { romanStage } from './perioSummary.ts';
@@ -39,7 +40,7 @@ function patientLine(context: ReportContext): string {
 
 function examLine(exam: PerioExamPayload, timeZone: string): string {
   const heading = `Exam ${shortDate(exam.exam_on)}`;
-  if (exam.status !== 'finished' || exam.finished_at === null) return `${heading}${SEPARATOR}In progress, not finished`;
+  if (exam.status !== 'finished' || exam.finished_at === null) return `${heading}${SEPARATOR}In progress`;
   const finished = `Finished ${shortDate(localDateTime(timeZone, exam.finished_at).slice(0, 10))}`;
   const incomplete = exam.coverage === 'partial' ? `${SEPARATOR}incomplete` : '';
   return `${heading}${SEPARATOR}${finished}${incomplete}`;
@@ -63,7 +64,7 @@ function stagingLine(exam: PerioExamPayload): string | null {
     ...(exam.grade === null ? [] : [`Grade ${exam.grade}`]),
     ...(exam.bone_loss_pct === null ? [] : [`bone loss ${exam.bone_loss_pct}%`]),
   ];
-  return parts.length === 0 ? null : `${parts.join(SEPARATOR)} (as entered; not computed)`;
+  return parts.length === 0 ? null : parts.join(SEPARATOR);
 }
 
 function absentLine(exam: PerioExamPayload): string[] {
@@ -85,7 +86,7 @@ export function reportHeader(exam: PerioExamPayload, context: ReportContext): st
     'Periodontal exam report',
     patientLine(context),
     examLine(exam, context.timeZone),
-    `Coverage: ${exam.sites_assessed}/${exam.sites_eligible} sites assessed${SEPARATOR}${exam.coverage}`,
+    `Coverage: ${exam.sites_assessed}/${exam.sites_eligible} sites assessed${SEPARATOR}${perioCoverageLabel(exam.coverage)}`,
     bleedingLine(exam),
     ...absentLine(exam),
     ...(exam.recorded_by.length === 0 ? [] : [`Recorded by ${exam.recorded_by.join(', ')}`]),

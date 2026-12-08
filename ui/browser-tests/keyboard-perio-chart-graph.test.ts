@@ -237,11 +237,10 @@ test('W13-04 and W13b-39: comparison direction highlights, SVG comparison line g
   await pressSequence(page, ['Control+Space', 'v', 'l']);
   await expect(page.getByTestId('perio-compare-graph')).toBeVisible();
 
+  await expect(page.getByTestId('perio-compare-graph')).toContainText('Probing depth comparison (mm)');
   const legend = await page.getByTestId('perio-compare-graph-legend').text();
   const prevLabel = shortDate(earlier);
   const currLabel = shortDate(current);
-  assert.ok(legend.includes('PD'), `legend missing PD: ${legend}`);
-  assert.ok(legend.includes('millimeters'), `legend missing millimeters: ${legend}`);
   assert.ok(legend.includes(prevLabel), `legend missing ${prevLabel}: ${legend}`);
   assert.ok(legend.includes(currLabel), `legend missing ${currLabel}: ${legend}`);
 

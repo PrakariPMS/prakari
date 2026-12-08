@@ -5,6 +5,7 @@
   import { imagesForTeeth } from './toothImages';
   import { chartRoleProfile, railOrderFor } from './railOrder';
   import { failureText } from '../failureText';
+  import { regionTargetLabel } from '../labels';
   import { untrack, type Snippet } from 'svelte';
   import {
     ApiError,
@@ -656,15 +657,17 @@
     const office = visitFailed ? '' : visit?.office_id || offices[0]?.id || '';
     const pinnedStop = listed.find((stop) => stop.pinned)?.date ?? null;
     const statePromise = readChartState(id, plan.version_id);
-    const [state, examRows, permissionRows, anyOffice] = await Promise.all([
+    const officeInList = office !== '' && offices.some((entry) => entry.id === office);
+    const [state, examRows, extraOfficePermissions, anyOffice] = await Promise.all([
       statePromise,
       pinnedStop === null
         ? statePromise.then((loaded) => readPerioExams(id, loaded.as_of))
         : readPerioExams(id, pinnedStop),
-      readOfficePermissions(office),
+      office !== '' && !officeInList ? readOfficePermissions(office) : Promise.resolve(null),
       readAllOfficePermissions(offices),
     ]);
     if (serial !== requestSerial) return;
+    const permissionRows = extraOfficePermissions ?? anyOffice.byOffice.get(office) ?? null;
     const windowOpen = (permissionRows?.break_glass_patients ?? anyOffice.breakGlassPatients).includes(headerRow.patient_id);
     const pinned = pinnedStop ?? state.as_of;
     const shownExamId = pickedExamId ?? defaultExam(examRows, pinned)?.id ?? null;
@@ -1300,7 +1303,7 @@
   function blockedReason(entry: ChartEntryPayload): string {
     const decision = deleteDecision(entry);
     if (decision.action === 'none') return decision.reason;
-    return entry.enter_in_error_refusal ?? entry.status;
+    return entry.enter_in_error_refusal ?? 'This entry cannot be removed.';
   }
 
   function selectedEntry(): ChartEntryPayload | null {
@@ -2831,8 +2834,7 @@
   function unplacedText(item: UnplacedPayload): string {
     const target = item.target;
     if (target.tooth) return `Tooth ${target.tooth}`;
-    if (target.region_kind && target.region) return `${target.region_kind} ${target.region}`;
-    if (target.region_kind) return target.region_kind;
+    if (target.region_kind || target.region) return regionTargetLabel(target.region_kind, target.region);
     return 'Unplaced';
   }
 
@@ -3044,19 +3046,19 @@
       <div class="conflict-banner" data-testid="perio-conflict-prompt" role="alert">
         <div class="conflict-text">
           <strong>Conflict at #{item.tooth} {item.site}</strong>
-          <span class="mono" data-testid="perio-conflict-committed">
-            Committed: {item.committed_depth_mm !== null ? `${item.committed_depth_mm} mm` : 'unavailable'}
+          <span class="tnum" data-testid="perio-conflict-committed">
+            Saved: {item.committed_depth_mm !== null ? `${item.committed_depth_mm} mm` : 'unavailable'}
           </span>
-          <span class="mono" data-testid="perio-conflict-attempted">
-            Attempted: {item.attempted_depth_mm !== null ? `${item.attempted_depth_mm} mm` : 'unavailable'}
+          <span class="tnum" data-testid="perio-conflict-attempted">
+            Your entry: {item.attempted_depth_mm !== null ? `${item.attempted_depth_mm} mm` : 'unavailable'}
           </span>
         </div>
         <div class="conflict-actions">
           <button type="button" data-testid="perio-conflict-keep" onclick={keepCommittedPerio}>
-            <kbd>k</kbd> Keep committed
+            <kbd>k</kbd> Keep saved
           </button>
           <button type="button" data-testid="perio-conflict-overwrite" onclick={overwritePerioConflict}>
-            <kbd>o</kbd> Overwrite with attempted
+            <kbd>o</kbd> Use your entry
           </button>
         </div>
       </div>
@@ -3407,7 +3409,7 @@
     font-weight: 600;
   }
 
-  .conflict-banner .mono {
+  .conflict-banner .tnum {
     font-variant-numeric: tabular-nums;
   }
 

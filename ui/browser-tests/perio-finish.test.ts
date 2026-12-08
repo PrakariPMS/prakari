@@ -298,7 +298,7 @@ test('a user without chart.record sees the finish row dimmed naming the permissi
   const cursor = await page.fetchCursor();
   await pressSequence(page, ['Control+Space', 'r']);
   await expect(page.getByTestId('menu-row-record.finish')).toHaveClass(/dimmed/);
-  await expect(page.getByTestId('menu-row-record.finish')).toContainText('Needs chart.record');
+  await expect(page.getByTestId('menu-row-record.finish')).toContainText('Needs clinical charting access');
   await page.press('s');
   await expect(page.getByTestId('menu-title')).toHaveText('Record');
   await assertNoCommandPosts(page, cursor);
@@ -306,7 +306,7 @@ test('a user without chart.record sees the finish row dimmed naming the permissi
 });
 
 const RELOAD_FAILED_SENTENCE =
-  'The chart could not be read again, so what it shows may be out of date. Reopen the chart to read it again.';
+  'Could not refresh the chart, so what it shows may be out of date. Reopen the chart to refresh it.';
 
 function finishPosts(log: Awaited<ReturnType<Browser['fetchLog']>>) {
   return log.filter(

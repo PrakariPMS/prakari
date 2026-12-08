@@ -198,6 +198,11 @@ select:focus-visible {
   font-feature-settings: 'tnum';
 }
 
+.tnum {
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: 'tnum';
+}
+
 .hatch {
   background-image: repeating-linear-gradient(
     135deg,

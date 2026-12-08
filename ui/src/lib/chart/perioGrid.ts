@@ -1,3 +1,4 @@
+import { perioScopeLabel } from '../labels.ts';
 import { COL_W, toothArt } from './geometry.ts';
 
 export type PerioSiteName = 'DB' | 'B' | 'MB' | 'DL' | 'L' | 'ML';
@@ -465,7 +466,7 @@ export function surfaceObservationRows(
         tooth: row.tooth,
         surface: 'facial',
         mm: obs.facial_max_recession_mm,
-        label: `#${row.tooth}: Facial max rec ${signedSurfaceMm(obs.facial_max_recession_mm)} mm (${obs.scope})`,
+        label: `#${row.tooth}: Facial max rec ${signedSurfaceMm(obs.facial_max_recession_mm)} mm (${perioScopeLabel(obs.scope)})`,
       });
     }
     if (obs.lingual_max_recession_mm !== null) {
@@ -473,7 +474,7 @@ export function surfaceObservationRows(
         tooth: row.tooth,
         surface: 'lingual',
         mm: obs.lingual_max_recession_mm,
-        label: `#${row.tooth}: Lingual max rec ${signedSurfaceMm(obs.lingual_max_recession_mm)} mm (${obs.scope})`,
+        label: `#${row.tooth}: Lingual max rec ${signedSurfaceMm(obs.lingual_max_recession_mm)} mm (${perioScopeLabel(obs.scope)})`,
       });
     }
   }

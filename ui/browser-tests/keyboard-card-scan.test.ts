@@ -527,7 +527,7 @@ test('a i is dimmed naming patient.edit for hygienist and sends no card-scan req
   const row = page.getByTestId('menu-row-appointment.scan_card');
   await expect(row).toBeVisible();
   await expect(row).toHaveClass(/dimmed/);
-  await expect(row).toContainText('Needs patient.edit');
+  await expect(row).toContainText('Needs patient editing access');
   await page.press('i');
   await untilRequestsSettle(page);
   const touched = (await page.fetchLog())

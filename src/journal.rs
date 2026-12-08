@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use chrono::NaiveDate;
 use rusqlite::{OptionalExtension, params};
 
@@ -141,8 +143,9 @@ impl From<EntryRefusal> for JournalError {
 pub(crate) fn entry_allowed_actions(
     db: &Db,
     entry_id: &str,
+    state: EntryState,
 ) -> Result<Vec<EntryEvent>, JournalError> {
-    match reverse_refusal(db, entry_id) {
+    match reverse_refusal_for_state(db, entry_id, state) {
         Ok(()) => Ok(vec![EntryEvent::Reverse]),
         Err(JournalError::Database(failure)) => Err(JournalError::Database(failure)),
         Err(_) => Ok(Vec::new()),
@@ -151,6 +154,14 @@ pub(crate) fn entry_allowed_actions(
 
 fn reverse_refusal(db: &Db, entry_id: &str) -> Result<(), JournalError> {
     let state = entry_state(db, entry_id)?;
+    reverse_refusal_for_state(db, entry_id, state)
+}
+
+fn reverse_refusal_for_state(
+    db: &Db,
+    entry_id: &str,
+    state: EntryState,
+) -> Result<(), JournalError> {
     transition(
         Some(state),
         EntryEvent::Reverse,
@@ -665,6 +676,34 @@ pub fn entry_state(db: &Db, entry_id: &str) -> Result<EntryState, JournalError> 
         .optional()?
         .ok_or(JournalError::UnknownEntry)?;
     known_state(text)
+}
+
+pub(crate) fn entry_states_and_reversals(
+    db: &Db,
+    entry_ids: &[String],
+) -> Result<BTreeMap<String, (Option<String>, EntryState)>, JournalError> {
+    if entry_ids.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let ids_json = crate::db::to_json(entry_ids)?;
+    let rows = db.query_cached_all(
+        "SELECT id, reverses_id, state FROM journal_entry \
+         WHERE id IN (SELECT value FROM json_each(?1))",
+        [ids_json],
+        |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, Option<String>>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        },
+    )?;
+    let mut by_id = BTreeMap::new();
+    for (id, reverses_id, state_text) in rows {
+        let state = known_state(state_text)?;
+        by_id.entry(id).or_insert((reverses_id, state));
+    }
+    Ok(by_id)
 }
 
 pub fn replayed_state(db: &Db, entry_id: &str) -> Result<EntryState, JournalError> {

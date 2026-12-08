@@ -309,7 +309,7 @@ test('a user without chart.record sees the carry row dimmed naming the permissio
   const cursor = await page.fetchCursor();
   await pressSequence(page, ['Control+Space', 'r']);
   await expect(page.getByTestId('menu-row-record.carry')).toHaveClass(/dimmed/);
-  await expect(page.getByTestId('menu-row-record.carry')).toContainText('Needs chart.record');
+  await expect(page.getByTestId('menu-row-record.carry')).toContainText('Needs clinical charting access');
   await page.press('t');
   await expect(page.getByTestId('menu-title')).toHaveText('Record');
   await assertNoCommandPosts(page, cursor);

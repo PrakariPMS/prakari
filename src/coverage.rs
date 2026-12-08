@@ -773,6 +773,10 @@ fn participants_of(
     counted_open: &[&str],
 ) -> rusqlite::Result<Vec<Participant>> {
     let listed = chart_events::plan::version_items(db, version_id)?;
+    if listed.is_empty() {
+        return Ok(Vec::new());
+    }
+    let zone = local_time::building_zone(db, office_id)?;
     let standings: Vec<_> = listed.iter().map(|item| item.standing()).collect();
     let uncounted = chart_events::plan::uncounted_options(&standings);
     let mut participants: Vec<Participant> = Vec::new();
@@ -780,7 +784,7 @@ fn participants_of(
         if chart_events::plan::completion_procedure_id(db, &item.id)?.is_some() {
             continue;
         }
-        let fee_date = local_time::local_date_at(db, office_id, item.recorded_at.0)?;
+        let fee_date = local_time::date_in_zone(zone, item.recorded_at.0);
         let standing = if counted_open.contains(&item.id.as_str()) {
             plans::PROPOSED_STATUS
         } else {

@@ -98,13 +98,13 @@ test('Alt variant on patient.details enforces patient.edit independently from pr
     await expect(detailsRow).toContainText('Update details');
     await expect(detailsRow.getByTestId('menu-alt-badge')).toHaveText('Alt');
     await expect(detailsRow).toHaveClass(/dimmed/);
-    await expect(detailsRow).toContainText('Needs patient.edit');
+    await expect(detailsRow).toContainText('Needs patient editing access');
   } finally {
     await page.run(['keyup', 'Alt']);
   }
 
   await page.press('Alt+Enter');
-  await expect(page.getByRole('status')).toContainText('Needs patient.edit.');
+  await expect(page.getByRole('status')).toContainText('Needs patient editing access.');
   await expect(page.getByTestId('command-menu')).toBeVisible();
   await page.press('Escape');
 
