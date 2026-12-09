@@ -247,59 +247,117 @@ pub fn set_worklist_batch_policy(
     load_policy(db).map_err(CommandError::Database)
 }
 
+pub enum PendingWorklistBatchPreview {
+    Denied {
+        user_id: String,
+        permission: Permission,
+    },
+    Ready {
+        user_id: String,
+        preview: WorklistBatchPreview,
+    },
+}
+
+impl PendingWorklistBatchPreview {
+    pub fn finish(self, db: &Db) -> Result<WorklistBatchPreview, CommandError> {
+        match self {
+            PendingWorklistBatchPreview::Denied {
+                user_id,
+                permission,
+            } => {
+                db.in_transaction(|db| {
+                    commands::audit_read(
+                        db,
+                        &user_id,
+                        PREVIEW_WORKLIST_BATCH,
+                        "query",
+                        PREVIEW_WORKLIST_BATCH,
+                        None,
+                        ReadOutcome::Denied(permission),
+                    )
+                })?;
+                Err(CommandError::Forbidden { permission })
+            }
+            PendingWorklistBatchPreview::Ready { user_id, preview } => {
+                db.in_transaction(|db| {
+                    commands::audit_read(
+                        db,
+                        &user_id,
+                        PREVIEW_WORKLIST_BATCH,
+                        "query",
+                        PREVIEW_WORKLIST_BATCH,
+                        None,
+                        ReadOutcome::Success,
+                    )?;
+                    let mut audited_patients = BTreeSet::new();
+                    for row in preview.eligible.iter().map(|row| row.patient_id.as_deref()) {
+                        if let Some(patient_id) = row
+                            && audited_patients.insert(patient_id)
+                        {
+                            commands::audit_read_once(
+                                db,
+                                &user_id,
+                                PREVIEW_WORKLIST_BATCH,
+                                PATIENT_TABLE,
+                                patient_id,
+                                patient_id,
+                            )?;
+                        }
+                    }
+                    for row in preview.skipped.iter().map(|row| row.patient_id.as_deref()) {
+                        if let Some(patient_id) = row
+                            && audited_patients.insert(patient_id)
+                        {
+                            commands::audit_read_once(
+                                db,
+                                &user_id,
+                                PREVIEW_WORKLIST_BATCH,
+                                PATIENT_TABLE,
+                                patient_id,
+                                patient_id,
+                            )?;
+                        }
+                    }
+                    Ok::<(), rusqlite::Error>(())
+                })?;
+                Ok(preview)
+            }
+        }
+    }
+}
+
+pub fn preview_worklist_batch_for_audit(
+    db: &Db,
+    reader: &Reader,
+    input: &WorklistBatchPreviewRequest,
+) -> Result<PendingWorklistBatchPreview, CommandError> {
+    commands::sign_in(db, reader.user_id)?;
+    if let Some(permission) = missing_batch_read_permission(db, reader)? {
+        return Ok(PendingWorklistBatchPreview::Denied {
+            user_id: reader.user_id.to_string(),
+            permission,
+        });
+    }
+    validate_action_spec(&input.action)?;
+    match db.in_transaction(|db| evaluate_batch(db, reader, &input.target, &input.action, false)) {
+        Ok(evaluated) => Ok(PendingWorklistBatchPreview::Ready {
+            user_id: reader.user_id.to_string(),
+            preview: evaluated.preview,
+        }),
+        Err(CommandError::Forbidden { permission }) => Ok(PendingWorklistBatchPreview::Denied {
+            user_id: reader.user_id.to_string(),
+            permission,
+        }),
+        Err(other) => Err(other),
+    }
+}
+
 pub fn preview_worklist_batch(
     db: &Db,
     reader: &Reader,
     input: &WorklistBatchPreviewRequest,
 ) -> Result<WorklistBatchPreview, CommandError> {
-    commands::sign_in(db, reader.user_id)?;
-    require_batch_read_permissions(db, reader)?;
-    validate_action_spec(&input.action)?;
-    let evaluated = evaluate_batch(db, reader, &input.target, &input.action)?;
-
-    commands::audit_read(
-        db,
-        reader.user_id,
-        PREVIEW_WORKLIST_BATCH,
-        "query",
-        PREVIEW_WORKLIST_BATCH,
-        None,
-        ReadOutcome::Success,
-    )?;
-
-    let mut audited_patients = BTreeSet::new();
-    for row in &evaluated.preview.eligible {
-        if let Some(patient_id) = &row.patient_id
-            && !audited_patients.contains(patient_id)
-        {
-            audited_patients.extend([patient_id.clone()]);
-            commands::audit_read_once(
-                db,
-                reader.user_id,
-                PREVIEW_WORKLIST_BATCH,
-                PATIENT_TABLE,
-                patient_id,
-                patient_id,
-            )?;
-        }
-    }
-    for row in &evaluated.preview.skipped {
-        if let Some(patient_id) = &row.patient_id
-            && !audited_patients.contains(patient_id)
-        {
-            audited_patients.extend([patient_id.clone()]);
-            commands::audit_read_once(
-                db,
-                reader.user_id,
-                PREVIEW_WORKLIST_BATCH,
-                PATIENT_TABLE,
-                patient_id,
-                patient_id,
-            )?;
-        }
-    }
-
-    Ok(evaluated.preview)
+    preview_worklist_batch_for_audit(db, reader, input)?.finish(db)
 }
 
 pub fn execute_worklist_batch(
@@ -339,7 +397,7 @@ pub fn execute_worklist_batch(
             let reader = Reader {
                 user_id: command.user_id(),
             };
-            let evaluated = evaluate_batch(db, &reader, &input.target, &input.action)
+            let evaluated = evaluate_batch(db, &reader, &input.target, &input.action, true)
                 .map_err(batch_error_from_command)?;
             if evaluated.preview.exceeds_cap {
                 return Err(WorklistBatchError::Refused(
@@ -425,8 +483,9 @@ fn evaluate_batch(
     reader: &Reader,
     target: &WorklistBatchTarget,
     action: &BatchActionSpec,
+    audit_denied: bool,
 ) -> Result<EvaluatedBatch, CommandError> {
-    let (target_key, report) = load_target_report(db, reader, target)?;
+    let (target_key, report) = load_target_report(db, reader, target, audit_denied)?;
     let policy = load_policy(db)?;
     let default_office = resolve_default_office(db, reader.user_id, action)?;
 
@@ -822,6 +881,7 @@ fn load_target_report(
     db: &Db,
     reader: &Reader,
     target: &WorklistBatchTarget,
+    audit_denied: bool,
 ) -> Result<(String, Report), CommandError> {
     match target {
         WorklistBatchTarget::Saved { worklist_id } => {
@@ -836,7 +896,7 @@ fn load_target_report(
                     WorklistBatchRefusal::UnknownSourceReport(worklist.source_report.clone()),
                 ))
             })?;
-            require_source_permission(db, reader, def.permission)?;
+            require_source_permission(db, reader, def.permission, audit_denied)?;
             let req = saved_worklists::build_report_request(def, &worklist.filters, None)?;
             let raw = catalog::run_in_tx(db, reader, def, &req).map_err(map_report_err)?;
             let shaped = saved_worklists::shape_report(raw, &worklist);
@@ -851,7 +911,7 @@ fn load_target_report(
                     WorklistBatchRefusal::UnknownSourceReport(report_name.clone()),
                 ))
             })?;
-            require_source_permission(db, reader, def.permission)?;
+            require_source_permission(db, reader, def.permission, audit_denied)?;
             let req = saved_worklists::build_report_request(def, filters, None)?;
             let raw = catalog::run_in_tx(db, reader, def, &req).map_err(map_report_err)?;
             let synthetic = SavedWorklist {
@@ -876,7 +936,7 @@ fn load_target_report(
     }
 }
 
-fn require_batch_read_permissions(db: &Db, reader: &Reader) -> Result<(), CommandError> {
+fn missing_batch_read_permission(db: &Db, reader: &Reader) -> rusqlite::Result<Option<Permission>> {
     let held: Vec<Permission> = permissions::held_at_any_office(db, reader.user_id)?
         .into_iter()
         .collect();
@@ -886,6 +946,23 @@ fn require_batch_read_permissions(db: &Db, reader: &Reader) -> Result<(), Comman
         Permission::PatientEdit,
     ] {
         if !permissions::satisfied_by(permission, &held) {
+            return Ok(Some(permission));
+        }
+    }
+    Ok(None)
+}
+
+fn require_source_permission(
+    db: &Db,
+    reader: &Reader,
+    permission: Permission,
+    audit_denied: bool,
+) -> Result<(), CommandError> {
+    let held: Vec<Permission> = permissions::held_at_any_office(db, reader.user_id)?
+        .into_iter()
+        .collect();
+    if !permissions::satisfied_by(permission, &held) {
+        if audit_denied {
             commands::audit_read(
                 db,
                 reader.user_id,
@@ -895,30 +972,7 @@ fn require_batch_read_permissions(db: &Db, reader: &Reader) -> Result<(), Comman
                 None,
                 ReadOutcome::Denied(permission),
             )?;
-            return Err(CommandError::Forbidden { permission });
         }
-    }
-    Ok(())
-}
-
-fn require_source_permission(
-    db: &Db,
-    reader: &Reader,
-    permission: Permission,
-) -> Result<(), CommandError> {
-    let held: Vec<Permission> = permissions::held_at_any_office(db, reader.user_id)?
-        .into_iter()
-        .collect();
-    if !permissions::satisfied_by(permission, &held) {
-        commands::audit_read(
-            db,
-            reader.user_id,
-            PREVIEW_WORKLIST_BATCH,
-            "query",
-            PREVIEW_WORKLIST_BATCH,
-            None,
-            ReadOutcome::Denied(permission),
-        )?;
         return Err(CommandError::Forbidden { permission });
     }
     Ok(())

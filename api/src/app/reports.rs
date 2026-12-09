@@ -165,20 +165,23 @@ pub(super) async fn read_report(
     Params(query): Params<ReportQuery>,
 ) -> Result<Response, ApiError> {
     let (request, format) = query.into_request()?;
-    tokio::spawn(async move {
-        let pending = app
-            .store
-            .report(move |db| {
-                let reader = Reader {
-                    user_id: &caller.user_id,
-                };
-                catalog::read_for_audit(db, &reader, &name, &request)
-            })
-            .await
-            .map_err(ApiError::internal)?
-            .map_err(report_failure)?;
+    let route = crate::metrics::current_route();
+    tokio::spawn(crate::metrics::scope_route(route, async move {
         match format {
             OutputFormat::Json => {
+                let pending = app
+                    .store
+                    .report(move |db| {
+                        let reader = Reader {
+                            user_id: &caller.user_id,
+                        };
+                        db.in_transaction(|db| {
+                            catalog::read_for_audit(db, &reader, &name, &request)
+                        })
+                    })
+                    .await
+                    .map_err(ApiError::internal)?
+                    .map_err(report_failure)?;
                 let report = app
                     .store
                     .report_write(move |db| pending.finish(db))
@@ -188,16 +191,30 @@ pub(super) async fn read_report(
                 Ok(Json(ReportPayload::from(report)).into_response())
             }
             OutputFormat::Csv => {
+                let prepared = app
+                    .store
+                    .report(move |db| {
+                        let reader = Reader {
+                            user_id: &caller.user_id,
+                        };
+                        db.in_transaction(|db| {
+                            catalog::read_for_audit(db, &reader, &name, &request)
+                        })
+                        .map(catalog::PendingReport::prepare_export)
+                    })
+                    .await
+                    .map_err(ApiError::internal)?
+                    .map_err(report_failure)?;
                 let exported = app
                     .store
-                    .report_write(move |db| pending.finish_export(db))
+                    .report_write(move |db| prepared.finish(db))
                     .await
                     .map_err(ApiError::internal)?
                     .map_err(report_failure)?;
                 csv_response(exported)
             }
         }
-    })
+    }))
     .await
     .map_err(ApiError::internal)?
 }
@@ -384,41 +401,63 @@ pub(super) async fn read_saved_worklist_run(
         Some(_) => return Err(ApiError::InvalidQuery),
     };
     let drill = query.drill;
-    match format {
-        OutputFormat::Json => {
-            let report = app
-                .store
-                .call(move |db| {
-                    let reader = Reader {
-                        user_id: &caller.user_id,
-                    };
-                    saved_worklists::run_saved_worklist(db, &reader, &worklist_id, drill.as_deref())
-                })
-                .await
-                .map_err(ApiError::internal)?
-                .map_err(saved_worklist_failure)?;
-            Ok(Json(ReportPayload::from(report)).into_response())
+    let route = crate::metrics::current_route();
+    tokio::spawn(crate::metrics::scope_route(route, async move {
+        match format {
+            OutputFormat::Json => {
+                let pending = app
+                    .store
+                    .report(move |db| {
+                        let reader = Reader {
+                            user_id: &caller.user_id,
+                        };
+                        saved_worklists::read_saved_worklist_for_audit(
+                            db,
+                            &reader,
+                            &worklist_id,
+                            drill.as_deref(),
+                        )
+                    })
+                    .await
+                    .map_err(ApiError::internal)?
+                    .map_err(saved_worklist_failure)?;
+                let report = app
+                    .store
+                    .report_write(move |db| pending.finish(db))
+                    .await
+                    .map_err(ApiError::internal)?
+                    .map_err(saved_worklist_failure)?;
+                Ok(Json(ReportPayload::from(report)).into_response())
+            }
+            OutputFormat::Csv => {
+                let prepared = app
+                    .store
+                    .report(move |db| {
+                        let reader = Reader {
+                            user_id: &caller.user_id,
+                        };
+                        saved_worklists::read_saved_worklist_csv_for_audit(
+                            db,
+                            &reader,
+                            &worklist_id,
+                            drill.as_deref(),
+                        )
+                    })
+                    .await
+                    .map_err(ApiError::internal)?
+                    .map_err(saved_worklist_failure)?;
+                let exported = app
+                    .store
+                    .report_write(move |db| prepared.finish(db))
+                    .await
+                    .map_err(ApiError::internal)?
+                    .map_err(saved_worklist_failure)?;
+                csv_response(exported)
+            }
         }
-        OutputFormat::Csv => {
-            let exported = app
-                .store
-                .call(move |db| {
-                    let reader = Reader {
-                        user_id: &caller.user_id,
-                    };
-                    saved_worklists::export_saved_worklist_csv(
-                        db,
-                        &reader,
-                        &worklist_id,
-                        drill.as_deref(),
-                    )
-                })
-                .await
-                .map_err(ApiError::internal)?
-                .map_err(saved_worklist_failure)?;
-            csv_response(exported)
-        }
-    }
+    }))
+    .await
+    .map_err(ApiError::internal)?
 }
 
 fn worklist_batch_failure(failure: CommandError) -> ApiError {
@@ -515,7 +554,7 @@ pub(super) async fn put_worklist_batch_policy(
 
 pub(super) async fn post_worklist_batch_preview(
     State(app): State<AppState>,
-    caller: Authenticated,
+    caller: ReportAuthenticated,
     body: Result<Json<PreviewWorklistBatchRequest>, JsonRejection>,
 ) -> Result<Json<WorklistBatchPreviewPayload>, ApiError> {
     let Json(body) = body.map_err(|_| ApiError::MalformedBody)?;
@@ -524,18 +563,29 @@ pub(super) async fn post_worklist_batch_preview(
         target: body.target.into(),
         action,
     };
-    let preview = app
-        .store
-        .call(move |db| {
-            let reader = Reader {
-                user_id: &caller.user_id,
-            };
-            worklist_batch::preview_worklist_batch(db, &reader, &input)
-        })
-        .await
-        .map_err(ApiError::internal)?
-        .map_err(worklist_batch_failure)?;
-    Ok(Json(preview.into()))
+    let route = crate::metrics::current_route();
+    tokio::spawn(crate::metrics::scope_route(route, async move {
+        let pending = app
+            .store
+            .report(move |db| {
+                let reader = Reader {
+                    user_id: &caller.user_id,
+                };
+                worklist_batch::preview_worklist_batch_for_audit(db, &reader, &input)
+            })
+            .await
+            .map_err(ApiError::internal)?
+            .map_err(worklist_batch_failure)?;
+        let preview = app
+            .store
+            .report_write(move |db| pending.finish(db))
+            .await
+            .map_err(ApiError::internal)?
+            .map_err(worklist_batch_failure)?;
+        Ok(Json(preview.into()))
+    }))
+    .await
+    .map_err(ApiError::internal)?
 }
 
 pub(super) async fn post_worklist_batch_execute(

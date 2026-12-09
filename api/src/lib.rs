@@ -7,6 +7,7 @@ pub mod hosted_replication;
 pub mod hours_text;
 pub mod managed_backup;
 pub mod mcp;
+pub mod metrics;
 pub mod payload;
 pub mod session;
 pub mod snapshots;

@@ -72,6 +72,7 @@ pub struct Db {
     offline_mode: RefCell<Option<Box<OfflineMode>>>,
     command_written: Cell<bool>,
     committed_commands: Cell<u64>,
+    optimize_on_close: bool,
 }
 
 impl Db {
@@ -88,19 +89,21 @@ impl Db {
         path: impl AsRef<Path>,
         clock: Clock,
     ) -> Result<Self, MigrationError> {
-        let db = Self::open_prakari_connection(path.as_ref(), clock)?;
+        let mut db = Self::open_prakari_connection(path.as_ref(), clock)?;
         migrations::require_current(&db.conn, migrations::STEPS)?;
         db.conn.pragma_update(None, "synchronous", "OFF")?;
         db.use_write_ahead_log()?;
         require_balanced_journal(&db.conn)?;
+        db.optimize_on_open()?;
         Ok(db)
     }
 
     pub fn open_prakari(path: impl AsRef<Path>, clock: Clock) -> Result<Self, MigrationError> {
-        let db = Self::open_prakari_connection(path.as_ref(), clock)?;
+        let mut db = Self::open_prakari_connection(path.as_ref(), clock)?;
         migrations::require_current(&db.conn, migrations::STEPS)?;
         db.use_write_ahead_log()?;
         require_balanced_journal(&db.conn)?;
+        db.optimize_on_open()?;
         Ok(db)
     }
 
@@ -110,7 +113,7 @@ impl Db {
         steps: &[Step],
     ) -> Result<Self, MigrationError> {
         let path = path.as_ref();
-        let db = Self::open_prakari_connection(path, clock)?;
+        let mut db = Self::open_prakari_connection(path, clock)?;
         let pending = migrations::pending(&db.conn, steps)?;
         if let Some(first) = pending.first() {
             let destination = pre_migration_copy(path, first.version);
@@ -123,6 +126,7 @@ impl Db {
         db.use_write_ahead_log()?;
         migrations::run(&db, pending)?;
         require_balanced_journal(&db.conn)?;
+        db.optimize_on_open()?;
         Ok(db)
     }
 
@@ -212,6 +216,9 @@ impl Db {
     pub fn restore_from_file(&mut self, source: impl AsRef<Path>) -> rusqlite::Result<()> {
         let src = Connection::open_with_flags(source, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         Backup::new(&src, &mut self.conn)?.run_to_completion(i32::MAX, Duration::ZERO, None)?;
+        if self.optimize_on_close {
+            self.conn.execute_batch("PRAGMA optimize(0x10002)")?;
+        }
         Ok(())
     }
 
@@ -240,8 +247,9 @@ impl Db {
 
     fn open_new_prakari_file(path: &Path, clock: Clock) -> rusqlite::Result<Self> {
         let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-        let db = Self::configured_prakari(Connection::open_with_flags(path, flags)?, clock)?;
+        let mut db = Self::configured_prakari(Connection::open_with_flags(path, flags)?, clock)?;
         db.install_prakari_schema()?;
+        db.optimize_on_close = true;
         Ok(db)
     }
 
@@ -272,7 +280,14 @@ impl Db {
             offline_mode: RefCell::new(None),
             command_written: Cell::new(false),
             committed_commands: Cell::new(0),
+            optimize_on_close: false,
         })
+    }
+
+    fn optimize_on_open(&mut self) -> rusqlite::Result<()> {
+        self.conn.execute_batch("PRAGMA optimize(0x10002)")?;
+        self.optimize_on_close = true;
+        Ok(())
     }
 
     fn use_write_ahead_log(&self) -> rusqlite::Result<()> {
@@ -421,19 +436,27 @@ impl Db {
     }
 }
 
+impl Drop for Db {
+    fn drop(&mut self) {
+        if self.optimize_on_close && !std::thread::panicking() && self.conn.is_autocommit() {
+            let _ = self.conn.execute_batch("PRAGMA optimize");
+        }
+    }
+}
+
 fn copy_schema_template_into(dest: &mut Connection) -> rusqlite::Result<()> {
     thread_local! {
-        static SCHEMA_TEMPLATE: RefCell<Option<Connection>> = const { RefCell::new(None) };
+        static SCHEMA_TEMPLATE: RefCell<Option<Db>> = const { RefCell::new(None) };
     }
     SCHEMA_TEMPLATE.with(|cell| {
         let mut slot = cell.borrow_mut();
         if slot.is_none() {
             let db = Db::configured_prakari(Connection::open_in_memory()?, Clock::System)?;
             db.install_prakari_schema()?;
-            *slot = Some(db.conn);
+            *slot = Some(db);
         }
         let template = slot.as_ref().expect("schema template initialized");
-        Backup::new(template, dest)?.run_to_completion(i32::MAX, Duration::ZERO, None)?;
+        Backup::new(template.conn(), dest)?.run_to_completion(i32::MAX, Duration::ZERO, None)?;
         Ok(())
     })
 }

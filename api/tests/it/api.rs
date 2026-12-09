@@ -543,6 +543,158 @@ async fn ui_directory_is_served_with_index_html_as_the_single_page_fallback() {
 }
 
 #[tokio::test]
+async fn static_assets_and_api_routes_set_cache_control_and_compression_headers() {
+    let ui = ui_directory("cache-and-compression");
+    let assets_dir = ui.join("assets");
+    std::fs::create_dir_all(&assets_dir).unwrap();
+    let js_body = "export const message = '".to_string() + &"a".repeat(256) + "';";
+    std::fs::write(assets_dir.join("index-abc123.js"), &js_body).unwrap();
+    let precompressed_gz = b"precompressed-gzip-payload-bytes";
+    std::fs::write(assets_dir.join("precomp.js"), &js_body).unwrap();
+    std::fs::write(assets_dir.join("precomp.js.gz"), precompressed_gz).unwrap();
+    std::fs::write(assets_dir.join("font.woff2"), vec![0x77u8; 256]).unwrap();
+
+    let store = startup::every_day_demo_store().unwrap();
+    let app = router(AppState::new(store, Mode::Demo), Some(ui.to_path_buf()));
+
+    let root = app.clone().oneshot(get("/", None)).await.unwrap();
+    assert_eq!(root.status(), StatusCode::OK);
+    assert_eq!(
+        root.headers().get(header::CACHE_CONTROL).unwrap(),
+        "no-cache"
+    );
+
+    let spa_route = app
+        .clone()
+        .oneshot(get("/schedule/2026-11-05", None))
+        .await
+        .unwrap();
+    assert_eq!(spa_route.status(), StatusCode::OK);
+    assert_eq!(
+        spa_route.headers().get(header::CACHE_CONTROL).unwrap(),
+        "no-cache"
+    );
+
+    let asset = app
+        .clone()
+        .oneshot(get("/assets/index-abc123.js", None))
+        .await
+        .unwrap();
+    assert_eq!(asset.status(), StatusCode::OK);
+    assert_eq!(
+        asset.headers().get(header::CACHE_CONTROL).unwrap(),
+        "public, max-age=31536000, immutable"
+    );
+
+    let missing_asset = app
+        .clone()
+        .oneshot(get("/assets/missing.js", None))
+        .await
+        .unwrap();
+    assert_eq!(missing_asset.status(), StatusCode::NOT_FOUND);
+    assert!(missing_asset.headers().get(header::CACHE_CONTROL).is_none());
+
+    let api_mode = app.clone().oneshot(get("/api/mode", None)).await.unwrap();
+    assert_eq!(api_mode.status(), StatusCode::OK);
+    assert_eq!(
+        api_mode.headers().get(header::CACHE_CONTROL).unwrap(),
+        "private, no-store"
+    );
+
+    let api_404 = app
+        .clone()
+        .oneshot(get("/api/nothing-here", None))
+        .await
+        .unwrap();
+    assert_eq!(api_404.status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        api_404.headers().get(header::CACHE_CONTROL).unwrap(),
+        "private, no-store"
+    );
+
+    let openapi_raw = app
+        .clone()
+        .oneshot(get("/api/v1/openapi.json", None))
+        .await
+        .unwrap();
+    assert_eq!(openapi_raw.status(), StatusCode::OK);
+    assert_eq!(
+        openapi_raw.headers().get(header::CACHE_CONTROL).unwrap(),
+        "public, max-age=3600"
+    );
+    let raw_len = to_bytes(openapi_raw.into_body(), usize::MAX)
+        .await
+        .unwrap()
+        .len();
+
+    let openapi_bad_query = app
+        .clone()
+        .oneshot(get("/api/v1/openapi.json?unexpected=1", None))
+        .await
+        .unwrap();
+    assert_eq!(openapi_bad_query.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        openapi_bad_query
+            .headers()
+            .get(header::CACHE_CONTROL)
+            .unwrap(),
+        "private, no-store"
+    );
+
+    for encoding in ["gzip", "br"] {
+        let req = Request::builder()
+            .method(Method::GET)
+            .uri("/api/v1/openapi.json")
+            .header(header::ACCEPT_ENCODING, encoding)
+            .body(Body::empty())
+            .unwrap();
+        let compressed = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(compressed.status(), StatusCode::OK);
+        assert_eq!(
+            compressed.headers().get(header::CONTENT_ENCODING).unwrap(),
+            encoding
+        );
+        let compressed_len = to_bytes(compressed.into_body(), usize::MAX)
+            .await
+            .unwrap()
+            .len();
+        assert!(
+            compressed_len < raw_len,
+            "expected {encoding} response ({compressed_len}) to be smaller than raw ({raw_len})"
+        );
+    }
+
+    let precomp_req = Request::builder()
+        .method(Method::GET)
+        .uri("/assets/precomp.js")
+        .header(header::ACCEPT_ENCODING, "gzip")
+        .body(Body::empty())
+        .unwrap();
+    let precomp = app.clone().oneshot(precomp_req).await.unwrap();
+    assert_eq!(precomp.status(), StatusCode::OK);
+    assert_eq!(
+        precomp.headers().get(header::CONTENT_ENCODING).unwrap(),
+        "gzip"
+    );
+    assert_eq!(
+        precomp.headers().get(header::CACHE_CONTROL).unwrap(),
+        "public, max-age=31536000, immutable"
+    );
+    let precomp_bytes = to_bytes(precomp.into_body(), usize::MAX).await.unwrap();
+    assert_eq!(precomp_bytes.as_ref(), precompressed_gz);
+
+    let woff2_req = Request::builder()
+        .method(Method::GET)
+        .uri("/assets/font.woff2")
+        .header(header::ACCEPT_ENCODING, "gzip")
+        .body(Body::empty())
+        .unwrap();
+    let woff2 = app.clone().oneshot(woff2_req).await.unwrap();
+    assert_eq!(woff2.status(), StatusCode::OK);
+    assert!(woff2.headers().get(header::CONTENT_ENCODING).is_none());
+}
+
+#[tokio::test]
 async fn without_a_ui_directory_the_root_is_not_found() {
     let (app, _store) = demo_app();
     let reply = send(&app, get("/", None)).await;

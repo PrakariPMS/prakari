@@ -537,6 +537,7 @@ pub const PERMISSION_MAP: &[(&str, Permission)] = &[
     ("import_bundle_patient_recalls", Permission::ImportRun),
     ("import_bundle_terminations", Permission::ImportRun),
     ("practice_export", Permission::PhiExport),
+    ("record_export", Permission::PhiExport),
 ];
 
 pub const READ_PERMISSION_MAP: &[(&str, Permission)] = &[
@@ -768,11 +769,16 @@ pub const INTERNAL_READS: &[&str] = &[
     "review_events",
     "offered_undo",
     "sites_written_by",
+    "exam_revision",
     "scrub",
     "read_for_audit",
+    "read_saved_worklist_for_audit",
+    "read_saved_worklist_csv_for_audit",
+    "preview_worklist_batch_for_audit",
     "run_report",
     "export_report",
     "accounts_receivable_by_responsible_unaudited",
+    "build_package",
     "open_plan",
     "check_message_allowed",
     "reconcile_bundle",

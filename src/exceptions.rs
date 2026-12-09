@@ -521,15 +521,20 @@ pub fn daily_exceptions(
         .iter()
         .filter_map(|item| item.patient_id.clone())
         .collect();
-    for patient_id in &audited_patients {
-        commands::audit_read_once(
-            db,
-            reader.user_id,
-            DAILY_EXCEPTIONS,
-            PATIENT_TABLE,
-            patient_id,
-            patient_id,
-        )?;
+    if !audited_patients.is_empty() {
+        db.in_transaction(|db| {
+            for patient_id in &audited_patients {
+                commands::audit_read_once(
+                    db,
+                    reader.user_id,
+                    DAILY_EXCEPTIONS,
+                    PATIENT_TABLE,
+                    patient_id,
+                    patient_id,
+                )?;
+            }
+            Ok::<(), rusqlite::Error>(())
+        })?;
     }
 
     let mut urgent_count = 0_usize;

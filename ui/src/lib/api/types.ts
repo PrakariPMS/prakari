@@ -514,7 +514,7 @@ export type PerioWrittenPayload = { tooth: number, site: PerioSitePayload, depth
 
 export type ChartCommandRequest = { idempotency_key: string, commands: Array<CoreCommandPayload>, };
 
-export type ChartCommandResult = { command_id: string, command_ids: Array<string>, undoable: boolean, warnings: Array<ChartCommandWarning>, perio_sites: Array<PerioWrittenPayload>, };
+export type ChartCommandResult = { command_id: string, command_ids: Array<string>, undoable: boolean, warnings: Array<ChartCommandWarning>, perio_sites: Array<PerioWrittenPayload>, perio_exam_id?: string, perio_exam_revision?: number, };
 
 export type PostChargesRequest = { idempotency_key: string, procedure_ids: Array<string>, };
 

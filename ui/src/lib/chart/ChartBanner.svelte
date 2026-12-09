@@ -175,7 +175,9 @@
     const listed = chips;
     const toolsAreShort = compact;
     if (node === null) return;
+    let live = true;
     const measure = () => {
+      if (!live) return;
       if (toolsAreShort !== compact) return;
       const roomBox = node.querySelector<HTMLElement>('[data-testid="banner-chips"]');
       if (roomBox === null || roomBox.clientWidth === 0) return;
@@ -206,7 +208,16 @@
     observer.observe(node);
     const roomBox = node.querySelector('[data-testid="banner-chips"]');
     if (roomBox !== null) observer.observe(roomBox);
-    return () => observer.disconnect();
+    const fonts = typeof document !== 'undefined' ? document.fonts : undefined;
+    if (fonts?.ready) {
+      void fonts.ready.then(() => {
+        if (live) measure();
+      });
+    }
+    return () => {
+      live = false;
+      observer.disconnect();
+    };
   });
 </script>
 

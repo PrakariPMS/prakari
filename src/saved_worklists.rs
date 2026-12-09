@@ -390,20 +390,115 @@ pub fn list_saved_worklists(db: &Db, reader: &Reader) -> Result<Vec<SavedWorklis
     Ok(visible)
 }
 
-pub fn run_saved_worklist(
+pub enum PendingSavedWorklistRun {
+    DeniedScheduleView {
+        user_id: String,
+        worklist_id: String,
+    },
+    DeniedSource {
+        required: Permission,
+        pending: catalog::PendingReport,
+    },
+    Ready(catalog::PendingReport),
+}
+
+impl PendingSavedWorklistRun {
+    pub fn finish(self, db: &Db) -> Result<Report, CommandError> {
+        match self {
+            PendingSavedWorklistRun::DeniedScheduleView {
+                user_id,
+                worklist_id,
+            } => {
+                db.in_transaction(|db| {
+                    commands::audit_read(
+                        db,
+                        &user_id,
+                        RUN_SAVED_WORKLIST,
+                        SAVED_WORKLIST_TABLE,
+                        &worklist_id,
+                        None,
+                        ReadOutcome::Denied(Permission::ScheduleView),
+                    )
+                })?;
+                Err(CommandError::Forbidden {
+                    permission: Permission::ScheduleView,
+                })
+            }
+            PendingSavedWorklistRun::DeniedSource { required, pending } => match pending.finish(db)
+            {
+                Err(ReportError::NotFound) | Ok(_) => Err(CommandError::Forbidden {
+                    permission: required,
+                }),
+                Err(other) => Err(map_report_error(other)),
+            },
+            PendingSavedWorklistRun::Ready(shaped) => shaped.finish(db).map_err(map_report_error),
+        }
+    }
+}
+
+pub enum PendingSavedWorklistExport {
+    DeniedScheduleView {
+        user_id: String,
+        worklist_id: String,
+    },
+    DeniedSource {
+        required: Permission,
+        pending: catalog::PendingCsvExport,
+    },
+    Ready(catalog::PendingCsvExport),
+}
+
+impl PendingSavedWorklistExport {
+    pub fn finish(self, db: &Db) -> Result<CsvExport, CommandError> {
+        match self {
+            PendingSavedWorklistExport::DeniedScheduleView {
+                user_id,
+                worklist_id,
+            } => {
+                db.in_transaction(|db| {
+                    commands::audit_read(
+                        db,
+                        &user_id,
+                        EXPORT_SAVED_WORKLIST_CSV,
+                        SAVED_WORKLIST_TABLE,
+                        &worklist_id,
+                        None,
+                        ReadOutcome::Denied(Permission::ScheduleView),
+                    )
+                })?;
+                Err(CommandError::Forbidden {
+                    permission: Permission::ScheduleView,
+                })
+            }
+            PendingSavedWorklistExport::DeniedSource { required, pending } => {
+                match pending.finish(db) {
+                    Err(ReportError::NotFound) | Ok(_) => Err(CommandError::Forbidden {
+                        permission: required,
+                    }),
+                    Err(other) => Err(map_report_error(other)),
+                }
+            }
+            PendingSavedWorklistExport::Ready(prepared) => {
+                prepared.finish(db).map_err(map_report_error)
+            }
+        }
+    }
+}
+
+pub fn read_saved_worklist_for_audit(
     db: &Db,
     reader: &Reader,
     worklist_id: &str,
     drill: Option<&str>,
-) -> Result<Report, CommandError> {
+) -> Result<PendingSavedWorklistRun, CommandError> {
     commands::sign_in(db, reader.user_id)?;
-    require_schedule_view_read(
-        db,
-        reader,
-        RUN_SAVED_WORKLIST,
-        SAVED_WORKLIST_TABLE,
-        worklist_id,
-    )?;
+    let held = permissions::held_at_any_office(db, reader.user_id)?;
+    if !held.contains(&Permission::ScheduleView) {
+        return Ok(PendingSavedWorklistRun::DeniedScheduleView {
+            user_id: reader.user_id.to_string(),
+            worklist_id: worklist_id.to_string(),
+        });
+    }
     let worklist = load_readable_worklist(db, reader.user_id, worklist_id)?;
     let def = catalog::find_report(&worklist.source_report).ok_or_else(|| {
         CommandError::SavedWorklist(SavedWorklistError::Refused(
@@ -416,10 +511,7 @@ pub fn run_saved_worklist(
         .map_err(map_report_error)?;
     if !pending.is_permitted() {
         let required = pending.required_permission();
-        let _ = pending.finish(db);
-        return Err(CommandError::Forbidden {
-            permission: required,
-        });
+        return Ok(PendingSavedWorklistRun::DeniedSource { required, pending });
     }
     let shaped = if drill.is_some() {
         pending.map_report(|mut report| {
@@ -430,23 +522,23 @@ pub fn run_saved_worklist(
         let wl = worklist.clone();
         pending.map_report(move |report| shape_report(report, &wl))
     };
-    shaped.finish(db).map_err(map_report_error)
+    Ok(PendingSavedWorklistRun::Ready(shaped))
 }
 
-pub fn export_saved_worklist_csv(
+pub fn read_saved_worklist_csv_for_audit(
     db: &Db,
     reader: &Reader,
     worklist_id: &str,
     drill: Option<&str>,
-) -> Result<CsvExport, CommandError> {
+) -> Result<PendingSavedWorklistExport, CommandError> {
     commands::sign_in(db, reader.user_id)?;
-    require_schedule_view_read(
-        db,
-        reader,
-        EXPORT_SAVED_WORKLIST_CSV,
-        SAVED_WORKLIST_TABLE,
-        worklist_id,
-    )?;
+    let held = permissions::held_at_any_office(db, reader.user_id)?;
+    if !held.contains(&Permission::ScheduleView) {
+        return Ok(PendingSavedWorklistExport::DeniedScheduleView {
+            user_id: reader.user_id.to_string(),
+            worklist_id: worklist_id.to_string(),
+        });
+    }
     let worklist = load_readable_worklist(db, reader.user_id, worklist_id)?;
     let def = catalog::find_report(&worklist.source_report).ok_or_else(|| {
         CommandError::SavedWorklist(SavedWorklistError::Refused(
@@ -459,9 +551,9 @@ pub fn export_saved_worklist_csv(
         .map_err(map_report_error)?;
     if !pending.is_permitted() {
         let required = pending.required_permission();
-        let _ = pending.finish_export(db);
-        return Err(CommandError::Forbidden {
-            permission: required,
+        return Ok(PendingSavedWorklistExport::DeniedSource {
+            required,
+            pending: pending.prepare_export(),
         });
     }
     let shaped = if drill.is_some() {
@@ -470,7 +562,25 @@ pub fn export_saved_worklist_csv(
         let wl = worklist.clone();
         pending.map_report(move |report| shape_report(report, &wl))
     };
-    shaped.finish_export(db).map_err(map_report_error)
+    Ok(PendingSavedWorklistExport::Ready(shaped.prepare_export()))
+}
+
+pub fn run_saved_worklist(
+    db: &Db,
+    reader: &Reader,
+    worklist_id: &str,
+    drill: Option<&str>,
+) -> Result<Report, CommandError> {
+    read_saved_worklist_for_audit(db, reader, worklist_id, drill)?.finish(db)
+}
+
+pub fn export_saved_worklist_csv(
+    db: &Db,
+    reader: &Reader,
+    worklist_id: &str,
+    drill: Option<&str>,
+) -> Result<CsvExport, CommandError> {
+    read_saved_worklist_csv_for_audit(db, reader, worklist_id, drill)?.finish(db)
 }
 
 pub(crate) fn load_readable_worklist(

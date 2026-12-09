@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use axum::extract::{FromRequestParts, MatchedPath, Query, Request, State};
 use axum::http::request::Parts;
-use axum::http::{HeaderMap, Method, StatusCode, Uri, header};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
@@ -17,6 +17,8 @@ use prakari::sha256::sha256_hex;
 use prakari::users::SignInError;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use tower_http::compression::CompressionLayer;
+use tower_http::compression::predicate::{DefaultPredicate, NotForContentType, Predicate};
 use tower_http::services::{ServeDir, ServeFile};
 
 use crate::hosted_replication::HostedReplicationMonitor;
@@ -211,6 +213,12 @@ use self::workflows::{
 };
 
 const INDEX_FILE: &str = "index.html";
+const ASSETS_DIR: &str = "assets";
+const OPENAPI_PATH: &str = "/api/v1/openapi.json";
+const API_DEFAULT_CACHE_CONTROL: &str = "private, no-store";
+const OPENAPI_CACHE_CONTROL: &str = "public, max-age=3600";
+const ASSET_IMMUTABLE_CACHE_CONTROL: &str = "public, max-age=31536000, immutable";
+const SPA_CACHE_CONTROL: &str = "no-cache";
 const CLOSE_BLOCKED_MESSAGE: &str =
     "Items are still outstanding, so the books are not closed. Close anyway needs a reason.";
 const DUPLICATE_PATIENT_MESSAGE: &str =
@@ -274,6 +282,18 @@ impl AppState {
     pub fn with_hosted_replication(mut self, monitor: HostedReplicationMonitor) -> Self {
         self.hosted_replication = Some(monitor);
         self
+    }
+
+    pub fn store(&self) -> &Store {
+        &self.store
+    }
+
+    pub fn metrics_snapshot(&self) -> Vec<crate::metrics::RouteMetricsSnapshot> {
+        self.store.metrics_snapshot()
+    }
+
+    pub fn reset_metrics(&self) {
+        self.store.reset_metrics();
     }
 
     pub(crate) fn uptime_seconds(&self) -> u64 {
@@ -844,14 +864,14 @@ pub fn router(state: AppState, ui_directory: Option<PathBuf>) -> Router {
         .route("/offline/clock-status", get(read_offline_clock_status))
         .route("/offline/commands", get(read_offline_commands))
         .fallback(api_not_found);
-    let app = refuse_undeclared_queries(root.nest("/api", api).with_state(state));
-    match ui_directory {
-        Some(directory) => {
-            let index = directory.join(INDEX_FILE);
-            app.fallback_service(ServeDir::new(directory).fallback(ServeFile::new(index)))
-        }
+    let app = with_api_cache_control(track_routes(refuse_undeclared_queries(
+        root.nest("/api", api).with_state(state),
+    )));
+    let app = match ui_directory {
+        Some(directory) => mount_ui(app, directory),
         None => app,
-    }
+    };
+    with_compression(app)
 }
 
 const ROUTES_WITH_QUERY_STRUCT: [&str; 43] = [
@@ -899,6 +919,97 @@ const ROUTES_WITH_QUERY_STRUCT: [&str; 43] = [
     "/api/workflows/alerts",
     "/api/diagnostics/snapshot",
 ];
+
+fn with_api_cache_control(routes: Router) -> Router {
+    routes.layer(middleware::from_fn(api_cache_control))
+}
+
+async fn api_cache_control(request: Request, next: Next) -> Response {
+    let is_openapi = request.uri().path() == OPENAPI_PATH;
+    let mut response = next.run(request).await;
+    if !response.headers().contains_key(header::CACHE_CONTROL) {
+        let value = if is_openapi && response.status().is_success() {
+            OPENAPI_CACHE_CONTROL
+        } else {
+            API_DEFAULT_CACHE_CONTROL
+        };
+        response
+            .headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static(value));
+    }
+    response
+}
+
+fn mount_ui(app: Router, directory: PathBuf) -> Router {
+    let assets = Router::new()
+        .fallback_service(
+            ServeDir::new(directory.join(ASSETS_DIR))
+                .append_index_html_on_directories(false)
+                .precompressed_br()
+                .precompressed_gzip(),
+        )
+        .layer(middleware::from_fn(asset_cache_control));
+    let index = directory.join(INDEX_FILE);
+    let spa = Router::new()
+        .fallback_service(
+            ServeDir::new(directory)
+                .precompressed_br()
+                .precompressed_gzip()
+                .fallback(
+                    ServeFile::new(index)
+                        .precompressed_br()
+                        .precompressed_gzip(),
+                ),
+        )
+        .layer(middleware::from_fn(spa_cache_control));
+    app.nest_service("/assets", assets).fallback_service(spa)
+}
+
+async fn asset_cache_control(request: Request, next: Next) -> Response {
+    let mut response = next.run(request).await;
+    if response.status().is_success() || response.status() == StatusCode::NOT_MODIFIED {
+        response.headers_mut().insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static(ASSET_IMMUTABLE_CACHE_CONTROL),
+        );
+    }
+    response
+}
+
+async fn spa_cache_control(request: Request, next: Next) -> Response {
+    let mut response = next.run(request).await;
+    if response.status().is_success() || response.status() == StatusCode::NOT_MODIFIED {
+        response.headers_mut().insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static(SPA_CACHE_CONTROL),
+        );
+    }
+    response
+}
+
+fn with_compression(routes: Router) -> Router {
+    let predicate = DefaultPredicate::new()
+        .and(NotForContentType::const_new("application/pdf"))
+        .and(NotForContentType::const_new("application/octet-stream"))
+        .and(NotForContentType::const_new("font/woff2"));
+    routes.layer(CompressionLayer::new().compress_when(predicate))
+}
+
+fn track_routes(routes: Router) -> Router {
+    routes.route_layer(middleware::from_fn(track_route_metrics))
+}
+
+async fn track_route_metrics(
+    matched: Option<MatchedPath>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let route: Arc<str> = match matched {
+        Some(path) => Arc::from(format!("{} {}", request.method(), path.as_str())),
+        None => crate::metrics::untracked_route(),
+    };
+    crate::metrics::scope_route(route, next.run(request)).await
+}
 
 fn refuse_undeclared_queries(routes: Router) -> Router {
     routes.route_layer(middleware::from_fn(refuse_query_without_struct))

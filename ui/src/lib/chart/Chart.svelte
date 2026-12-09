@@ -216,7 +216,7 @@
   import { summaryFigures } from './perioSummary';
   import { MOUTH_TITLE, mouthColumns, mouthPanelDecision, panelTitle, toothPanelColumns } from './toothPanel';
   import { toastHold, type ToastHold } from './toastHold';
-  import QuickLine, { type ChartRun, type PerioConflictDetail, type QuickLineLaunch, type QuickLineNotice } from './QuickLine.svelte';
+  import QuickLine, { type ChartRun, type PerioConflictDetail, type QuickLineLaunch, type QuickLineNotice, type ReloadScope } from './QuickLine.svelte';
   import {
     type ArrowKey,
     type SelectionState,
@@ -337,6 +337,7 @@
   let siteHistoryLoading = $state(false);
   let siteHistorySerial = 0;
   const perioExamCache = new Map<string, PerioExamPayload>();
+  let perioSummaryDirty = false;
   let perioExams = $state<PerioExamSummaryPayload[]>([]);
   let comparing = $state(false);
   let compareGraphOpen = $state(false);
@@ -731,7 +732,9 @@
     holders = finalPermissions?.holders ?? {};
     heldAtOffice = finalPermissions?.held ?? [];
     perioExam = exam;
+    if (exam !== null) perioExamCache.set(exam.id, exam);
     perioExams = examRows;
+    perioSummaryDirty = false;
     settleComparison(comparedExam);
     visitBlock = finalOutcome.error;
     procedureBlock = finalOutcome.error;
@@ -928,6 +931,114 @@
     }
   }
 
+  type PerioReloadOptions = {
+    examId?: string | null;
+    refreshList?: boolean;
+    refreshSummary?: boolean;
+  };
+
+  async function loadPerio(id: string, serial: number, options: PerioReloadOptions = {}): Promise<void> {
+    if (payload === null || today === null) {
+      return load(id, serial);
+    }
+    const asOf = today;
+    const explicitExamId = options.examId !== undefined ? options.examId : undefined;
+    const knownExamId =
+      explicitExamId !== undefined
+        ? explicitExamId
+        : (perioExam?.id ?? pickedExamId ?? defaultExam(perioExams, asOf)?.id ?? null);
+    if (knownExamId !== null) perioExamCache.delete(knownExamId);
+    if (perioExam !== null) perioExamCache.delete(perioExam.id);
+    const isNewExam = knownExamId !== null && !perioExams.some((item) => item.id === knownExamId);
+    const needList = options.refreshList === true || knownExamId === null || isNewExam;
+    const needSummary = options.refreshSummary === true || isNewExam || surface !== 'perio';
+    if (!needList && !needSummary && knownExamId !== null) {
+      const exam = await readPerioExam(id, knownExamId);
+      if (serial !== requestSerial) return;
+      const comparedExam = comparing ? await compareRead(id, exam) : null;
+      if (serial !== requestSerial) return;
+      perioExamCache.set(exam.id, exam);
+      perioExam = exam;
+      perioSummaryDirty = true;
+      settleComparison(comparedExam);
+      failure = '';
+      reloadFailure = '';
+      menu = null;
+      if (dataFlowOpen) commandMenu.close();
+      reloads += 1;
+      return;
+    }
+    const needStops = isNewExam && !stops.some((stop) => stop.date === asOf);
+    const fetchKnownInRound1 = knownExamId !== null && options.refreshList !== true;
+    const [examRows, summaryRow, stopRows, round1Exam] = await Promise.all([
+      needList ? readPerioExams(id, asOf) : Promise.resolve(perioExams),
+      needSummary ? readSummary(id) : Promise.resolve(summary),
+      needStops ? chartStops(id) : Promise.resolve(stops),
+      fetchKnownInRound1 ? readPerioExam(id, knownExamId) : Promise.resolve(null),
+    ]);
+    if (serial !== requestSerial) return;
+    let exam = round1Exam;
+    if (!fetchKnownInRound1) {
+      const shownExamId =
+        explicitExamId !== undefined && explicitExamId !== null
+          ? explicitExamId
+          : (pickedExamId ?? defaultExam(examRows, asOf)?.id ?? null);
+      exam = shownExamId === null ? null : await readPerioExam(id, shownExamId);
+      if (serial !== requestSerial) return;
+    }
+    const comparedExam = comparing ? await compareRead(id, exam) : null;
+    if (serial !== requestSerial) return;
+    if (exam !== null) perioExamCache.set(exam.id, exam);
+    perioExam = exam;
+    perioExams = examRows;
+    if (needSummary) {
+      summary = summaryRow;
+      perioSummaryDirty = false;
+    } else {
+      perioSummaryDirty = true;
+    }
+    if (needStops) stops = stopRows;
+    settleComparison(comparedExam);
+    failure = '';
+    reloadFailure = '';
+    menu = null;
+    if (dataFlowOpen) commandMenu.close();
+    reloads += 1;
+  }
+
+  async function loadClinical(id: string, serial: number): Promise<void> {
+    if (payload === null) {
+      return load(id, serial);
+    }
+    const [listed, plan, entryRows, plannedRows, summaryRow] = await Promise.all([
+      chartStops(id),
+      latestPlanVersion(id),
+      chartEntries(id),
+      chartPlannedItems(id),
+      readSummary(id),
+    ]);
+    if (serial !== requestSerial) return;
+    const state = await readChartState(id, plan.version_id);
+    if (serial !== requestSerial) return;
+    const pinned = listed.find((stop) => stop.pinned)?.date ?? state.as_of;
+    summary = summaryRow;
+    perioSummaryDirty = false;
+    stops = listed;
+    planVersionId = plan.version_id;
+    today = pinned;
+    entries = entryRows;
+    if (selectedEntryId !== null && !entryRows.some((entry) => entry.id === selectedEntryId)) {
+      selectedEntryId = null;
+    }
+    plannedItems = plannedRows;
+    failure = '';
+    reloadFailure = '';
+    payload = state;
+    menu = null;
+    if (dataFlowOpen) commandMenu.close();
+    reloads += 1;
+  }
+
   export function reloadChart(signOutOn401 = true): Promise<void> {
     const serial = beginRequest();
     return tracked(load(chartId, serial)).catch((error: unknown) => {
@@ -935,6 +1046,41 @@
       report(error, true, signOutOn401);
       throw error;
     });
+  }
+
+  function reloadPerio(options: PerioReloadOptions = {}, signOutOn401 = true): Promise<void> {
+    const serial = beginRequest();
+    return tracked(loadPerio(chartId, serial, options)).catch((error: unknown) => {
+      if (serial !== requestSerial) return;
+      report(error, true, signOutOn401);
+      throw error;
+    });
+  }
+
+  function reloadClinical(signOutOn401 = true): Promise<void> {
+    const serial = beginRequest();
+    return tracked(loadClinical(chartId, serial)).catch((error: unknown) => {
+      if (serial !== requestSerial) return;
+      report(error, true, signOutOn401);
+      throw error;
+    });
+  }
+
+  function reloadFromQuickLine(scope?: ReloadScope): Promise<void> {
+    if (scope?.kind === 'perio') {
+      return reloadPerio(
+        {
+          examId: scope.examId,
+          refreshList: scope.refreshList,
+          refreshSummary: scope.refreshSummary,
+        },
+        false,
+      );
+    }
+    if (scope?.kind === 'clinical') {
+      return reloadClinical(false);
+    }
+    return reloadChart(false);
   }
 
   $effect(() => {
@@ -966,6 +1112,8 @@
     heldAtOffice = [];
     perioExam = null;
     perioExams = [];
+    perioExamCache.clear();
+    perioSummaryDirty = false;
     perioConflict = null;
     endComparison();
     showPerioErrors = false;
@@ -1196,6 +1344,11 @@
 
   $effect(() => {
     if (surface !== 'perio') endComparison();
+    if (surface === 'chart' && perioSummaryDirty && chartId !== '') {
+      perioSummaryDirty = false;
+      const id = chartId;
+      void rereadSummary(id).catch(() => undefined);
+    }
   });
 
   function openPerio() {
@@ -1560,7 +1713,7 @@
       throw error;
     }
     if (!dropUnsaved()) return;
-    await reloadChart().catch(() => undefined);
+    await reloadPerio({ refreshList: true, refreshSummary: false }).catch(() => undefined);
   }
 
   function heldRefusal(): boolean {
@@ -1890,7 +2043,7 @@
         }
         let ok = await refreshAfterPost(true, () => rereadSummary(id));
         if (commands.some((command) => command.command === 'set_plan_item_referred')) {
-          ok = (await refreshAfterPost(true, () => reloadChart(false))) && ok;
+          ok = (await refreshAfterPost(true, () => reloadClinical(false))) && ok;
         }
         onQuickNotice({ preview: ok ? notice : withReloadFailed(notice) });
       },
@@ -1988,8 +2141,10 @@
           const summaryOk = await refreshAfterPost(landed, () => rereadSummary(id));
           if (request !== pickRequest || perioExam === null) return summaryOk;
           const examId = perioExam.id;
+          perioExamCache.delete(examId);
           const examOk = await refreshAfterPost(landed, async () => {
             const exam = await readPerioExam(id, examId);
+            perioExamCache.set(exam.id, exam);
             if (request === pickRequest) perioExam = exam;
           });
           return summaryOk && examOk;
@@ -2041,11 +2196,11 @@
           await runChartCommand(chartId, newIdempotencyKey(), command);
         } catch (error) {
           perioSelected = [];
-          await refreshAfterPost(false, () => reloadChart(false));
+          await refreshAfterPost(false, () => reloadPerio({ refreshList: true, refreshSummary: true }, false));
           throw error;
         }
         perioSelected = [];
-        const ok = await refreshAfterPost(true, () => reloadChart(false));
+        const ok = await refreshAfterPost(true, () => reloadPerio({ refreshList: true, refreshSummary: true }, false));
         onQuickNotice({ preview: ok ? notice : withReloadFailed(notice) });
       },
       patientName: header?.patient_name ?? '',
@@ -2117,11 +2272,11 @@
           await runChartCommand(chartId, newIdempotencyKey(), command);
         } catch (error) {
           perioSelected = [];
-          await refreshAfterPost(false, () => reloadChart(false));
+          await refreshAfterPost(false, () => reloadPerio({ refreshList: true, refreshSummary: true }, false));
           throw error;
         }
         perioSelected = [];
-        const ok = await refreshAfterPost(true, () => reloadChart(false));
+        const ok = await refreshAfterPost(true, () => reloadPerio({ refreshList: true, refreshSummary: true }, false));
         onQuickNotice({ preview: ok ? notice : withReloadFailed(notice) });
       },
       patientName: header?.patient_name ?? '',
@@ -2188,13 +2343,13 @@
     perioConflict = detail;
     statusLine = '';
     root?.focus();
-    void reloadChart().catch(() => undefined);
+    void reloadPerio({ refreshList: true, refreshSummary: false }).catch(() => undefined);
   }
 
   function keepCommittedPerio() {
     perioConflict = null;
     root?.focus();
-    void reloadChart().catch(() => undefined);
+    void reloadPerio({ refreshList: true, refreshSummary: false }).catch(() => undefined);
   }
 
   function overwritePerioConflict() {
@@ -2941,7 +3096,7 @@
         bind:probe={probeQueue}
         onprobeblock={(sentence) => (probeSignedOutBlock = sentence)}
         onperioconflict={onPerioConflict}
-        onreload={() => reloadChart(false)}
+        onreload={reloadFromQuickLine}
         onundone={() => {
           if (lastUndo?.kind === 'entry') lastUndo = null;
         }}

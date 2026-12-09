@@ -433,23 +433,23 @@ async fn mcp_events_poll_and_sse_stream_resume_across_disconnect_without_gaps() 
     let event_id_1 = p1_events[0]["event_id"].as_str().unwrap().to_string();
     assert_eq!(event_id_1.len(), 26);
 
-    let sse_reply = send(
-        &app,
-        post_mcp_with_last_event_id(
-            &token,
-            cursor_1,
-            json!({
-                "jsonrpc": "2.0",
-                "id": 3,
-                "method": "events/stream",
-                "params": {
-                    "subscription_id": sub_id,
-                    "max_events": 2
-                }
-            }),
-        ),
-    )
-    .await;
+    let mut sse_req = post_mcp_with_last_event_id(
+        &token,
+        cursor_1,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "events/stream",
+            "params": {
+                "subscription_id": sub_id,
+                "max_events": 2
+            }
+        }),
+    );
+    sse_req
+        .headers_mut()
+        .insert(header::ACCEPT_ENCODING, "gzip, br".parse().unwrap());
+    let sse_reply = send(&app, sse_req).await;
     assert_eq!(sse_reply.status, StatusCode::OK);
     assert!(
         sse_reply
@@ -460,6 +460,11 @@ async fn mcp_events_poll_and_sse_stream_resume_across_disconnect_without_gaps() 
             .unwrap()
             .starts_with("text/event-stream")
     );
+    assert_eq!(
+        sse_reply.headers.get(header::CACHE_CONTROL).unwrap(),
+        "no-cache"
+    );
+    assert!(sse_reply.headers.get(header::CONTENT_ENCODING).is_none());
     let sse_text = sse_reply.text();
     let data_lines: Vec<Value> = sse_text
         .lines()

@@ -406,13 +406,19 @@ fn entry_hash(commands: &[CoreCommandPayload], chart_id: &str) -> Result<String,
     Ok(sha256_hex(format!("{canonical}\n{chart_id}").as_bytes()))
 }
 
+#[derive(Default)]
+struct PerioDispatchOutcome {
+    sites: Vec<PerioWrittenPayload>,
+    exam_id: Option<String>,
+}
+
 fn dispatch_chart_command(
     db: &Db,
     chart_id: &str,
     request: &CommandRequest,
     command: &CoreCommandPayload,
     deciding: &[&str],
-    perio_sites: &mut Vec<PerioWrittenPayload>,
+    perio: &mut PerioDispatchOutcome,
 ) -> Result<Vec<crate::payload::ChartCommandWarning>, CommandError> {
     match command {
         CoreCommandPayload::RecordFinding { input } => {
@@ -432,7 +438,11 @@ fn dispatch_chart_command(
         }
         CoreCommandPayload::RecordPerioExam { input } => {
             let entries = PerioEntryPayload::all_as_core(&input.entries);
-            perio::record_perio_exam(db, request, &input.as_core(&entries))?;
+            perio.exam_id = Some(perio::record_perio_exam(
+                db,
+                request,
+                &input.as_core(&entries),
+            )?);
             Ok(Vec::new())
         }
         CoreCommandPayload::RecordPerioReadings { input } => {
@@ -447,11 +457,18 @@ fn dispatch_chart_command(
                 &input.as_core(&entries),
                 check,
             )?;
-            perio_sites.extend(recording.written.into_iter().map(PerioWrittenPayload::from));
+            perio.exam_id = Some(recording.exam_id);
+            perio
+                .sites
+                .extend(recording.written.into_iter().map(PerioWrittenPayload::from));
             Ok(Vec::new())
         }
         CoreCommandPayload::CarryForwardPerioExam { input } => {
-            perio::carry_forward_perio_exam(db, request, &input.as_core())?;
+            perio.exam_id = Some(perio::carry_forward_perio_exam(
+                db,
+                request,
+                &input.as_core(),
+            )?);
             Ok(Vec::new())
         }
         CoreCommandPayload::AddPerioReadings {
@@ -467,7 +484,10 @@ fn dispatch_chart_command(
             };
             let recording =
                 perio::add_perio_readings_reporting(db, request, exam_id, &entries, check)?;
-            perio_sites.extend(recording.written.into_iter().map(PerioWrittenPayload::from));
+            perio.exam_id = Some(recording.exam_id);
+            perio
+                .sites
+                .extend(recording.written.into_iter().map(PerioWrittenPayload::from));
             Ok(Vec::new())
         }
         CoreCommandPayload::RevisePerioExam {
@@ -476,7 +496,7 @@ fn dispatch_chart_command(
             reason,
         } => {
             let entries = PerioEntryPayload::all_as_core(entries);
-            perio::revise_perio_exam(
+            perio.exam_id = Some(perio::revise_perio_exam(
                 db,
                 request,
                 &perio::RevisedPerioExam {
@@ -484,7 +504,7 @@ fn dispatch_chart_command(
                     entries: &entries,
                     reason,
                 },
-            )?;
+            )?);
             Ok(Vec::new())
         }
         CoreCommandPayload::StagePerioExam {
@@ -492,21 +512,37 @@ fn dispatch_chart_command(
             stage,
             grade,
         } => {
-            perio::stage_perio_exam(db, request, exam_id, *stage, grade.as_core())?;
+            perio.exam_id = Some(perio::stage_perio_exam(
+                db,
+                request,
+                exam_id,
+                *stage,
+                grade.as_core(),
+            )?);
             Ok(Vec::new())
         }
         CoreCommandPayload::FinishPerioExam {
             exam_id,
             acknowledge_incomplete,
         } => {
-            perio::finish_perio_exam(db, request, exam_id, *acknowledge_incomplete)?;
+            perio.exam_id = Some(perio::finish_perio_exam(
+                db,
+                request,
+                exam_id,
+                *acknowledge_incomplete,
+            )?);
             Ok(Vec::new())
         }
         CoreCommandPayload::RecordBoneLoss {
             exam_id,
             bone_loss_pct,
         } => {
-            perio::record_bone_loss(db, request, exam_id, *bone_loss_pct)?;
+            perio.exam_id = Some(perio::record_bone_loss(
+                db,
+                request,
+                exam_id,
+                *bone_loss_pct,
+            )?);
             Ok(Vec::new())
         }
         CoreCommandPayload::ReviseMissingReason {
@@ -843,9 +879,12 @@ fn run_chart_command_with_hash(
         idempotency_key,
         request_hash,
     };
-    let mut perio_sites = Vec::new();
-    let warnings =
-        dispatch_chart_command(db, chart_id, &request, command, deciding, &mut perio_sites)?;
+    let mut perio = PerioDispatchOutcome::default();
+    let warnings = dispatch_chart_command(db, chart_id, &request, command, deciding, &mut perio)?;
+    let perio_exam_revision = match perio.exam_id.as_deref() {
+        Some(exam_id) => Some(perio::exam_revision(db, exam_id).map_err(CommandError::from)?),
+        None => None,
+    };
     let command_id = commands::stored_command_id(db, operation_of(command), &request)?
         .ok_or_else(commands::missing_command_error)?;
     let undoable = if is_history_command(command) {
@@ -880,7 +919,9 @@ fn run_chart_command_with_hash(
         command_ids: vec![command_id],
         undoable,
         warnings,
-        perio_sites,
+        perio_sites: perio.sites,
+        perio_exam_id: perio.exam_id,
+        perio_exam_revision,
     })
 }
 
@@ -893,12 +934,18 @@ fn combine_entry(recorded: Vec<ChartCommandResult>) -> Result<ChartCommandResult
     let mut command_ids = vec![command_id.clone()];
     let mut warnings = first.warnings;
     let mut perio_sites = first.perio_sites;
+    let mut perio_exam_id = first.perio_exam_id;
+    let mut perio_exam_revision = first.perio_exam_revision;
     let mut undoable = first.undoable;
     for result in recorded {
         undoable &= result.undoable;
         command_ids.push(result.command_id);
         warnings.extend(result.warnings);
         perio_sites.extend(result.perio_sites);
+        if result.perio_exam_id.is_some() {
+            perio_exam_id = result.perio_exam_id;
+            perio_exam_revision = result.perio_exam_revision;
+        }
     }
     Ok(ChartCommandResult {
         command_id,
@@ -906,6 +953,8 @@ fn combine_entry(recorded: Vec<ChartCommandResult>) -> Result<ChartCommandResult
         undoable,
         warnings,
         perio_sites,
+        perio_exam_id,
+        perio_exam_revision,
     })
 }
 

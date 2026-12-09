@@ -135,11 +135,8 @@ pub struct PracticeExportPackage {
     pub dictionary_markdown: String,
 }
 
-pub fn practice_export(
-    db: &Db,
-    request: &CommandRequest,
-) -> Result<PracticeExportPackage, CommandError> {
-    let export_id = commands::run(
+pub fn record_export(db: &Db, request: &CommandRequest) -> Result<String, CommandError> {
+    commands::run(
         db,
         PRACTICE_EXPORT,
         request,
@@ -176,11 +173,22 @@ pub fn practice_export(
             )?;
             Ok(export_id)
         },
-    )?;
+    )
+}
+
+pub fn practice_export(
+    db: &Db,
+    request: &CommandRequest,
+) -> Result<PracticeExportPackage, CommandError> {
+    let export_id = record_export(db, request)?;
     build_package(db, export_id)
 }
 
-fn build_package(db: &Db, export_id: String) -> Result<PracticeExportPackage, CommandError> {
+pub fn build_package(db: &Db, export_id: String) -> Result<PracticeExportPackage, CommandError> {
+    db.in_transaction(|db| build_package_in_tx(db, export_id))
+}
+
+fn build_package_in_tx(db: &Db, export_id: String) -> Result<PracticeExportPackage, CommandError> {
     let (practice_id, practice_name): (String, String) =
         db.conn()
             .query_row("SELECT id, name FROM practice", [], |row| {

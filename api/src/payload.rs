@@ -4068,6 +4068,12 @@ pub struct ChartCommandResult {
     pub undoable: bool,
     pub warnings: Vec<ChartCommandWarning>,
     pub perio_sites: Vec<PerioWrittenPayload>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub perio_exam_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub perio_exam_revision: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]

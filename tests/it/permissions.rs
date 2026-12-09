@@ -64,9 +64,16 @@ const API_POST_COMMAND_UNDOABLE_READS: [&str; 3] = [
     "reader_can_undo_plan_entry",
     "reader_can_undo_creating_command",
 ];
-const API_REPORT_READS: [&str; 1] = ["read_for_audit"];
-const API_EXPORT_READS: [&str; 3] = [
+const API_POST_COMMAND_PERIO_READS: [&str; 1] = ["exam_revision"];
+const API_REPORT_READS: [&str; 4] = [
+    "read_for_audit",
+    "read_saved_worklist_for_audit",
+    "read_saved_worklist_csv_for_audit",
+    "preview_worklist_batch_for_audit",
+];
+const API_EXPORT_READS: [&str; 4] = [
     "accounts_receivable_by_responsible_unaudited",
+    "build_package",
     "reconcile_bundle",
     "collect_diagnostics",
 ];
@@ -2868,6 +2875,7 @@ fn the_api_calls_exactly_the_allow_listed_internal_reads() {
                 &API_PRE_COMMAND_CHART_MATCH_READS,
                 &API_PRE_COMMAND_PLAN_DECISION_READS,
                 &API_POST_COMMAND_UNDOABLE_READS,
+                &API_POST_COMMAND_PERIO_READS,
                 &API_REPORT_READS,
                 &API_EXPORT_READS,
             ]
@@ -2879,6 +2887,7 @@ fn the_api_calls_exactly_the_allow_listed_internal_reads() {
         + API_PRE_COMMAND_CHART_MATCH_READS.len()
         + API_PRE_COMMAND_PLAN_DECISION_READS.len()
         + API_POST_COMMAND_UNDOABLE_READS.len()
+        + API_POST_COMMAND_PERIO_READS.len()
         + API_REPORT_READS.len()
         + API_EXPORT_READS.len();
     assert_eq!(expected.len(), allowed);

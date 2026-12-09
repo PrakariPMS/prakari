@@ -1,3 +1,5 @@
+use std::fmt::Write as _;
+
 use crate::commands::{self, ReadOutcome, ReadTarget, Reader, ReportExportAudit};
 use crate::dates::date_text;
 use crate::db::Db;
@@ -124,14 +126,29 @@ pub fn export_report(
 
 pub fn to_csv(report: &Report, include_phi: bool) -> String {
     let kept = kept_columns(report, include_phi);
-    let mut output = String::new();
-    write_csv_line(&mut output, kept.iter().map(|(_, col)| col.label.as_str()));
+    let estimated = report
+        .rows
+        .len()
+        .saturating_add(1)
+        .saturating_mul(kept.len().max(1))
+        .saturating_mul(16)
+        .max(256);
+    let mut output = String::with_capacity(estimated);
+    for (col_idx, (_, col)) in kept.iter().enumerate() {
+        if col_idx > 0 {
+            output.push(',');
+        }
+        push_csv_field(&mut output, &col.label);
+    }
+    output.push_str("\r\n");
     for row in &report.rows {
-        let cells: Vec<String> = kept
-            .iter()
-            .map(|(index, col)| format_csv_cell(col.kind, row.cells.get(*index)))
-            .collect();
-        write_csv_line(&mut output, cells.iter().map(String::as_str));
+        for (col_idx, (cell_idx, col)) in kept.iter().enumerate() {
+            if col_idx > 0 {
+                output.push(',');
+            }
+            write_csv_cell(&mut output, col.kind, row.cells.get(*cell_idx));
+        }
+        output.push_str("\r\n");
     }
     output
 }
@@ -143,16 +160,6 @@ fn kept_columns(report: &Report, include_phi: bool) -> Vec<(usize, &Column)> {
         .enumerate()
         .filter(|(_, col)| include_phi || !col.phi)
         .collect()
-}
-
-fn write_csv_line<'a>(output: &mut String, fields: impl Iterator<Item = &'a str>) {
-    for (index, field) in fields.enumerate() {
-        if index > 0 {
-            output.push(',');
-        }
-        push_csv_field(output, field);
-    }
-    output.push_str("\r\n");
 }
 
 fn push_csv_field(output: &mut String, field: &str) {
@@ -174,25 +181,27 @@ fn push_csv_field(output: &mut String, field: &str) {
     output.push('"');
 }
 
-fn format_csv_cell(kind: ColumnKind, cell: Option<&Cell>) -> String {
+fn write_csv_cell(output: &mut String, kind: ColumnKind, cell: Option<&Cell>) {
     match cell {
-        None | Some(Cell::Empty) => String::new(),
-        Some(Cell::Text(text)) => text.clone(),
+        None | Some(Cell::Empty) => {}
+        Some(Cell::Text(text)) => push_csv_field(output, text),
         Some(Cell::Number(value)) => match kind {
-            ColumnKind::Money => format_csv_money(*value),
-            ColumnKind::Percent => format_csv_percent(*value),
-            ColumnKind::Count | ColumnKind::Text | ColumnKind::Date => value.to_string(),
+            ColumnKind::Money => write_csv_money(output, *value),
+            ColumnKind::Percent => write_csv_percent(output, *value),
+            ColumnKind::Count | ColumnKind::Text | ColumnKind::Date => {
+                let _ = write!(output, "{value}");
+            }
         },
     }
 }
 
-fn format_csv_money(cents: i64) -> String {
+fn write_csv_money(output: &mut String, cents: i64) {
     let sign = if cents < 0 { "-" } else { "" };
     let abs = cents.unsigned_abs();
-    format!("{sign}{}.{:02}", abs / 100, abs % 100)
+    let _ = write!(output, "{sign}{}.{:02}", abs / 100, abs % 100);
 }
 
-fn format_csv_percent(basis_points: i64) -> String {
+fn write_csv_percent(output: &mut String, basis_points: i64) {
     let abs = basis_points.unsigned_abs();
     let tenths = (abs + 5) / 10;
     let sign = if basis_points < 0 && tenths > 0 {
@@ -200,7 +209,7 @@ fn format_csv_percent(basis_points: i64) -> String {
     } else {
         ""
     };
-    format!("{sign}{}.{}", tenths / 10, tenths % 10)
+    let _ = write!(output, "{sign}{}.{}", tenths / 10, tenths % 10);
 }
 
 fn export_filename(report: &Report) -> String {
@@ -295,8 +304,50 @@ impl PendingReport {
         self.report.ok_or(ReportError::NotFound)
     }
 
+    pub fn prepare_export(self) -> PendingCsvExport {
+        let export = self.report.map(|report| {
+            let kept = kept_columns(&report, self.include_phi);
+            let columns: Vec<String> = kept.iter().map(|(_, col)| col.label.clone()).collect();
+            let phi = kept.iter().any(|(_, col)| col.phi);
+            let csv = to_csv(&report, self.include_phi);
+            let row_count = report.rows.len();
+            let filename = export_filename(&report);
+            CsvExport {
+                report_name: report.name,
+                filename,
+                csv,
+                row_count,
+                columns,
+                phi,
+            }
+        });
+        PendingCsvExport {
+            user_id: self.user_id,
+            practice_id: self.practice_id,
+            definition: self.definition,
+            query: self.query,
+            patient_id: self.patient_id,
+            export,
+        }
+    }
+
     pub fn finish_export(self, db: &Db) -> Result<CsvExport, ReportError> {
-        let Some(report) = self.report else {
+        self.prepare_export().finish(db)
+    }
+}
+
+pub struct PendingCsvExport {
+    user_id: String,
+    practice_id: String,
+    definition: &'static ReportDef,
+    query: String,
+    patient_id: Option<String>,
+    export: Option<CsvExport>,
+}
+
+impl PendingCsvExport {
+    pub fn finish(self, db: &Db) -> Result<CsvExport, ReportError> {
+        let Some(export) = self.export else {
             let permission = self.definition.permission;
             db.in_transaction(|db| {
                 commands::audit_read(
@@ -311,12 +362,6 @@ impl PendingReport {
             })?;
             return Err(ReportError::NotFound);
         };
-        let kept = kept_columns(&report, self.include_phi);
-        let columns: Vec<String> = kept.iter().map(|(_, col)| col.label.clone()).collect();
-        let phi = kept.iter().any(|(_, col)| col.phi);
-        let csv = to_csv(&report, self.include_phi);
-        let row_count = report.rows.len();
-        let filename = export_filename(&report);
         db.in_transaction(|db| {
             commands::audit_report_export(
                 db,
@@ -326,20 +371,13 @@ impl PendingReport {
                     practice_id: &self.practice_id,
                     report: self.definition.name,
                     query: &self.query,
-                    row_count: row_count as i64,
-                    columns: &columns,
-                    phi,
+                    row_count: export.row_count as i64,
+                    columns: &export.columns,
+                    phi: export.phi,
                 },
             )
         })?;
-        Ok(CsvExport {
-            report_name: report.name,
-            filename,
-            csv,
-            row_count,
-            columns,
-            phi,
-        })
+        Ok(export)
     }
 }
 

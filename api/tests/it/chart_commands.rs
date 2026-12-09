@@ -3682,8 +3682,14 @@ async fn a_band_by_a_recorder_without_correction_rights_records_the_empty_sites_
     )
     .await;
     assert_eq!(first.status, StatusCode::OK);
+    let first_json = first.json();
+    let exam_id = first_json["perio_exam_id"]
+        .as_str()
+        .expect("perio_exam_id returned on first perio reading");
+    assert!(!exam_id.is_empty());
+    assert_eq!(first_json["perio_exam_revision"], json!(1));
     assert_eq!(
-        first.json()["perio_sites"],
+        first_json["perio_sites"],
         json!([{ "tooth": 9, "site": "MB", "depth_mm": 6, "under_threshold": false, "bleeding": null, "suppuration": null, "recession_mm": null }])
     );
 
@@ -3696,8 +3702,11 @@ async fn a_band_by_a_recorder_without_correction_rights_records_the_empty_sites_
     )
     .await;
     assert_eq!(band.status, StatusCode::OK);
+    let band_json = band.json();
+    assert_eq!(band_json["perio_exam_id"], json!(exam_id));
+    assert_eq!(band_json["perio_exam_revision"], json!(2));
     assert_eq!(
-        band.json()["perio_sites"],
+        band_json["perio_sites"],
         json!([
             { "tooth": 9, "site": "DB", "depth_mm": 4, "under_threshold": false, "bleeding": null, "suppuration": null, "recession_mm": null },
             { "tooth": 9, "site": "B", "depth_mm": 4, "under_threshold": false, "bleeding": null, "suppuration": null, "recession_mm": null }

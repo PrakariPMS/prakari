@@ -13,7 +13,7 @@ use api::tls::dns::{
     BoxFuture, DnsError, EnrolmentResponse, HttpPrakariDnsClient, PrakariDnsClient,
     is_private_lan_ip,
 };
-use api::tls::listener::{LiveCertResolver, serve_https};
+use api::tls::listener::{LiveCertResolver, serve_https, serve_https_with_timeouts};
 use api::tls::rebind::{DnsLookup, RebindCheck, check_dns_rebind, self_check_local};
 use api::tls::redirect::{
     FALLBACK_BANNER, FALLBACK_HEADER_NAME, FALLBACK_HEADER_VALUE, LanRedirectConfig,
@@ -1201,4 +1201,102 @@ async fn tls_status_when_disabled_and_idempotency_helper_stays_for_plain_http_fa
     assert!(idempotency_source.contains("export function newIdempotencyKey"));
     assert!(idempotency_source.contains("crypto.getRandomValues"));
     assert!(!idempotency_source.contains("randomUUID"));
+}
+
+#[tokio::test]
+async fn https_listener_times_out_stalled_tls_handshake_and_http1_headers() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let temp = crate::common::unique_temp_dir("lan_tls_timeouts");
+    let storage = TlsStorage::new(temp.join("office.tls"));
+    let dns = FakePrakariDns::new(TEST_DOMAIN);
+    dns.provision_code("timeout-code");
+    let clock = TlsClock::fixed(utc(2026, 11, 25, 12, 0, 0));
+    let acme = FakeAcme::new(dns.clone(), clock.clone(), 90);
+    let manager = CertificateManager::new(
+        storage.clone(),
+        dns.clone(),
+        acme.clone(),
+        None,
+        clock.clone(),
+    );
+    let enrolment = manager
+        .enrol(
+            "timeout-code",
+            IpAddr::V4(Ipv4Addr::new(192, 168, 50, 250)),
+            TEST_ACCOUNT_KEY,
+        )
+        .await
+        .unwrap();
+    manager.issue_or_renew(true).await.unwrap();
+
+    let resolver = Arc::new(LiveCertResolver::from_storage(&storage).unwrap());
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let https_addr = listener.local_addr().unwrap();
+    let store = startup::every_day_demo_store().unwrap();
+    let app = router(AppState::new(store, Mode::Demo), None);
+    let (stop_tx, stop_rx) = oneshot::channel::<()>();
+    let timeout = std::time::Duration::from_millis(120);
+    let server_task = tokio::spawn(async move {
+        serve_https_with_timeouts(
+            listener,
+            resolver,
+            app,
+            async {
+                let _ = stop_rx.await;
+            },
+            timeout,
+            timeout,
+        )
+        .await
+        .unwrap();
+    });
+
+    let mut stalled_tcp = TcpStream::connect(https_addr).await.unwrap();
+    let mut buf = [0u8; 16];
+    let handshake_closed = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        stalled_tcp.read(&mut buf),
+    )
+    .await
+    .expect("stalled TLS handshake should time out promptly");
+    assert!(matches!(handshake_closed, Ok(0) | Err(_)));
+
+    let mut roots = RootCertStore::empty();
+    roots.add(acme.ca_der()).unwrap();
+    let mut client_config =
+        ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+    client_config.alpn_protocols = vec![b"http/1.1".to_vec()];
+    let connector = TlsConnector::from(Arc::new(client_config));
+
+    let raw_partial = TcpStream::connect(https_addr).await.unwrap();
+    let server_name = ServerName::try_from(enrolment.hostname.clone()).unwrap();
+    let mut stalled_h1 = connector.connect(server_name, raw_partial).await.unwrap();
+    stalled_h1
+        .write_all(b"GET /api/mode HTTP/1.1\r\nHost: localhost\r\n")
+        .await
+        .unwrap();
+    let h1_closed =
+        tokio::time::timeout(std::time::Duration::from_secs(2), stalled_h1.read(&mut buf))
+            .await
+            .expect("stalled HTTP/1.1 header read should time out promptly");
+    assert!(matches!(h1_closed, Ok(0) | Err(_)));
+
+    let raw_ok = TcpStream::connect(https_addr).await.unwrap();
+    let server_name = ServerName::try_from(enrolment.hostname.clone()).unwrap();
+    let mut ok_h1 = connector.connect(server_name, raw_ok).await.unwrap();
+    ok_h1
+        .write_all(b"GET /api/mode HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+        .await
+        .unwrap();
+    let mut response = String::new();
+    ok_h1.read_to_string(&mut response).await.unwrap();
+    assert!(response.starts_with("HTTP/1.1 200 OK\r\n"));
+
+    let _ = stop_tx.send(());
+    let _ = server_task.await;
 }

@@ -32,7 +32,7 @@
     depthBand,
     UNDER_THRESHOLD_MARK,
     firstPerioFocus,
-    mobilityOf,
+    indexPerioReadings,
     movePerioFocus,
     overlayCellsForTooth,
     perioCalFigure,
@@ -192,8 +192,25 @@
 
   const frames = perioSilhouetteFrames();
   const missing = $derived(new Set(absentTeeth));
+  const readingsByKey = $derived(indexPerioReadings(readings));
+  const selectedSet = $derived(new Set(selected));
+  const mobilityByTooth = $derived(new Map(mobilityRows.map((row) => [row.tooth, row.mobility])));
+  const comparisonToothByNum = $derived(
+    comparison === null ? null : new Map(comparison.teeth.map((row) => [row.tooth, row])),
+  );
   const layout = $derived(perioLayoutForZoom(zoom));
   const focusGrid = $derived(perioFocusGridForLayout(layout, missing));
+  const focusSpotByKey = $derived.by(() => {
+    const spots = new Map<string, PerioFocusPlace>();
+    for (let row = 0; row < focusGrid.length; row += 1) {
+      const cells = focusGrid[row] ?? [];
+      for (let column = 0; column < cells.length; column += 1) {
+        const cell = cells[column];
+        if (cell) spots.set(`${cell.tooth}:${cell.site}`, { row, column });
+      }
+    }
+    return spots;
+  });
   let chosen = $state<PerioFocusPlace | null>(null);
 
   const active = $derived.by(() => {
@@ -593,14 +610,11 @@
   }
 
   function focusSpot(tooth: number, site: PerioSiteName): PerioFocusPlace | null {
-    for (let row = 0; row < focusGrid.length; row += 1) {
-      const cells = focusGrid[row] ?? [];
-      for (let column = 0; column < cells.length; column += 1) {
-        const cell = cells[column];
-        if (cell && cell.tooth === tooth && cell.site === site) return { row, column };
-      }
-    }
-    return null;
+    return focusSpotByKey.get(`${tooth}:${site}`) ?? null;
+  }
+
+  function cellOf(tooth: number, site: PerioSiteName): PerioCell {
+    return pendingCell(perioCell(tooth, site, missing, readingsByKey), pending.get(`${tooth}:${site}`));
   }
 
   function tabIndexOf(spot: PerioFocusPlace | null, cellMissing: boolean): number {
@@ -620,20 +634,19 @@
       ?.focus({ preventScroll: true });
   }
   function overlayCellsOf(tooth: number, side: PerioOverlaySide): PerioCell[] {
-    const buccal = siteOrder(tooth, 'buccal').map((site) =>
-      pendingCell(perioCell(tooth, site, missing, readings), pending.get(`${tooth}:${site}`)),
-    );
-    const lingual = siteOrder(tooth, 'lingual').map((site) =>
-      pendingCell(perioCell(tooth, site, missing, readings), pending.get(`${tooth}:${site}`)),
-    );
+    const buccal = siteOrder(tooth, 'buccal').map((site) => cellOf(tooth, site));
+    const lingual = siteOrder(tooth, 'lingual').map((site) => cellOf(tooth, site));
     return overlayCellsForTooth(side, buccal, lingual);
   }
 </script>
 
 {#snippet band(tooth: number, name: PerioBand)}
+  {@const bandCells = siteOrder(tooth, name).map((site) => cellOf(tooth, site))}
   <div class="trio" data-band={name}>
-    {#each siteOrder(tooth, name) as site (site)}
-      {@const cell = pendingCell(perioCell(tooth, site, missing, readings), pending.get(`${tooth}:${site}`))}
+    {#each bandCells as cell (cell.site)}
+      {@const site = cell.site}
+      {@const key = `${tooth}:${site}`}
+      {@const isPicked = selectedSet.has(key)}
       {@const spot = focusSpot(tooth, site)}
       {@const isCurrent = probing && probe !== null && probe.target.tooth === tooth && probe.target.site === site}
       {@const isNext = upcoming !== null && upcoming.tooth === tooth && upcoming.site === site}
@@ -641,10 +654,10 @@
         type="button"
         class="cell band-{depthBand(cell.depthMm, thresholds)}"
         class:missing={cell.missing}
-        class:picked={selected.includes(`${tooth}:${site}`)}
+        class:picked={isPicked}
         class:probe-current={isCurrent}
         class:probe-next={isNext}
-        aria-pressed={selected.includes(`${tooth}:${site}`)}
+        aria-pressed={isPicked}
         disabled={cell.missing}
         tabindex={tabIndexOf(spot, cell.missing)}
         data-perio-cell={spot ? `${spot.row}:${spot.column}` : undefined}
@@ -749,8 +762,8 @@
   {:else}
     {#each ['rec', 'cal'] as row (row)}
       <div class="secondary" data-row={row}>
-        {#each siteOrder(tooth, name) as site (site)}
-          {@const cell = pendingCell(perioCell(tooth, site, missing, readings), pending.get(`${tooth}:${site}`))}
+        {#each bandCells as cell (cell.site)}
+          {@const site = cell.site}
           {@const cal = perioCalFigure(cell)}
           {@const calSeverity = row === 'cal' && !cell.calInconsistent ? depthBand(cell.calMm, thresholds) : 'empty'}
           <span
@@ -774,7 +787,7 @@
 {#snippet face(tooth: number, arch: PerioArchName, archTeeth: readonly number[], toothIndex: number)}
   {@const drawing = drawn(tooth)}
   {@const frame = arch === 'upper' ? frames.upper : frames.lower}
-  {@const mobility = missing.has(tooth) ? null : mobilityOf(mobilityRows, tooth)}
+  {@const mobility = missing.has(tooth) ? null : (mobilityByTooth.get(tooth) ?? null)}
   {@const overlayCells = overlay ? overlayCellsOf(tooth, overlaySide) : []}
   {@const leftNeighbor = toothIndex > 0 ? archTeeth[toothIndex - 1] : null}
   {@const rightNeighbor = toothIndex + 1 < archTeeth.length ? archTeeth[toothIndex + 1] : null}
@@ -862,7 +875,7 @@
         {tooth}
       {/if}
       {#if compareOn !== null && !missing.has(tooth)}
-        {@const row = comparison?.teeth.find((item) => item.tooth === tooth) ?? null}
+        {@const row = comparisonToothByNum?.get(tooth) ?? null}
         {#if row !== null}
           {#if patientView}
             {@const delta = row.mean_change_tenths}

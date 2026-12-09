@@ -71,6 +71,7 @@ mod permissions;
 mod plans;
 mod predeterminations;
 mod prescriptions;
+mod query_plans;
 mod rebook;
 mod recall_outreach;
 mod receipts;

@@ -12,7 +12,7 @@ use api::session::Sessions;
 use api::snapshots::ManagedBackupWorker;
 use api::test_clock::{self, TestClock};
 use api::test_peer::{self, PeerOverride};
-use api::tls::listener::serve_https;
+use api::tls::listener::{HTTP1_HEADER_READ_TIMEOUT, serve_https};
 use api::tls::rebind::{
     RebindCheck, SELF_CHECK_INTERVAL_SECS, SystemAndDohLookup, check_dns_rebind, self_check_local,
 };
@@ -20,10 +20,18 @@ use api::tls::redirect::{LanRedirectConfig, wrap_plain_http};
 use api::tls::storage::{TlsStorage, default_tls_dir};
 use api::tls::{TlsClock, TlsRuntime};
 use api::{admin_channel, snapshots, startup};
+use axum::body::Body;
+use axum::extract::ConnectInfo;
+use hyper::Request;
+use hyper::body::Incoming;
+use hyper::service::service_fn;
+use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
+use hyper_util::server::conn::auto::Builder;
 use prakari::backup::Scheduler;
 use prakari::db::Clock;
 use prakari::migrations;
 use tokio::sync::watch;
+use tower::Service;
 
 const UI_DIRECTORY: &str = "ui/dist";
 
@@ -274,11 +282,7 @@ async fn serve_store(
             let resolver = runtime.resolver();
             let handle = tokio::spawn(async move {
                 serve_https(tls_listener, resolver, app, async move {
-                    while !*https_stop.borrow() {
-                        if https_stop.changed().await.is_err() {
-                            break;
-                        }
-                    }
+                    wait_for_stop(&mut https_stop).await;
                 })
                 .await
             });
@@ -290,20 +294,7 @@ async fn serve_store(
         .await
         .map_err(|failure| format!("cannot bind {}: {failure}", config.bind))?;
     eprintln!("prakari-server listening on {}", config.bind);
-    let mut http_stop = stop_rx.clone();
-    let served = axum::serve(
-        listener,
-        plain_app.into_make_service_with_connect_info::<SocketAddr>(),
-    )
-    .with_graceful_shutdown(async move {
-        while !*http_stop.borrow() {
-            if http_stop.changed().await.is_err() {
-                break;
-            }
-        }
-    })
-    .await
-    .map_err(|failure| failure.to_string());
+    let served = serve_http(listener, plain_app, stop_rx.clone()).await;
     if let Some(handle) = https_task {
         let _ = handle.await;
     }
@@ -311,6 +302,82 @@ async fn serve_store(
         admin_channel::remove_token_file(path);
     }
     served
+}
+
+async fn wait_for_stop(stop_rx: &mut watch::Receiver<bool>) {
+    while !*stop_rx.borrow() {
+        if stop_rx.changed().await.is_err() {
+            break;
+        }
+    }
+}
+
+fn is_transient_accept_error(error: &std::io::Error) -> bool {
+    matches!(
+        error.kind(),
+        std::io::ErrorKind::ConnectionRefused
+            | std::io::ErrorKind::ConnectionAborted
+            | std::io::ErrorKind::ConnectionReset
+    )
+}
+
+async fn serve_http(
+    listener: tokio::net::TcpListener,
+    app: axum::Router,
+    mut stop_rx: watch::Receiver<bool>,
+) -> Result<(), String> {
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    let (close_tx, close_rx) = watch::channel(());
+    loop {
+        let (tcp_stream, peer_addr) = tokio::select! {
+            _ = wait_for_stop(&mut stop_rx) => {
+                let _ = shutdown_tx.send(true);
+                break;
+            }
+            accepted = listener.accept() => match accepted {
+                Ok(pair) => pair,
+                Err(failure) => {
+                    if is_transient_accept_error(&failure) {
+                        continue;
+                    }
+                    eprintln!("http accept error: {failure}");
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    continue;
+                }
+            },
+        };
+        let _ = tcp_stream.set_nodelay(true);
+        let app = app.clone();
+        let mut conn_stop = shutdown_rx.clone();
+        let conn_guard = close_rx.clone();
+        tokio::spawn(async move {
+            let io = TokioIo::new(tcp_stream);
+            let service = service_fn(move |request: Request<Incoming>| {
+                let mut router = app.clone();
+                let mut mapped = request.map(Body::new);
+                mapped.extensions_mut().insert(ConnectInfo(peer_addr));
+                async move { router.call(mapped).await }
+            });
+            let mut builder = Builder::new(TokioExecutor::new());
+            builder
+                .http1()
+                .timer(TokioTimer::new())
+                .header_read_timeout(HTTP1_HEADER_READ_TIMEOUT);
+            builder.http2().timer(TokioTimer::new());
+            let mut conn = std::pin::pin!(builder.serve_connection_with_upgrades(io, service));
+            tokio::select! {
+                _ = conn.as_mut() => {}
+                _ = wait_for_stop(&mut conn_stop) => {
+                    conn.as_mut().graceful_shutdown();
+                    let _ = conn.await;
+                }
+            }
+            drop(conn_guard);
+        });
+    }
+    drop(close_rx);
+    close_tx.closed().await;
+    Ok(())
 }
 
 #[cfg(unix)]

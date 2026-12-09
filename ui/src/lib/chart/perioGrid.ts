@@ -343,6 +343,14 @@ export function perioAbsentFor(
   return onPerioTab && pastExamAbsent !== null ? pastExamAbsent : perioAbsentTeeth(chartTeeth);
 }
 
+export function indexPerioReadings(
+  readings: readonly PerioReading[],
+): Map<string, PerioReading> {
+  const indexed = new Map<string, PerioReading>();
+  for (const item of readings) indexed.set(`${item.tooth}:${item.site}`, item);
+  return indexed;
+}
+
 export function readingFor(
   readings: readonly PerioReading[],
   tooth: number,
@@ -355,12 +363,12 @@ export function perioCell(
   tooth: number,
   site: PerioSiteName,
   missing: ReadonlySet<number>,
-  readings: readonly PerioReading[],
+  readings: readonly PerioReading[] | ReadonlyMap<string, PerioReading>,
 ): PerioCell {
   if (missing.has(tooth)) {
     return { tooth, site, depthMm: null, underThreshold: false, bleeding: false, suppuration: false, recessionMm: null, calMm: null, calInconsistent: false, furcation: null, mgjMm: null, mucogingivalDefect: false, plaque: false, calculus: false, depthCarried: false, recessionCarried: false, bleedingCarried: false, carried: false, missing: true, pending: false };
   }
-  const reading = readingFor(readings, tooth, site);
+  const reading = 'get' in readings ? (readings.get(`${tooth}:${site}`) ?? null) : readingFor(readings, tooth, site);
   const bleeding = reading?.bleeding ?? false;
   const depthCarried = reading?.depth_provenance === 'carried';
   const bleedingCarried = reading?.bleeding_provenance === 'carried';

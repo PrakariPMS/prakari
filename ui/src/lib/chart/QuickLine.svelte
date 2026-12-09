@@ -86,6 +86,11 @@
     preview: string;
   };
 
+  export type ReloadScope =
+    | { kind: 'full' }
+    | { kind: 'perio'; examId?: string | null; refreshList?: boolean; refreshSummary?: boolean }
+    | { kind: 'clinical' };
+
   type Props = {
     chartId: string;
     reloads: number;
@@ -121,7 +126,7 @@
     onprobejump: (tooth: number, site: PerioSite) => void;
     onprobeblock: (sentence: string) => void;
     onperioconflict?: (detail: PerioConflictDetail) => void;
-    onreload: () => Promise<void>;
+    onreload: (scope?: ReloadScope) => Promise<void>;
     onundone: () => void;
     onsignedout: () => void;
     onchartfocus: () => void;
@@ -692,8 +697,9 @@
     busy = true;
     refusal = '';
     text = '';
+    let recessionOutcome;
     try {
-      await recordPerioSurfaceRecession(chartId, {
+      recessionOutcome = await recordPerioSurfaceRecession(chartId, {
         idempotency_key: keyForLine(trimmed),
         exam_id: null,
         exam_on: today,
@@ -717,7 +723,12 @@
     lastInput = trimmed;
     armedLine = null;
     try {
-      await onreload();
+      await onreload({
+        kind: 'perio',
+        examId: recessionOutcome.exam_id,
+        refreshList: false,
+        refreshSummary: false,
+      });
     } catch (error) {
       ontoast({ preview: command.preview });
       const pending = queue.pending;
@@ -748,7 +759,7 @@
 
   async function staleVisitRefusal(): Promise<string> {
     try {
-      await onreload();
+      await onreload({ kind: 'full' });
     } catch (error) {
       if (error instanceof ApiError && error.status === 401) {
         onsignedout();
@@ -835,8 +846,31 @@
         commands.some((command) => command.command === 'record_perio_readings'),
         commands.some((command) => command.command === 'carry_forward_perio_exam'),
       );
+    const isPerioWrite =
+      commands.length > 0 &&
+      commands.every(
+        (command) =>
+          command.command === 'record_perio_readings' || command.command === 'carry_forward_perio_exam',
+      );
+    const isPerioUndo =
+      perioTab && commands.length > 0 && commands.every((command) => command.command === 'undo');
+    const reloadScope: ReloadScope = isPerioWrite
+      ? {
+          kind: 'perio',
+          examId: outcome.perio_exam_id ?? null,
+          refreshList: commands.some((command) => command.command === 'carry_forward_perio_exam'),
+          refreshSummary: commands.some((command) => command.command === 'carry_forward_perio_exam'),
+        }
+      : isPerioUndo
+        ? {
+            kind: 'perio',
+            examId: outcome.perio_exam_id,
+            refreshList: true,
+            refreshSummary: true,
+          }
+        : { kind: 'clinical' };
     try {
-      await onreload();
+      await onreload(reloadScope);
     } catch (error) {
       announce();
       const pending = queue.pending;
@@ -961,12 +995,17 @@
       busy = false;
       return;
     }
+    const wasPerio = lastUndoIsPerio || lastUndoIsCarry;
     lastUndoIds = null;
     lastUndoIsPerio = false;
     lastUndoIsCarry = false;
     onundone();
     try {
-      await onreload();
+      await onreload(
+        wasPerio
+          ? { kind: 'perio', refreshList: true, refreshSummary: true }
+          : { kind: 'clinical' },
+      );
     } catch (error) {
       refusal = error instanceof ApiError && error.status === 401 ? RELOAD_FAILED_MESSAGE : reloadFailureText(error);
     } finally {

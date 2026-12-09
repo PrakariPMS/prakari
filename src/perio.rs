@@ -303,6 +303,10 @@ pub fn sites_written_by(db: &Db, command_id: &str) -> rusqlite::Result<Vec<Writt
     chart_events::perio::sites_written_by(db, command_id)
 }
 
+pub fn exam_revision(db: &Db, exam_id: &str) -> rusqlite::Result<i64> {
+    chart_events::perio::exam_revision(db, exam_id)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PerioSiteReading {
     pub tooth: u8,
