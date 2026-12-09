@@ -69,6 +69,135 @@ pub(crate) fn normalized_login(login: &str) -> &str {
     login.trim()
 }
 
+#[derive(Debug, Clone)]
+pub enum SignInSnapshot {
+    UnknownLogin,
+    NoCredential,
+    Locked,
+    Deactivated,
+    Active { password_hash: String },
+}
+
+#[derive(Debug, Clone)]
+pub enum SignInCheck {
+    UnknownLogin,
+    NoCredential,
+    Locked,
+    Deactivated,
+    Verified {
+        verified_hash: String,
+        matched: bool,
+    },
+}
+
+#[derive(Debug)]
+pub enum CommitSignInOutcome {
+    Completed(Result<User, CredentialError>),
+    Retry,
+}
+
+#[derive(Debug)]
+pub enum CommitPasswordChangeOutcome {
+    Completed(Result<(), CredentialError>),
+    Retry,
+}
+
+impl SignInSnapshot {
+    pub fn verify_password(self, password: &str) -> SignInCheck {
+        match self {
+            SignInSnapshot::UnknownLogin => {
+                spend_hashing_time(password);
+                SignInCheck::UnknownLogin
+            }
+            SignInSnapshot::NoCredential => {
+                spend_hashing_time(password);
+                SignInCheck::NoCredential
+            }
+            SignInSnapshot::Deactivated => {
+                spend_hashing_time(password);
+                SignInCheck::Deactivated
+            }
+            SignInSnapshot::Locked => SignInCheck::Locked,
+            SignInSnapshot::Active { password_hash } => {
+                let matched = matches_hash(&password_hash, password);
+                SignInCheck::Verified {
+                    verified_hash: password_hash,
+                    matched,
+                }
+            }
+        }
+    }
+}
+
+pub fn prepare_sign_in_check(db: &Db, login: &str) -> rusqlite::Result<SignInSnapshot> {
+    let Some(candidate) = find_candidate(db, login)? else {
+        return Ok(SignInSnapshot::UnknownLogin);
+    };
+    let Some(credential) = candidate.credential else {
+        return Ok(SignInSnapshot::NoCredential);
+    };
+    if credential
+        .locked_until
+        .is_some_and(|locked_until| locked_until > db.now_utc())
+    {
+        return Ok(SignInSnapshot::Locked);
+    }
+    if users::is_deactivated(db, &candidate.user.id)? {
+        return Ok(SignInSnapshot::Deactivated);
+    }
+    Ok(SignInSnapshot::Active {
+        password_hash: credential.hash,
+    })
+}
+
+pub fn hash_password_text(password: &str) -> Result<String, CredentialError> {
+    require_long_enough(password)?;
+    hash_password(password)
+}
+
+pub fn commit_sign_in(
+    db: &Db,
+    login: &str,
+    check: &SignInCheck,
+    allow_retry: bool,
+) -> Result<CommitSignInOutcome, CredentialError> {
+    Ok(db.in_transaction(|db| commit_attempt(db, SIGN_IN, login, check, allow_retry))?)
+}
+
+pub fn commit_password_change(
+    db: &Db,
+    login: &str,
+    check: &SignInCheck,
+    new_password_hash: Option<&str>,
+    allow_retry: bool,
+) -> Result<CommitPasswordChangeOutcome, CredentialError> {
+    db.in_transaction(
+        |db| -> Result<CommitPasswordChangeOutcome, CredentialError> {
+            match commit_attempt(db, CHANGE_PASSWORD, login, check, allow_retry)? {
+                CommitSignInOutcome::Retry => Ok(CommitPasswordChangeOutcome::Retry),
+                CommitSignInOutcome::Completed(Err(refusal)) => {
+                    Ok(CommitPasswordChangeOutcome::Completed(Err(refusal)))
+                }
+                CommitSignInOutcome::Completed(Ok(user)) => {
+                    let Some(hash) = new_password_hash else {
+                        return Ok(CommitPasswordChangeOutcome::Completed(Err(
+                            CredentialError::PasswordTooShort,
+                        )));
+                    };
+                    validate_phc_hash(hash)?;
+                    store_credential_hash(db, &user.id, hash)?;
+                    sessions::end_user_sessions_in_tx(
+                        db,
+                        &user.id,
+                        SystemEndReason::PasswordChanged,
+                    )?;
+                    Ok(CommitPasswordChangeOutcome::Completed(Ok(())))
+                }
+            }
+        },
+    )
+}
+
 pub fn verify_sign_in(db: &Db, login: &str, password: &str) -> Result<User, CredentialError> {
     db.in_transaction(|db| attempt(db, SIGN_IN, login, password))?
 }
@@ -131,6 +260,43 @@ pub fn set_password(
     )
 }
 
+pub fn set_password_with_hash(
+    db: &Db,
+    request: &CommandRequest,
+    user_id: &str,
+    password_hash: Option<&str>,
+) -> Result<String, CommandError> {
+    commands::run_refusable(
+        db,
+        SET_PASSWORD,
+        request,
+        MANAGE_USERS,
+        None,
+        |db, command_id| -> Result<String, CommandError> {
+            require_user_with_login(db, user_id)?;
+            if holds_protected_access(db, user_id)? {
+                commands::require_permission(db, request.user_id, &SECURITY_ADMIN)?;
+            }
+            let Some(hash) = password_hash else {
+                return Err(CredentialError::PasswordTooShort.into());
+            };
+            validate_phc_hash(hash)?;
+            store_credential_hash(db, user_id, hash)?;
+            sessions::end_user_sessions_in_tx(db, user_id, SystemEndReason::PasswordChanged)?;
+            commands::audit_success(
+                db,
+                request,
+                SET_PASSWORD,
+                USER_TABLE,
+                user_id,
+                None,
+                command_id,
+            )?;
+            Ok(user_id.to_string())
+        },
+    )
+}
+
 pub(crate) fn require_long_enough(password: &str) -> Result<(), CredentialError> {
     if password.chars().count() < MIN_PASSWORD_LENGTH {
         return Err(CredentialError::PasswordTooShort);
@@ -157,6 +323,11 @@ pub(crate) fn store_credential(
 ) -> Result<(), CredentialError> {
     require_long_enough(password)?;
     let hash = hash_password(password)?;
+    store_credential_hash(db, user_id, &hash)?;
+    Ok(())
+}
+
+fn store_credential_hash(db: &Db, user_id: &str, hash: &str) -> rusqlite::Result<()> {
     db.conn().execute(
         "INSERT INTO user_credential (user_id, password_hash, changed_at) VALUES (?1, ?2, ?3) \
          ON CONFLICT (user_id) DO UPDATE SET password_hash = excluded.password_hash, \
@@ -190,6 +361,11 @@ fn require_user_with_login(db: &Db, user_id: &str) -> Result<(), CredentialError
         Some(None) => Err(CredentialError::UserHasNoLogin),
         Some(Some(_)) => Ok(()),
     }
+}
+
+fn validate_phc_hash(hash: &str) -> Result<(), CredentialError> {
+    PasswordHash::new(hash).map_err(|failure| CredentialError::Hashing(failure.to_string()))?;
+    Ok(())
 }
 
 fn hash_password(password: &str) -> Result<String, CredentialError> {
@@ -231,6 +407,87 @@ fn find_candidate(db: &Db, login: &str) -> rusqlite::Result<Option<Candidate>> {
             },
         )
         .optional()
+}
+
+fn commit_attempt(
+    db: &Db,
+    action: &str,
+    login: &str,
+    check: &SignInCheck,
+    allow_retry: bool,
+) -> rusqlite::Result<CommitSignInOutcome> {
+    let Some(candidate) = find_candidate(db, login)? else {
+        return Ok(CommitSignInOutcome::Completed(Err(
+            CredentialError::Refused,
+        )));
+    };
+    let Some(credential) = candidate.credential else {
+        if allow_retry && matches!(check, SignInCheck::Locked) {
+            return Ok(CommitSignInOutcome::Retry);
+        }
+        let outcome = if users::is_deactivated(db, &candidate.user.id)? {
+            Outcome::Denied
+        } else {
+            Outcome::Failed
+        };
+        audit_attempt(db, action, &candidate.user.id, outcome)?;
+        return Ok(CommitSignInOutcome::Completed(Err(
+            CredentialError::Refused,
+        )));
+    };
+    let now = db.now_utc();
+    let mut failed_attempts = credential.failed_attempts;
+    if let Some(locked_until) = credential.locked_until {
+        if locked_until > now {
+            audit_attempt(db, action, &candidate.user.id, Outcome::Failed)?;
+            return Ok(CommitSignInOutcome::Completed(Err(CredentialError::Locked)));
+        }
+        failed_attempts = 0;
+    }
+    if users::is_deactivated(db, &candidate.user.id)? {
+        if allow_retry && matches!(check, SignInCheck::Locked) {
+            return Ok(CommitSignInOutcome::Retry);
+        }
+        audit_attempt(db, action, &candidate.user.id, Outcome::Denied)?;
+        return Ok(CommitSignInOutcome::Completed(Err(
+            CredentialError::Refused,
+        )));
+    }
+    let SignInCheck::Verified {
+        verified_hash,
+        matched,
+    } = check
+    else {
+        if allow_retry {
+            return Ok(CommitSignInOutcome::Retry);
+        }
+        audit_attempt(db, action, &candidate.user.id, Outcome::Failed)?;
+        return Ok(CommitSignInOutcome::Completed(Err(
+            CredentialError::Refused,
+        )));
+    };
+    if credential.hash != *verified_hash {
+        if allow_retry {
+            return Ok(CommitSignInOutcome::Retry);
+        }
+        audit_attempt(db, action, &candidate.user.id, Outcome::Failed)?;
+        return Ok(CommitSignInOutcome::Completed(Err(
+            CredentialError::Refused,
+        )));
+    }
+    if *matched {
+        record_progress(db, &candidate.user.id, 0, None)?;
+        audit_attempt(db, action, &candidate.user.id, Outcome::Success)?;
+        return Ok(CommitSignInOutcome::Completed(Ok(candidate.user)));
+    }
+    failed_attempts += 1;
+    let locked_until =
+        (failed_attempts >= MAX_FAILED_ATTEMPTS).then(|| now + Duration::minutes(LOCKOUT_MINUTES));
+    record_progress(db, &candidate.user.id, failed_attempts, locked_until)?;
+    audit_attempt(db, action, &candidate.user.id, Outcome::Failed)?;
+    Ok(CommitSignInOutcome::Completed(Err(
+        CredentialError::Refused,
+    )))
 }
 
 fn attempt(

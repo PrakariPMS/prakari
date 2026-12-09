@@ -1895,6 +1895,148 @@ fn search_persons_without_patient_view_is_forbidden_with_one_denied_row() {
 }
 
 #[test]
+fn search_preserves_alphabetical_substring_order_and_patient_id_tiebreak_under_limit() {
+    let db = patient_db();
+    registered(&db, "ann-zimmer", stranger("Ann", "Zimmer", "1985-01-01"));
+    registered(&db, "anna-young", stranger("Anna", "Young", "1986-01-01"));
+    registered(
+        &db,
+        "joanne-adams",
+        stranger("Joanne", "Adams", "1987-01-01"),
+    );
+
+    let people_hits = patients::search_matching_people(
+        &db,
+        &READER,
+        &PeopleTextQuery {
+            text: "ann",
+            limit: 2,
+        },
+    )
+    .unwrap();
+    let people_names: Vec<&str> = people_hits
+        .iter()
+        .map(|hit| hit.display_name.as_str())
+        .collect();
+    assert_eq!(people_names, vec!["Joanne Adams", "Anna Young"]);
+
+    let person_hits = patients::search_persons(
+        &db,
+        &READER,
+        &PeopleTextQuery {
+            text: "ann",
+            limit: 2,
+        },
+    )
+    .unwrap();
+    let person_names: Vec<&str> = person_hits
+        .iter()
+        .map(|hit| hit.display_name.as_str())
+        .collect();
+    assert_eq!(person_names, vec!["Joanne Adams", "Anna Young"]);
+
+    registered(
+        &db,
+        "maria-garcia-lopez",
+        stranger("Maria", "Garcia-Lopez", "1988-01-01"),
+    );
+    registered(
+        &db,
+        "mary-ann-smith",
+        stranger("Mary Ann", "Smith", "1989-01-01"),
+    );
+
+    let compound = patients::search_matching_people(
+        &db,
+        &READER,
+        &PeopleTextQuery {
+            text: "lopez",
+            limit: 10,
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        compound
+            .iter()
+            .map(|hit| hit.display_name.as_str())
+            .collect::<Vec<_>>(),
+        vec!["Maria Garcia-Lopez"]
+    );
+
+    let multi_first = patients::search_matching_people(
+        &db,
+        &READER,
+        &PeopleTextQuery {
+            text: "mary ann smi",
+            limit: 10,
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        multi_first
+            .iter()
+            .map(|hit| hit.display_name.as_str())
+            .collect::<Vec<_>>(),
+        vec!["Mary Ann Smith"]
+    );
+
+    // Same-name tiebreak must follow patient.id even when person.id sorts oppositely.
+    for (person_id, patient_id) in [("01PERS_A", "01PAT_Z2"), ("01PERS_B", "01PAT_Z1")] {
+        db.conn()
+            .execute(
+                "INSERT INTO person (id, first_name, last_name, record_state)
+                 VALUES (?1, 'Ann', 'Tie', ?2)",
+                rusqlite::params![person_id, patients::ACTIVE_RECORD_STATE],
+            )
+            .unwrap();
+        db.conn()
+            .execute(
+                "INSERT INTO patient (id, person_id, practice_id, home_office_id, record_state)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                rusqlite::params![
+                    patient_id,
+                    person_id,
+                    PRAKARI_PRACTICE,
+                    PRAKARI_OFFICE,
+                    patients::ACTIVE_RECORD_STATE,
+                ],
+            )
+            .unwrap();
+    }
+    let tied = patients::search_matching_people(
+        &db,
+        &READER,
+        &PeopleTextQuery {
+            text: "tie",
+            limit: 1,
+        },
+    )
+    .unwrap();
+    assert_eq!(tied.len(), 1);
+    assert_eq!(tied[0].patient_id, "01PAT_Z1");
+
+    // Mid-word chart-number substring still matches and participates in alphabetical order.
+    db.conn()
+        .execute(
+            "INSERT INTO external_identifier (source, entity_type, raw_value, target_id)
+             VALUES ('legacy', 'chart_number', 'CH-DUP-77', '01PAT_Z1')",
+            [],
+        )
+        .unwrap();
+    let by_mid_chart = patients::search_matching_people(
+        &db,
+        &READER,
+        &PeopleTextQuery {
+            text: "dup-77",
+            limit: 10,
+        },
+    )
+    .unwrap();
+    assert_eq!(by_mid_chart.len(), 1);
+    assert_eq!(by_mid_chart[0].patient_id, "01PAT_Z1");
+}
+
+#[test]
 fn registration_view_shows_demographics_self_as_responsible_party_and_one_read_audit_row() {
     let db = patient_db();
     let done = registered(&db, "maya", maya());

@@ -1326,7 +1326,10 @@ fn with_corrections(
     exam: Option<PerioExamProjection>,
 ) -> Result<Option<PerioExamRead>, ClinicalError> {
     exam.map(|exam| {
-        let corrections = exam_corrections(db, reader, &exam)?;
+        let total_teeth = u32::from(LAST_TOOTH - FIRST_TOOTH + 1);
+        let sites_eligible = total_teeth.saturating_sub(exam.absent_teeth.len() as u32)
+            * PerioSite::ALL.len() as u32;
+        let corrections = exam_corrections(db, reader, &exam, sites_eligible)?;
         Ok(PerioExamRead { exam, corrections })
     })
     .transpose()
@@ -1763,10 +1766,11 @@ pub struct ExamCorrections {
     pub srp_recommendations: Vec<SrpQuadrantRecommendation>,
 }
 
-pub(crate) fn exam_corrections(
+fn exam_corrections(
     db: &Db,
     reader: &Reader,
     exam: &PerioExamProjection,
+    sites_eligible: u32,
 ) -> Result<ExamCorrections, ClinicalError> {
     let state = ExamState::parse(&exam.status).ok_or(ClinicalError::UnknownPerioExam)?;
     let mut allowed_actions = exam_lifecycle::allowed_actions(state, exam_context(db, &exam.id)?);
@@ -1787,13 +1791,13 @@ pub(crate) fn exam_corrections(
             .any(|known| known == &command_id)
             && let Some(block) = undo_block(db, reader.user_id, &command_id)?
         {
-            undo_blocks.insert(command_id.clone(), block);
+            undo_blocks.entry(command_id.clone()).or_insert(block);
         }
-        command_of_author_event.insert(author.to_string(), command_id);
+        command_of_author_event
+            .entry(author.to_string())
+            .or_insert(command_id);
     }
-    let exam_on = parse_date(&exam.exam_on).ok_or(ClinicalError::UnknownPerioExam)?;
     let sites_assessed = sites_assessed(db, &exam.id)?;
-    let sites_eligible = sites_eligible(db, &exam.chart_id, exam_on)?;
     Ok(ExamCorrections {
         sites_assessed,
         sites_eligible,
@@ -1825,16 +1829,15 @@ fn exam_report(
     sites_assessed: u32,
     sites_eligible: u32,
 ) -> rusqlite::Result<ExamReport> {
-    let (bleeding_sites, plaque_sites, calculus_sites): (u32, u32, u32) = db.conn().query_row(
-        &format!(
+    let (bleeding_sites, plaque_sites, calculus_sites): (u32, u32, u32) = db
+        .conn()
+        .prepare_cached(&format!(
             "SELECT COALESCE(SUM(CASE WHEN bleeding = 1 AND {ASSESSED_SITE} THEN 1 ELSE 0 END), 0), \
                     COALESCE(SUM(CASE WHEN plaque = 1 THEN 1 ELSE 0 END), 0), \
                     COALESCE(SUM(CASE WHEN calculus = 1 THEN 1 ELSE 0 END), 0) \
              FROM perio_site WHERE perio_exam_id = ?1"
-        ),
-        [&exam.id],
-        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-    )?;
+        ))?
+        .query_row([&exam.id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
     let plaque_denom = sites_assessed.max(plaque_sites);
     let calculus_denom = sites_assessed.max(calculus_sites);
     let sites_carried = exam
@@ -2546,11 +2549,11 @@ fn require_teeth_present(
     if !missing.is_empty() {
         return Err(PerioError::ToothMissing { teeth: missing });
     }
-    let eligible = eligible_teeth(db, chart_id, exam_on)?;
+    let readable = readable_teeth_from_state(&state);
     let ineligible = entries
         .iter()
         .flat_map(|entry| entry.teeth.first..=entry.teeth.last)
-        .filter(|tooth| !eligible.contains(tooth))
+        .filter(|tooth| !readable.contains_key(tooth))
         .min();
     let Some(tooth) = ineligible else {
         return Ok(());
@@ -2568,13 +2571,8 @@ pub(crate) enum ToothKind {
     Implant,
 }
 
-pub(crate) fn readable_teeth(
-    db: &Db,
-    chart_id: &str,
-    exam_on: NaiveDate,
-) -> Result<BTreeMap<u8, ToothKind>, ClinicalError> {
-    let state = chart_state::computed_chart_state(db, chart_id, exam_on, None)?;
-    Ok((FIRST_TOOTH..=LAST_TOOTH)
+fn readable_teeth_from_state(state: &chart_state::ChartState) -> BTreeMap<u8, ToothKind> {
+    (FIRST_TOOTH..=LAST_TOOTH)
         .filter_map(|tooth| {
             let kind = match state.tooth(&tooth.to_string()).map(|state| state.presence) {
                 None | Some(Presence::Erupted) => ToothKind::Natural,
@@ -2583,7 +2581,16 @@ pub(crate) fn readable_teeth(
             };
             Some((tooth, kind))
         })
-        .collect())
+        .collect()
+}
+
+pub(crate) fn readable_teeth(
+    db: &Db,
+    chart_id: &str,
+    exam_on: NaiveDate,
+) -> Result<BTreeMap<u8, ToothKind>, ClinicalError> {
+    let state = chart_state::computed_chart_state(db, chart_id, exam_on, None)?;
+    Ok(readable_teeth_from_state(&state))
 }
 
 fn eligible_teeth(db: &Db, chart_id: &str, exam_on: NaiveDate) -> Result<Vec<u8>, ClinicalError> {
@@ -2600,11 +2607,11 @@ pub(crate) fn sites_eligible(
 }
 
 fn sites_assessed(db: &Db, exam_id: &str) -> rusqlite::Result<u32> {
-    db.conn().query_row(
-        &format!("SELECT COUNT(*) FROM perio_site WHERE perio_exam_id = ?1 AND {ASSESSED_SITE}"),
-        [exam_id],
-        |row| row.get(0),
-    )
+    db.conn()
+        .prepare_cached(&format!(
+            "SELECT COUNT(*) FROM perio_site WHERE perio_exam_id = ?1 AND {ASSESSED_SITE}"
+        ))?
+        .query_row([exam_id], |row| row.get(0))
 }
 
 fn with_absent_teeth(
@@ -2769,7 +2776,7 @@ pub(crate) fn previous_measured_exam(
     before: NaiveDate,
     rule: PreviousExamRule,
 ) -> Result<Option<String>, ClinicalError> {
-    let mut statement = db.conn().prepare(&format!(
+    let mut statement = db.conn().prepare_cached(&format!(
         "SELECT exam.id FROM perio_exam exam \
          {created} \
          WHERE exam.chart_id = ?1 AND exam.exam_on < ?2 AND exam.status <> ?3 \
@@ -2800,7 +2807,7 @@ fn exam_summaries(
     on: NaiveDate,
 ) -> Result<Vec<PerioExamSummary>, ClinicalError> {
     let charts = crate::patient_merge::chart_with_merged_subquery("?1");
-    let mut statement = db.conn().prepare(&format!(
+    let mut statement = db.conn().prepare_cached(&format!(
         "SELECT exam.id, exam.exam_on, exam.status, \
                 (SELECT COUNT(*) FROM perio_site WHERE perio_exam_id = exam.id), \
                 (SELECT COUNT(*) FROM perio_site WHERE perio_exam_id = exam.id AND {assessed}) \
@@ -2831,6 +2838,7 @@ fn exam_summaries(
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let day = date_text(on);
     let carry_source_id = previous_measured_exam(db, chart_id, on, PreviousExamRule::CarrySource)?;
+    let mut eligible_cache: BTreeMap<NaiveDate, u32> = BTreeMap::new();
     rows.into_iter()
         .map(|(summary, exam_date)| {
             let takes_readings = summary.exam_on == day
@@ -2843,7 +2851,13 @@ fn exam_summaries(
                     .is_ok(),
                     None => false,
                 };
-            let sites_eligible = sites_eligible(db, chart_id, exam_date)?;
+            let sites_eligible = if let Some(&cached) = eligible_cache.get(&exam_date) {
+                cached
+            } else {
+                let loaded = sites_eligible(db, chart_id, exam_date)?;
+                eligible_cache.entry(exam_date).or_insert(loaded);
+                loaded
+            };
             Ok(PerioExamSummary {
                 takes_readings,
                 carry_source: carry_source_id.as_ref() == Some(&summary.id),
@@ -2861,18 +2875,17 @@ pub(crate) fn latest_exam(
 ) -> rusqlite::Result<Option<PerioExamProjection>> {
     let exam_id: Option<String> = db
         .conn()
-        .query_row(
-            &format!(
-                "SELECT exam.id FROM perio_exam exam \
-                 {created} \
-                 WHERE exam.chart_id = ?1 AND exam.status <> ?2 \
-                 ORDER BY exam.exam_on DESC, created.position DESC LIMIT 1",
-                created =
-                    chart_events::creating_event_join("created", StreamType::PerioExam, "exam.id"),
-            ),
-            params![chart_id, ExamState::ENTERED_IN_ERROR],
-            |row| row.get(0),
-        )
+        .prepare_cached(&format!(
+            "SELECT exam.id FROM perio_exam exam \
+             {created} \
+             WHERE exam.chart_id = ?1 AND exam.status <> ?2 \
+             ORDER BY exam.exam_on DESC, created.position DESC LIMIT 1",
+            created =
+                chart_events::creating_event_join("created", StreamType::PerioExam, "exam.id"),
+        ))?
+        .query_row(params![chart_id, ExamState::ENTERED_IN_ERROR], |row| {
+            row.get(0)
+        })
         .optional()?;
     match exam_id {
         Some(exam_id) => load_exam(db, &exam_id),
@@ -2923,7 +2936,7 @@ pub(crate) fn load_exam(db: &Db, exam_id: &str) -> rusqlite::Result<Option<Perio
 }
 
 fn stored_sites(db: &Db, exam_id: &str) -> rusqlite::Result<Vec<PerioSiteReading>> {
-    let mut statement = db.conn().prepare(
+    let mut statement = db.conn().prepare_cached(
         "SELECT tooth, site, depth_mm, under_threshold, bleeding, suppuration, recession_mm, furcation, mgj_mm, mucogingival_defect, plaque, calculus, author_event_id \
          FROM perio_site WHERE perio_exam_id = ?1",
     )?;
@@ -2951,7 +2964,7 @@ fn stored_sites(db: &Db, exam_id: &str) -> rusqlite::Result<Vec<PerioSiteReading
 }
 
 fn stored_carried(db: &Db, exam_id: &str) -> rusqlite::Result<Vec<CarriedSite>> {
-    let mut statement = db.conn().prepare(
+    let mut statement = db.conn().prepare_cached(
         "SELECT tooth, site, depth_mm, under_threshold, bleeding, recession_mm \
          FROM perio_carried_site WHERE perio_exam_id = ?1 ORDER BY tooth, site",
     )?;
@@ -2972,7 +2985,7 @@ fn stored_carried(db: &Db, exam_id: &str) -> rusqlite::Result<Vec<CarriedSite>> 
 }
 
 fn stored_teeth(db: &Db, exam_id: &str) -> rusqlite::Result<Vec<PerioToothReading>> {
-    let mut statement = db.conn().prepare(
+    let mut statement = db.conn().prepare_cached(
         "SELECT tooth, mobility, facial_max_recession_mm, lingual_max_recession_mm, author_event_id \
          FROM perio_tooth \
          WHERE perio_exam_id = ?1 ORDER BY tooth",
@@ -3148,7 +3161,7 @@ pub(crate) fn readings_of_command(
     db: &Db,
     command_id: &str,
 ) -> rusqlite::Result<Vec<UndoableEvent>> {
-    let mut statement = db.conn().prepare(
+    let mut statement = db.conn().prepare_cached(
         "SELECT perio_exam_id, event_id FROM perio_readings \
          WHERE command_id = ?1 ORDER BY perio_exam_id",
     )?;
@@ -3185,11 +3198,8 @@ pub(crate) fn require_readings_undo(
 fn readings_state(db: &Db, event_id: &str) -> rusqlite::Result<ReadingsState> {
     let status: Option<String> = db
         .conn()
-        .query_row(
-            "SELECT status FROM perio_readings WHERE event_id = ?1",
-            [event_id],
-            |row| row.get(0),
-        )
+        .prepare_cached("SELECT status FROM perio_readings WHERE event_id = ?1")?
+        .query_row([event_id], |row| row.get(0))
         .optional()?;
     match status {
         None => Ok(ReadingsState::Absent),
@@ -3288,7 +3298,7 @@ fn stored_srp_decisions(
     db: &Db,
     exam_id: &str,
 ) -> rusqlite::Result<BTreeMap<PerioQuadrant, SrpDecisionRecord>> {
-    let mut statement = db.conn().prepare(
+    let mut statement = db.conn().prepare_cached(
         "SELECT decision.quadrant, decision.decision, decision.plan_item_id, \
                 decision.override_reason, user.name, decision.decided_at \
          FROM perio_srp_decision decision \

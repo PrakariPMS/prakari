@@ -6,6 +6,7 @@ use axum::response::{IntoResponse, Response};
 use prakari::benefit_year::{self, AccumulatorError, NewAccumulatorCorrection};
 use prakari::commands::{CommandError, CommandRequest, Reader};
 use prakari::dates::parse_date;
+use prakari::documents;
 use prakari::predeterminations::{
     self, NewPredetermination, NewPredeterminationItem, NewPredeterminationRequest,
     PredeterminationError,
@@ -118,14 +119,23 @@ pub(super) async fn read_unfiled_card_files(
     Path(patient_id): Path<String>,
     caller: Authenticated,
 ) -> Result<Json<Vec<String>>, ApiError> {
-    let files = app
+    let pending = app
         .store
         .call(move |db| {
             let reader = Reader {
                 user_id: &caller.user_id,
             };
-            registration::unfiled_card_files(db, &reader, &patient_id).map_err(registration_failure)
+            documents::prepare_unfiled_card_files(db, &reader, &patient_id)
+                .map_err(registration_failure)
         })
+        .await
+        .map_err(ApiError::internal)??;
+    let scanned = tokio::task::spawn_blocking(move || pending.scan_disk())
+        .await
+        .map_err(ApiError::internal)?;
+    let files = app
+        .store
+        .call(move |db| scanned.finish(db).map_err(registration_failure))
         .await
         .map_err(ApiError::internal)??;
     Ok(Json(files))
@@ -159,15 +169,29 @@ async fn coverage_card_file_response(
     caller: Result<Authenticated, ApiError>,
 ) -> Result<Response, ApiError> {
     let caller = caller?;
-    let file = app
+    let pending = app
         .store
         .call(move |db| {
             let reader = Reader {
                 user_id: &caller.user_id,
             };
-            registration::coverage_card_file(db, &reader, &patient_id, &coverage_id, &document_id)
-                .map_err(registration_failure)
+            documents::prepare_coverage_card_file(
+                db,
+                &reader,
+                &patient_id,
+                &coverage_id,
+                &document_id,
+            )
+            .map_err(registration_failure)
         })
+        .await
+        .map_err(ApiError::internal)??;
+    let loaded = tokio::task::spawn_blocking(move || pending.read_from_disk())
+        .await
+        .map_err(ApiError::internal)?;
+    let file = app
+        .store
+        .call(move |db| loaded.finish(db).map_err(registration_failure))
         .await
         .map_err(ApiError::internal)??;
     stored_file_response(file)

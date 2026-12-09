@@ -1,4 +1,5 @@
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::sync::OnceLock;
 
 use axum::Json;
 use axum::extract::rejection::JsonRejection;
@@ -7,7 +8,10 @@ use axum::http::{Extensions, HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use prakari::breakglass::{self};
 use prakari::commands::{self, CommandError, CommandRequest, Reader};
-use prakari::credentials::{self, CredentialError};
+use prakari::credentials::{
+    self, CommitPasswordChangeOutcome, CommitSignInOutcome, CredentialError, SignInCheck,
+    SignInSnapshot,
+};
 use prakari::dates::instant_text;
 use prakari::db::Db;
 use prakari::ids::new_ulid;
@@ -16,15 +20,16 @@ use prakari::organization;
 use prakari::permissions::{self, Access, Permission};
 use prakari::second_factor::{self, SecondFactorError, office_network};
 use prakari::sessions::{self, NewSession, SystemEndReason};
+use prakari::sha256::sha256_hex;
 use prakari::users::{self};
 use serde::Deserialize;
+use tokio::sync::Semaphore;
 
 use super::breakglass::breakglass_failure;
 use super::{
     ApiError, AppState, Authenticated, Mode, Params, payload_hash, refusal, session_token,
     zone_failure,
 };
-use crate::admin::set_password_as;
 use crate::payload::{
     self, CredentialsRequest, EnrollSecondFactorRequest, IdleLockPayload, OfficePayload,
     PasswordChangeRequest, PasswordResetRequest, PermissionsPayload, SecondFactorChallengePayload,
@@ -239,12 +244,63 @@ fn credentials_failure(failure: CredentialError) -> ApiError {
     }
 }
 
+const ARGON2_MAX_RETRIES: usize = 2;
+
+fn argon2_semaphore() -> &'static Semaphore {
+    static SEMAPHORE: OnceLock<Semaphore> = OnceLock::new();
+    SEMAPHORE.get_or_init(|| {
+        let permits = std::thread::available_parallelism()
+            .map(|count| count.get())
+            .unwrap_or(2)
+            .clamp(2, 8);
+        Semaphore::new(permits)
+    })
+}
+
+async fn verify_snapshot_off_writer(
+    snapshot: SignInSnapshot,
+    password: String,
+) -> Result<SignInCheck, ApiError> {
+    if matches!(snapshot, SignInSnapshot::Locked) {
+        return Ok(SignInCheck::Locked);
+    }
+    let permit = argon2_semaphore()
+        .acquire()
+        .await
+        .map_err(ApiError::internal)?;
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        snapshot.verify_password(&password)
+    })
+    .await
+    .map_err(ApiError::internal)
+}
+
+async fn hash_password_off_writer(password: String) -> Result<String, ApiError> {
+    let permit = argon2_semaphore()
+        .acquire()
+        .await
+        .map_err(ApiError::internal)?;
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        credentials::hash_password_text(&password)
+    })
+    .await
+    .map_err(ApiError::internal)?
+    .map_err(change_failure)
+}
+
 enum CredentialOutcome {
     Opened(String, String, SessionPayload),
     Challenge {
         challenge_id: String,
         user_id: String,
     },
+}
+
+enum CredentialStep {
+    Done(CredentialOutcome),
+    Retry,
 }
 
 async fn credentials_session(
@@ -255,39 +311,71 @@ async fn credentials_session(
 ) -> Result<Response, ApiError> {
     let outside_office = !office_network::contains(&app.office_networks, ip);
     let address = ip.to_string();
-    let stored_address = address.clone();
-    let stored_device = device.clone();
-    let outcome = app
-        .store
-        .call(move |db| -> Result<CredentialOutcome, ApiError> {
-            let user = credentials::verify_sign_in(db, &request.login, &request.password)
-                .map_err(credentials_failure)?;
-            if !outside_office {
-                let (token, session_id, payload) = start_recorded_session(
-                    db,
-                    &user.id,
-                    &stored_address,
-                    &stored_device,
-                    false,
-                    false,
-                )?;
-                return Ok(CredentialOutcome::Opened(token, session_id, payload));
-            }
-            if !second_factor::has_second_factor(db, &user.id).map_err(ApiError::internal)? {
-                return Err(refusal(
-                    "second_factor_required",
-                    SECOND_FACTOR_REQUIRED_MESSAGE,
-                ));
-            }
-            let first = new_ulid(db).map_err(ApiError::internal)?;
-            let second = new_ulid(db).map_err(ApiError::internal)?;
-            Ok(CredentialOutcome::Challenge {
-                challenge_id: format!("{first}{second}"),
-                user_id: user.id,
+    let mut final_outcome = None;
+    for attempt in 0..ARGON2_MAX_RETRIES {
+        let allow_retry = attempt + 1 < ARGON2_MAX_RETRIES;
+        let login_for_read = request.login.clone();
+        let snapshot = app
+            .store
+            .read_auth(false, move |db| {
+                credentials::prepare_sign_in_check(db, &login_for_read)
             })
-        })
-        .await
-        .map_err(ApiError::internal)??;
+            .await
+            .map_err(ApiError::internal)?
+            .map_err(ApiError::internal)?;
+        let check = verify_snapshot_off_writer(snapshot, request.password.clone()).await?;
+        let login_for_commit = request.login.clone();
+        let stored_address = address.clone();
+        let stored_device = device.clone();
+        let step = app
+            .store
+            .call(move |db| -> Result<CredentialStep, ApiError> {
+                match credentials::commit_sign_in(db, &login_for_commit, &check, allow_retry)
+                    .map_err(credentials_failure)?
+                {
+                    CommitSignInOutcome::Retry => Ok(CredentialStep::Retry),
+                    CommitSignInOutcome::Completed(Err(failure)) => {
+                        Err(credentials_failure(failure))
+                    }
+                    CommitSignInOutcome::Completed(Ok(user)) => {
+                        if !outside_office {
+                            let (token, session_id, payload) = start_recorded_session(
+                                db,
+                                &user.id,
+                                &stored_address,
+                                &stored_device,
+                                false,
+                                false,
+                            )?;
+                            return Ok(CredentialStep::Done(CredentialOutcome::Opened(
+                                token, session_id, payload,
+                            )));
+                        }
+                        if !second_factor::has_second_factor(db, &user.id)
+                            .map_err(ApiError::internal)?
+                        {
+                            return Err(refusal(
+                                "second_factor_required",
+                                SECOND_FACTOR_REQUIRED_MESSAGE,
+                            ));
+                        }
+                        let first = new_ulid(db).map_err(ApiError::internal)?;
+                        let second = new_ulid(db).map_err(ApiError::internal)?;
+                        Ok(CredentialStep::Done(CredentialOutcome::Challenge {
+                            challenge_id: format!("{first}{second}"),
+                            user_id: user.id,
+                        }))
+                    }
+                }
+            })
+            .await
+            .map_err(ApiError::internal)??;
+        if let CredentialStep::Done(outcome) = step {
+            final_outcome = Some(outcome);
+            break;
+        }
+    }
+    let outcome = final_outcome.ok_or(ApiError::InvalidCredentials)?;
     match outcome {
         CredentialOutcome::Opened(token, session_id, payload) => {
             Ok(session_response(&app, token, session_id, payload).await)
@@ -534,23 +622,55 @@ pub(super) async fn unlock_session(
         .ok_or(ApiError::Unauthenticated)?
         .to_string();
     let user_id = resolve_lookup(&app, app.sessions.peek_user(&token)).await?;
-    let mode = app.mode;
-    let password = request.password;
-    let payload = app
-        .store
-        .call(move |db| match mode {
-            Mode::Database => {
-                let login = users::login_for_user_id(db, &user_id)
-                    .map_err(ApiError::internal)?
-                    .ok_or(ApiError::Unauthenticated)?;
-                let user = credentials::verify_sign_in(db, &login, &password)
-                    .map_err(credentials_failure)?;
-                session_payload(db, &user.id)
+    let payload = match app.mode {
+        Mode::Demo => app
+            .store
+            .call(move |db| session_payload(db, &user_id))
+            .await
+            .map_err(ApiError::internal)??,
+        Mode::Database => {
+            let mut unlocked = None;
+            for attempt in 0..ARGON2_MAX_RETRIES {
+                let allow_retry = attempt + 1 < ARGON2_MAX_RETRIES;
+                let uid = user_id.clone();
+                let (login, snapshot) = app
+                    .store
+                    .read_auth(false, move |db| -> Result<_, ApiError> {
+                        let login = users::login_for_user_id(db, &uid)
+                            .map_err(ApiError::internal)?
+                            .ok_or(ApiError::Unauthenticated)?;
+                        let snapshot = credentials::prepare_sign_in_check(db, &login)
+                            .map_err(ApiError::internal)?;
+                        Ok((login, snapshot))
+                    })
+                    .await
+                    .map_err(ApiError::internal)??;
+                let check = verify_snapshot_off_writer(snapshot, request.password.clone()).await?;
+                let step = app
+                    .store
+                    .call(move |db| -> Result<Option<SessionPayload>, ApiError> {
+                        match credentials::commit_sign_in(db, &login, &check, allow_retry)
+                            .map_err(credentials_failure)?
+                        {
+                            CommitSignInOutcome::Retry => Ok(None),
+                            CommitSignInOutcome::Completed(Err(failure)) => {
+                                Err(credentials_failure(failure))
+                            }
+                            CommitSignInOutcome::Completed(Ok(user)) => {
+                                session_payload(db, &user.id).map(Some)
+                            }
+                        }
+                    })
+                    .await
+                    .map_err(ApiError::internal)??;
+                if let Some(payload) = step {
+                    unlocked = Some(payload);
+                    break;
+                }
             }
-            Mode::Demo => session_payload(db, &user_id),
-        })
-        .await
-        .map_err(ApiError::internal)??;
+            unlocked.ok_or(ApiError::InvalidCredentials)?
+        }
+    };
     resolve_lookup(&app, app.sessions.unlock_session(&token)).await?;
     Ok(Json(payload))
 }
@@ -683,31 +803,92 @@ fn reset_failure(failure: CommandError) -> ApiError {
 
 const UNRESOLVED_TARGET: &str = "";
 
+fn set_password_with_hash_as(
+    db: &Db,
+    actor_id: &str,
+    user_id: &str,
+    password_hash: Option<&str>,
+) -> Result<String, CommandError> {
+    let key = new_ulid(db)?;
+    let request_hash = sha256_hex(format!("set_password\n{user_id}").as_bytes());
+    let request = CommandRequest {
+        user_id: actor_id,
+        idempotency_key: &key,
+        request_hash: &request_hash,
+    };
+    credentials::set_password_with_hash(db, &request, user_id, password_hash)
+}
+
 pub(super) async fn reset_password(
     State(app): State<AppState>,
     caller: Authenticated,
     body: Result<Json<PasswordResetRequest>, JsonRejection>,
 ) -> Result<StatusCode, ApiError> {
     let Json(request) = body.map_err(|_| ApiError::MalformedBody)?;
-    let target = app
-        .store
-        .call(move |db| {
-            let permitted = permissions::permits(db, &caller.user_id, &MANAGE_USERS)
-                .map_err(ApiError::internal)?;
-            if !permitted {
-                set_password_as(db, &caller.user_id, UNRESOLVED_TARGET, &request.password)
+    let actor_id = caller.user_id.clone();
+    let login_check = request.login.clone();
+    let should_hash = if request.password.chars().count() >= credentials::MIN_PASSWORD_LENGTH {
+        app.store
+            .read_auth(false, move |db| -> Result<bool, ApiError> {
+                let permitted = permissions::permits(db, &actor_id, &MANAGE_USERS)
+                    .map_err(ApiError::internal)?;
+                if !permitted {
+                    return Ok(false);
+                }
+                let target_exists = users::user_id_for_login(db, &login_check)
+                    .map_err(ApiError::internal)?
+                    .is_some();
+                Ok(target_exists)
+            })
+            .await
+            .map_err(ApiError::internal)??
+    } else {
+        false
+    };
+    let mut precomputed_hash = if should_hash {
+        Some(hash_password_off_writer(request.password.clone()).await?)
+    } else {
+        None
+    };
+    let target = loop {
+        let actor_id = caller.user_id.clone();
+        let login = request.login.clone();
+        let password_long_enough =
+            request.password.chars().count() >= credentials::MIN_PASSWORD_LENGTH;
+        let hash_for_write = precomputed_hash.clone();
+        enum ResetStep {
+            Done(String),
+            NeedHash,
+        }
+        let step = app
+            .store
+            .call(move |db| {
+                let permitted = permissions::permits(db, &actor_id, &MANAGE_USERS)
+                    .map_err(ApiError::internal)?;
+                if !permitted {
+                    set_password_with_hash_as(db, &actor_id, UNRESOLVED_TARGET, None)
+                        .map_err(reset_failure)?;
+                    return Err(ApiError::Forbidden);
+                }
+                let user_id = users::user_id_for_login(db, &login)
+                    .map_err(ApiError::internal)?
+                    .ok_or(ApiError::NotFound)?;
+                if password_long_enough && hash_for_write.is_none() {
+                    return Ok(ResetStep::NeedHash);
+                }
+                set_password_with_hash_as(db, &actor_id, &user_id, hash_for_write.as_deref())
                     .map_err(reset_failure)?;
-                return Err(ApiError::Forbidden);
+                Ok::<_, ApiError>(ResetStep::Done(user_id))
+            })
+            .await
+            .map_err(ApiError::internal)??;
+        match step {
+            ResetStep::Done(user_id) => break user_id,
+            ResetStep::NeedHash => {
+                precomputed_hash = Some(hash_password_off_writer(request.password.clone()).await?);
             }
-            let user_id = users::user_id_for_login(db, &request.login)
-                .map_err(ApiError::internal)?
-                .ok_or(ApiError::NotFound)?;
-            set_password_as(db, &caller.user_id, &user_id, &request.password)
-                .map_err(reset_failure)?;
-            Ok::<_, ApiError>(user_id)
-        })
-        .await
-        .map_err(ApiError::internal)??;
+        }
+    };
     app.sessions.close_user(&target);
     Ok(StatusCode::NO_CONTENT)
 }
@@ -726,17 +907,74 @@ pub(super) async fn change_own_password(
     body: Result<Json<PasswordChangeRequest>, JsonRejection>,
 ) -> Result<Response, ApiError> {
     let Json(request) = body.map_err(|_| ApiError::MalformedBody)?;
-    let user_id = caller.user_id.clone();
-    app.store
-        .call(move |db| {
-            let login = users::login_for_user_id(db, &user_id)
-                .map_err(ApiError::internal)?
-                .ok_or(ApiError::Unauthenticated)?;
-            credentials::change_password(db, &login, &request.old_password, &request.new_password)
+    if request.new_password.chars().count() < credentials::MIN_PASSWORD_LENGTH {
+        return Err(ApiError::PasswordTooShort);
+    }
+    let mut changed = false;
+    for attempt in 0..ARGON2_MAX_RETRIES {
+        let allow_retry = attempt + 1 < ARGON2_MAX_RETRIES;
+        let user_id = caller.user_id.clone();
+        let (login, snapshot) = app
+            .store
+            .read_auth(false, move |db| -> Result<_, ApiError> {
+                let login = users::login_for_user_id(db, &user_id)
+                    .map_err(ApiError::internal)?
+                    .ok_or(ApiError::Unauthenticated)?;
+                let snapshot =
+                    credentials::prepare_sign_in_check(db, &login).map_err(ApiError::internal)?;
+                Ok((login, snapshot))
+            })
+            .await
+            .map_err(ApiError::internal)??;
+        let old_password = request.old_password.clone();
+        let new_password = request.new_password.clone();
+        let (check, new_hash) = if matches!(snapshot, SignInSnapshot::Locked) {
+            (SignInCheck::Locked, None)
+        } else {
+            let permit = argon2_semaphore()
+                .acquire()
+                .await
+                .map_err(ApiError::internal)?;
+            tokio::task::spawn_blocking(move || -> Result<_, CredentialError> {
+                let _permit = permit;
+                let check = snapshot.verify_password(&old_password);
+                let new_hash = if matches!(check, SignInCheck::Verified { matched: true, .. }) {
+                    Some(credentials::hash_password_text(&new_password)?)
+                } else {
+                    None
+                };
+                Ok((check, new_hash))
+            })
+            .await
+            .map_err(ApiError::internal)?
+            .map_err(change_failure)?
+        };
+        let outcome = app
+            .store
+            .call(move |db| {
+                credentials::commit_password_change(
+                    db,
+                    &login,
+                    &check,
+                    new_hash.as_deref(),
+                    allow_retry,
+                )
                 .map_err(change_failure)
-        })
-        .await
-        .map_err(ApiError::internal)??;
+            })
+            .await
+            .map_err(ApiError::internal)??;
+        match outcome {
+            CommitPasswordChangeOutcome::Retry => continue,
+            CommitPasswordChangeOutcome::Completed(result) => {
+                result.map_err(change_failure)?;
+                changed = true;
+                break;
+            }
+        }
+    }
+    if !changed {
+        return Err(ApiError::WrongOldPassword);
+    }
     app.sessions.close_user(&caller.user_id);
     Ok((
         StatusCode::NO_CONTENT,

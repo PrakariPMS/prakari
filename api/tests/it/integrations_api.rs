@@ -1027,3 +1027,295 @@ async fn diagnostics_snapshot_http_and_cli_enforce_permissions_and_contain_zero_
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn v1_imaging_ingest_audits_refusals_replays_in_flight_retries_and_cleans_staged_files() {
+    let share = unique_temp_dir("api-imaging-refusal-audit");
+    fs::create_dir_all(&*share).unwrap();
+    let store = startup::demo_store_sharing(Some(&share), &EVERY_WEEKDAY).unwrap();
+    let app = router(AppState::new(store.clone(), Mode::Demo), None);
+
+    let owner_id = store
+        .call(|db| prakari::users::owner_user_id(db).unwrap().unwrap())
+        .await
+        .unwrap();
+    let owner_cookie = sign_in_demo(&app, &owner_id).await;
+    let created = send(
+        &app,
+        post_json(
+            "/api/api-clients",
+            Some(("cookie", &owner_cookie)),
+            json!({
+                "idempotency_key": "http-create-imaging-refusals",
+                "name": "Refusal Audit Bridge",
+                "scopes": ["chart.record"],
+                "rate_limit_per_minute": 60,
+                "sandbox": false
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(created.status, StatusCode::CREATED);
+    let bearer = format!("Bearer {}", created.json()["token"].as_str().unwrap());
+
+    let (patient_id, chart_id, folder): (String, String, String) = store
+        .call(|db| {
+            db.conn()
+                .query_row(
+                    "SELECT patient.id, chart.id, chart.document_folder FROM patient \
+                     JOIN chart ON chart.patient_id = patient.id AND chart.role = 'office' \
+                     ORDER BY patient.id LIMIT 1",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )
+                .unwrap()
+        })
+        .await
+        .unwrap();
+
+    let failed_audits = |store: &api::store::Store| {
+        let store = store.clone();
+        async move {
+            store
+                .call(|db| {
+                    db.conn()
+                        .query_row(
+                            "SELECT COUNT(*) FROM audit_event \
+                             WHERE action = 'ingest_imaging_bridge' AND outcome = 'failed'",
+                            [],
+                            |row| row.get::<_, i64>(0),
+                        )
+                        .unwrap()
+                })
+                .await
+                .unwrap()
+        }
+    };
+
+    let png: &[u8] = &[
+        0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, b'I', b'H', b'D',
+        b'R', 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00, 0x90,
+        0x77, 0x53, 0xDE,
+    ];
+    let png_b64 = encode_base64(png);
+    let folder_path = share.join(&folder);
+
+    // 1. Bad file name refusal must write 1 failed audit row.
+    let bad_name = send(
+        &app,
+        post_json(
+            "/api/v1/imaging/ingest",
+            Some(("authorization", &bearer)),
+            json!({
+                "idempotency_key": "refuse-bad-name",
+                "patient_id": patient_id,
+                "kind": "radiograph",
+                "file_name": "../escape.png",
+                "content_base64": png_b64
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(bad_name.status, StatusCode::CONFLICT);
+    assert_eq!(failed_audits(&store).await, 1);
+
+    // 2. Unknown chart refusal must write 1 failed audit row.
+    let bad_chart = send(
+        &app,
+        post_json(
+            "/api/v1/imaging/ingest",
+            Some(("authorization", &bearer)),
+            json!({
+                "idempotency_key": "refuse-unknown-chart",
+                "chart_id": "01ZZ0000000000000000000000",
+                "kind": "radiograph",
+                "file_name": "missing-chart.png",
+                "content_base64": png_b64
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(bad_chart.status, StatusCode::NOT_FOUND);
+    assert_eq!(failed_audits(&store).await, 2);
+
+    // 3. Link refusal (blank tooth) after staging must write 1 failed audit row and clean up staged/target files.
+    let bad_tooth = send(
+        &app,
+        post_json(
+            "/api/v1/imaging/ingest",
+            Some(("authorization", &bearer)),
+            json!({
+                "idempotency_key": "refuse-blank-tooth",
+                "chart_id": chart_id,
+                "teeth": ["   "],
+                "kind": "radiograph",
+                "file_name": "never-committed.png",
+                "content_base64": png_b64
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(bad_tooth.status, StatusCode::CONFLICT);
+    assert_eq!(failed_audits(&store).await, 3);
+    let leftovers: Vec<String> = fs::read_dir(&folder_path)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert!(
+        leftovers.is_empty(),
+        "refused ingest left files behind: {leftovers:?}"
+    );
+
+    // 4. Concurrent in-flight retries with the same idempotency_key all succeed with 201 and leave no temp files.
+    let mut concurrent = tokio::task::JoinSet::new();
+    for _ in 0..4 {
+        let app = app.clone();
+        let bearer = bearer.clone();
+        let chart_id = chart_id.clone();
+        let png_b64 = png_b64.clone();
+        concurrent.spawn(async move {
+            send(
+                &app,
+                post_json(
+                    "/api/v1/imaging/ingest",
+                    Some(("authorization", &bearer)),
+                    json!({
+                        "idempotency_key": "concurrent-same-key",
+                        "chart_id": chart_id,
+                        "tooth": "14",
+                        "kind": "radiograph",
+                        "file_name": "concurrent-14.png",
+                        "content_base64": png_b64
+                    }),
+                ),
+            )
+            .await
+        });
+    }
+    let mut doc_ids = Vec::new();
+    while let Some(joined) = concurrent.join_next().await {
+        let reply = joined.unwrap();
+        assert_eq!(reply.status, StatusCode::CREATED);
+        doc_ids.push(reply.json()["document_id"].as_str().unwrap().to_string());
+    }
+    assert!(doc_ids.iter().all(|id| id == &doc_ids[0]));
+    let files_after_concurrent: Vec<String> = fs::read_dir(&folder_path)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(files_after_concurrent, vec!["concurrent-14.png"]);
+
+    // 5. Reusing key with different payload writes a failed audit row and returns 409.
+    let key_reused = send(
+        &app,
+        post_json(
+            "/api/v1/imaging/ingest",
+            Some(("authorization", &bearer)),
+            json!({
+                "idempotency_key": "concurrent-same-key",
+                "chart_id": chart_id,
+                "tooth": "15",
+                "kind": "radiograph",
+                "file_name": "different-15.png",
+                "content_base64": png_b64
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(key_reused.status, StatusCode::CONFLICT);
+    assert_eq!(failed_audits(&store).await, 4);
+
+    // 6. New key colliding with existing target file writes a failed audit row and cleans up its staged temp file.
+    let exists_collision = send(
+        &app,
+        post_json(
+            "/api/v1/imaging/ingest",
+            Some(("authorization", &bearer)),
+            json!({
+                "idempotency_key": "new-key-same-file",
+                "chart_id": chart_id,
+                "tooth": "14",
+                "kind": "radiograph",
+                "file_name": "concurrent-14.png",
+                "content_base64": png_b64
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(exists_collision.status, StatusCode::CONFLICT);
+    assert_eq!(failed_audits(&store).await, 5);
+
+    // 7. Dropping an uncommitted StagedImagingWrite removes its .ingest-*.tmp file immediately.
+    let token = created.json()["token"].as_str().unwrap().to_string();
+    let authed_client = store
+        .call(move |db| {
+            prakari::api_clients::authenticate_api_client(
+                db,
+                &token,
+                "POST",
+                "/api/v1/imaging/ingest",
+            )
+            .unwrap()
+        })
+        .await
+        .unwrap();
+    let clinician_cookie = sign_in_demo(&app, DEMO_USER_ID).await;
+    let chart_id_for_list = chart_id.clone();
+    let meta = prakari::documents::V1ImageIngestMeta {
+        chart_id: Some(chart_id),
+        patient_id: None,
+        teeth: vec!["14".to_string()],
+        kind: prakari::documents::DocumentKind::Radiograph,
+        acquired_on: None,
+        provider_id: None,
+        procedure_id: None,
+        file_name: "dropped-stage.png".to_string(),
+    };
+    let plan = store
+        .call(move |db| {
+            prakari::documents::prepare_v1_image_ingest(
+                db,
+                &authed_client,
+                "drop-guard-key",
+                "drop-guard-hash",
+                &meta,
+                false,
+            )
+            .unwrap()
+        })
+        .await
+        .unwrap();
+    match plan {
+        prakari::documents::V1ImageIngestPlan::Write(prepared) => {
+            let staged = prepared.write_and_hash(png);
+            // Confirm a temp file actually exists on disk, yet is excluded from unfiled listings.
+            let on_disk: Vec<String> = fs::read_dir(&folder_path)
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+                .collect();
+            assert!(
+                on_disk
+                    .iter()
+                    .any(|name| name.starts_with(".ingest-") && name.ends_with(".tmp")),
+                "expected active .ingest-*.tmp file on disk, found {on_disk:?}"
+            );
+            let unfiled = send(
+                &app,
+                get_with(
+                    &format!("/api/charts/{chart_id_for_list}/documents/files"),
+                    Some(("cookie", &clinician_cookie)),
+                ),
+            )
+            .await;
+            assert_eq!(unfiled.status, StatusCode::OK);
+            assert_eq!(unfiled.json(), json!([]));
+            drop(staged);
+        }
+        _ => panic!("expected Write plan"),
+    }
+    let files_after_drop: Vec<String> = fs::read_dir(&folder_path)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(files_after_drop, vec!["concurrent-14.png"]);
+}

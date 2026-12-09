@@ -46,14 +46,23 @@ pub(super) async fn read_unregistered_files(
     Path(chart_id): Path<String>,
     caller: Authenticated,
 ) -> Result<Json<Vec<String>>, ApiError> {
-    let files = app
+    let pending = app
         .store
         .call(move |db| {
             let reader = Reader {
                 user_id: &caller.user_id,
             };
-            documents::unregistered_files(db, &reader, &chart_id).map_err(chart_read_failure)
+            documents::prepare_unregistered_files(db, &reader, &chart_id)
+                .map_err(chart_read_failure)
         })
+        .await
+        .map_err(ApiError::internal)??;
+    let scanned = tokio::task::spawn_blocking(move || pending.scan_disk())
+        .await
+        .map_err(ApiError::internal)?;
+    let files = app
+        .store
+        .call(move |db| scanned.finish(db).map_err(chart_read_failure))
         .await
         .map_err(ApiError::internal)??;
     Ok(Json(files))
@@ -123,14 +132,22 @@ async fn document_file_response(
     caller: Result<Authenticated, ApiError>,
 ) -> Result<Response, ApiError> {
     let caller = caller?;
-    let file = app
+    let pending = app
         .store
         .call(move |db| {
             let reader = Reader {
                 user_id: &caller.user_id,
             };
-            documents::document_file(db, &reader, &document_id).map_err(chart_read_failure)
+            documents::prepare_document_file(db, &reader, &document_id).map_err(chart_read_failure)
         })
+        .await
+        .map_err(ApiError::internal)??;
+    let loaded = tokio::task::spawn_blocking(move || pending.read_from_disk())
+        .await
+        .map_err(ApiError::internal)?;
+    let file = app
+        .store
+        .call(move |db| loaded.finish(db).map_err(chart_read_failure))
         .await
         .map_err(ApiError::internal)??;
     stored_file_response(file)
@@ -143,15 +160,23 @@ async fn chart_document_file_response(
     caller: Result<Authenticated, ApiError>,
 ) -> Result<Response, ApiError> {
     let caller = caller?;
-    let file = app
+    let pending = app
         .store
         .call(move |db| {
             let reader = Reader {
                 user_id: &caller.user_id,
             };
-            documents::chart_document_file(db, &reader, &chart_id, &document_id)
+            documents::prepare_chart_document_file(db, &reader, &chart_id, &document_id)
                 .map_err(chart_read_failure)
         })
+        .await
+        .map_err(ApiError::internal)??;
+    let loaded = tokio::task::spawn_blocking(move || pending.read_from_disk())
+        .await
+        .map_err(ApiError::internal)?;
+    let file = app
+        .store
+        .call(move |db| loaded.finish(db).map_err(chart_read_failure))
         .await
         .map_err(ApiError::internal)??;
     stored_file_response(file)

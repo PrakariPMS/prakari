@@ -742,6 +742,23 @@ pub(crate) fn completion_procedure_id(
         .optional()
 }
 
+pub(crate) fn completion_procedures_by_plan_item(
+    db: &Db,
+    plan_item_ids: &[String],
+) -> rusqlite::Result<BTreeMap<String, String>> {
+    if plan_item_ids.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let ids_json = crate::db::to_json(plan_item_ids)?;
+    let rows = db.query_cached_all(
+        "SELECT plan_item_id, procedure_id FROM procedure_plan_item \
+         WHERE plan_item_id IN (SELECT value FROM json_each(?1))",
+        [ids_json],
+        |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+    )?;
+    Ok(rows.into_iter().collect())
+}
+
 pub(crate) fn procedure_plan_item_id(
     db: &Db,
     procedure_id: &str,
@@ -986,7 +1003,7 @@ pub(crate) fn appointment_procedure_codes(
     db: &Db,
     appointment_id: &str,
 ) -> rusqlite::Result<Vec<String>> {
-    let mut statement = db.conn().prepare(&format!(
+    let mut statement = db.conn().prepare_cached(&format!(
         "SELECT procedurecode.code FROM appointment_item \
          LEFT JOIN treatment_plan_item ON treatment_plan_item.id = appointment_item.plan_item_id \
          LEFT JOIN procedure ON procedure.id = appointment_item.procedure_id \
@@ -1000,6 +1017,37 @@ pub(crate) fn appointment_procedure_codes(
     statement
         .query_map(params![appointment_id], |row| row.get(0))?
         .collect()
+}
+
+pub(crate) fn appointment_procedure_codes_by_appointment(
+    db: &Db,
+    appointment_ids: &[String],
+) -> rusqlite::Result<BTreeMap<String, Vec<String>>> {
+    if appointment_ids.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let ids_json = crate::db::to_json(appointment_ids)?;
+    let rows = db.query_cached_all(
+        &format!(
+            "SELECT appointment_item.appointment_id, procedurecode.code \
+             FROM appointment_item \
+             LEFT JOIN treatment_plan_item ON treatment_plan_item.id = appointment_item.plan_item_id \
+             LEFT JOIN procedure ON procedure.id = appointment_item.procedure_id \
+             JOIN procedurecode ON procedurecode.id = \
+                  COALESCE(treatment_plan_item.procedure_code_id, procedure.procedure_code_id) \
+             WHERE appointment_item.appointment_id IN (SELECT value FROM json_each(?1)) \
+               AND COALESCE(procedure.status, '') NOT IN ({voided}) \
+             ORDER BY appointment_item.appointment_id, appointment_item.position",
+            voided = ProcedureState::sql_voided(),
+        ),
+        [ids_json],
+        |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+    )?;
+    let mut map: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for (appointment_id, code) in rows {
+        map.entry(appointment_id).or_default().push(code);
+    }
+    Ok(map)
 }
 
 pub(crate) struct AppointmentItemRow {

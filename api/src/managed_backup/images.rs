@@ -511,6 +511,7 @@ pub fn backup_images_offsite(
     let mut backup_opts = BackupOptions::default();
     backup_opts.as_path = Some(PathBuf::from("/"));
     backup_opts.parent_opts = ParentOptions::default().force(true);
+    backup_opts.excludes.globs = vec!["!**/.ingest-*.tmp".to_string()];
 
     let snap_opts = SnapshotOptions::default().host("prakari-office".to_string());
     let snap = snap_opts.to_snapshot().map_err(map_rustic_error)?;

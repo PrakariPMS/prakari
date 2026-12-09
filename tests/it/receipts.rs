@@ -846,3 +846,311 @@ fn allocation_positions_are_unique_positive_and_the_table_has_no_rowid() {
     let flags: (String, i64, i64) = books.db.conn().query_row("SELECT info.type, tables.strict, tables.wr FROM pragma_table_info('allocation') info JOIN pragma_table_list tables ON tables.name = 'allocation' WHERE info.name = 'id'", [], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?))).unwrap();
     assert_eq!(flags, ("TEXT".to_string(), 1, 1));
 }
+
+fn books_with_bank() -> Books {
+    let books = books();
+    assign_template(&books.db, PRAKARI_ACTOR, "om", None);
+    execute(
+        &books.db,
+        "INSERT INTO account (id, practice_id, role, name) VALUES (?1, ?2, 'bank', 'bank')",
+        ["acct-bank", PRAKARI_PRACTICE],
+    );
+    books
+}
+
+fn charge_for_chart(books: &Books, key: &str, chart_id: &str, code_id: &str) -> String {
+    let procedure_id = complete_on(
+        &books.db,
+        &format!("{key}-complete"),
+        chart_id,
+        code_id,
+        service_date(),
+    );
+    charges::post_charge(&books.db, &request(key, "hash"), &procedure_id).unwrap();
+    procedure_id
+}
+
+#[test]
+fn merged_source_is_excluded_and_merged_target_aggregates_uneven_cent_ledger_and_statement() {
+    let books = books_with_bank();
+    insert_code(&books.db, "code-13743", "D2391");
+    insert_fee(&books.db, PRACTICE_SCHEDULE, "code-13743", Some(13_743));
+    insert_code(&books.db, "code-8826", "D2392");
+    insert_fee(&books.db, PRACTICE_SCHEDULE, "code-8826", Some(8_826));
+
+    let (source_patient_id, source_person_id) = new_patient(&books.db, "src", "Elena", "Voss");
+    let source_chart_id = office_chart(&books.db, &source_patient_id);
+    let (target_patient_id, target_person_id) = new_patient(&books.db, "tgt", "Elena", "Voss");
+    let target_chart_id = office_chart(&books.db, &target_patient_id);
+
+    // Source: $137.43 charge, $49.17 payment ($31.11 allocated, $18.06 credit), $5.13 refund
+    // -> open receivable $106.32, remaining credit $12.93.
+    let src_proc = charge_for_chart(&books, "chg-src", &source_chart_id, "code-13743");
+    let src_receipt = receive(
+        &books,
+        "rcpt-src",
+        NORTH,
+        &source_person_id,
+        4_917,
+        &[apply(&src_proc, 3_111)],
+    )
+    .unwrap();
+    receipts::refund_receipt(
+        &books.db,
+        &request("ref-src", "hash"),
+        &src_receipt,
+        513,
+        receipts::Tender::Cash,
+        "Overpayment refund",
+    )
+    .unwrap();
+
+    // Target: $88.26 charge, $27.63 payment ($15.19 allocated, $12.44 credit)
+    // -> open receivable $73.07, remaining credit $12.44.
+    let tgt_proc = charge_for_chart(&books, "chg-tgt", &target_chart_id, "code-8826");
+    receive(
+        &books,
+        "rcpt-tgt",
+        NORTH,
+        &target_person_id,
+        2_763,
+        &[apply(&tgt_proc, 1_519)],
+    )
+    .unwrap();
+
+    prakari::patients::merge_patients(
+        &books.db,
+        &request("merge-src-tgt", "hash"),
+        &source_patient_id,
+        &target_patient_id,
+        "Duplicate patient record",
+    )
+    .unwrap();
+
+    // Querying the merged-away source patient directly must exclude its pre-merge rows,
+    // matching canonical_person_expr(col) = source_person_id.
+    let source_ledger = receipts::patient_ledger(&books.db, &READER, &source_patient_id).unwrap();
+    assert_eq!(source_ledger.responsible_person_id, source_person_id);
+    assert_eq!(source_ledger.balance_cents, 0);
+    assert_eq!(source_ledger.patient_due_cents, 0);
+    assert_eq!(source_ledger.credit_cents, 0);
+    assert!(source_ledger.rows.is_empty());
+
+    let source_statement =
+        receipts::family_statement(&books.db, &READER, &source_patient_id, None).unwrap();
+    assert_eq!(source_statement.total_balance_cents, 0);
+    assert_eq!(source_statement.total_patient_due_cents, 0);
+    assert_eq!(source_statement.credit_cents, 0);
+    assert!(source_statement.rows.is_empty());
+
+    // Merged target aggregates both source and target uneven-cent balances, credits, and rows.
+    let target_ledger = receipts::patient_ledger(&books.db, &READER, &target_patient_id).unwrap();
+    assert_eq!(target_ledger.responsible_person_id, target_person_id);
+    assert_eq!(target_ledger.balance_cents, 10_632 + 7_307);
+    assert_eq!(target_ledger.patient_due_cents, 17_939);
+    assert_eq!(target_ledger.credit_cents, 1_293 + 1_244);
+    assert_eq!(target_ledger.credit_cents, 2_537);
+    assert_eq!(target_ledger.rows.len(), 7);
+    assert_eq!(
+        target_ledger
+            .rows
+            .iter()
+            .filter(|row| row.kind == receipts::LedgerRowKind::Charge)
+            .map(|row| row.amount_cents)
+            .sum::<i64>(),
+        13_743 + 8_826
+    );
+    assert_eq!(
+        target_ledger
+            .rows
+            .iter()
+            .filter(|row| row.kind == receipts::LedgerRowKind::Payment)
+            .map(|row| row.amount_cents)
+            .sum::<i64>(),
+        4_917 + 2_763
+    );
+    assert_eq!(
+        target_ledger
+            .rows
+            .iter()
+            .filter(|row| row.kind == receipts::LedgerRowKind::CreditApplied)
+            .map(|row| row.amount_cents)
+            .sum::<i64>(),
+        3_111 + 1_519
+    );
+    assert_eq!(
+        target_ledger
+            .rows
+            .iter()
+            .filter(|row| row.kind == receipts::LedgerRowKind::Refund)
+            .map(|row| row.amount_cents)
+            .sum::<i64>(),
+        513
+    );
+
+    let target_statement =
+        receipts::family_statement(&books.db, &READER, &target_patient_id, None).unwrap();
+    assert_eq!(target_statement.total_balance_cents, 17_939);
+    assert_eq!(target_statement.credit_cents, 2_537);
+    assert_eq!(target_statement.rows.len(), 7);
+
+    assert_eq!(balance_of(&books.db, &source_person_id), 0);
+    assert_eq!(balance_of(&books.db, &target_person_id), 17_939);
+
+    // Taking a follow-up payment on the merged target reflects the merged post-payment balance.
+    let taken = receipts::take_payment(
+        &books.db,
+        &request("pay-after-merge", "hash"),
+        &receipts::NewPayment {
+            patient_id: &target_patient_id,
+            tender: receipts::Tender::Card,
+            source: None,
+            amount_cents: 5_001,
+            allocations: None,
+        },
+    )
+    .unwrap();
+    assert_eq!(taken.allocated_cents, 5_001);
+    assert_eq!(taken.credit_cents, 0);
+    assert_eq!(taken.balance_after_cents, 17_939 - 5_001);
+}
+
+#[test]
+fn guardian_payer_standalone_and_merged_preserves_uneven_cent_money_semantics() {
+    let books = books_with_bank();
+    insert_code(&books.db, "code-13743", "D2391");
+    insert_fee(&books.db, PRACTICE_SCHEDULE, "code-13743", Some(13_743));
+    insert_code(&books.db, "code-8826", "D2392");
+    insert_fee(&books.db, PRACTICE_SCHEDULE, "code-8826", Some(8_826));
+    insert_code(&books.db, "code-6189", "D2393");
+    insert_fee(&books.db, PRACTICE_SCHEDULE, "code-6189", Some(6_189));
+    insert_code(&books.db, "code-4377", "D2394");
+    insert_fee(&books.db, PRACTICE_SCHEDULE, "code-4377", Some(4_377));
+
+    // Standalone non-patient guardian paying for two children.
+    let guardian_person_id = new_person(&books.db, "guardian", "Grace");
+    let (child_a, _) = new_patient(&books.db, "child-a", "Leo", "Hopper");
+    let (child_b, _) = new_patient(&books.db, "child-b", "Maya", "Hopper");
+    set_responsible(
+        &books.db,
+        "resp-child-a",
+        &child_a,
+        &guardian_person_id,
+        "2020-01-02",
+    );
+    set_responsible(
+        &books.db,
+        "resp-child-b",
+        &child_b,
+        &guardian_person_id,
+        "2020-01-02",
+    );
+    let proc_a = charge_for_chart(
+        &books,
+        "chg-a",
+        &office_chart(&books.db, &child_a),
+        "code-13743",
+    );
+    let proc_b = charge_for_chart(
+        &books,
+        "chg-b",
+        &office_chart(&books.db, &child_b),
+        "code-8826",
+    );
+    receive(
+        &books,
+        "rcpt-guard-a",
+        NORTH,
+        &guardian_person_id,
+        4_917,
+        &[apply(&proc_a, 3_111)],
+    )
+    .unwrap();
+    receive(
+        &books,
+        "rcpt-guard-b",
+        NORTH,
+        &guardian_person_id,
+        2_235,
+        &[apply(&proc_b, 2_235)],
+    )
+    .unwrap();
+
+    // Both children share the guardian's combined uneven-cent balance and credit:
+    // balance = (13743 - 3111) + (8826 - 2235) = 10632 + 6591 = 17223; credit = 1806.
+    for child_id in [&child_a, &child_b] {
+        let ledger = receipts::patient_ledger(&books.db, &READER, child_id).unwrap();
+        assert_eq!(ledger.responsible_person_id, guardian_person_id);
+        assert_eq!(ledger.balance_cents, 17_223);
+        assert_eq!(ledger.patient_due_cents, 17_223);
+        assert_eq!(ledger.credit_cents, 1_806);
+        assert_eq!(ledger.rows.len(), 6);
+    }
+
+    // Patient-guardian merged into another active patient.
+    let (guard_src, guard_src_person) = new_patient(&books.db, "guard-src", "Sam", "Rivera");
+    let (guard_tgt, guard_tgt_person) = new_patient(&books.db, "guard-tgt", "Sam", "Rivera");
+    let (dependent, _) = new_patient(&books.db, "dep", "Noah", "Rivera");
+    set_responsible(
+        &books.db,
+        "resp-dep",
+        &dependent,
+        &guard_src_person,
+        "2020-01-02",
+    );
+    let dep_proc = charge_for_chart(
+        &books,
+        "chg-dep",
+        &office_chart(&books.db, &dependent),
+        "code-6189",
+    );
+    receive(
+        &books,
+        "rcpt-guard-src",
+        NORTH,
+        &guard_src_person,
+        1_947,
+        &[apply(&dep_proc, 1_123)],
+    )
+    .unwrap();
+    charge_for_chart(
+        &books,
+        "chg-guard-tgt",
+        &office_chart(&books.db, &guard_tgt),
+        "code-4377",
+    );
+
+    prakari::patients::merge_patients(
+        &books.db,
+        &request("merge-guard", "hash"),
+        &guard_src,
+        &guard_tgt,
+        "Duplicate guardian record",
+    )
+    .unwrap();
+
+    // Merged-away patient-guardian returns zero and no rows when queried directly.
+    let merged_src_ledger = receipts::patient_ledger(&books.db, &READER, &guard_src).unwrap();
+    assert_eq!(merged_src_ledger.balance_cents, 0);
+    assert_eq!(merged_src_ledger.credit_cents, 0);
+    assert!(merged_src_ledger.rows.is_empty());
+
+    // Both the dependent (rehomed to guard_tgt_person) and guard_tgt aggregate
+    // (6189 - 1123) + 4377 = 5066 + 4377 = 9443 balance and 824 credit.
+    for patient_id in [&dependent, &guard_tgt] {
+        let ledger = receipts::patient_ledger(&books.db, &READER, patient_id).unwrap();
+        assert_eq!(ledger.responsible_person_id, guard_tgt_person);
+        assert_eq!(ledger.balance_cents, 9_443);
+        assert_eq!(ledger.patient_due_cents, 9_443);
+        assert_eq!(ledger.credit_cents, 824);
+        assert_eq!(ledger.rows.len(), 4);
+    }
+
+    let stmt = receipts::family_statement(&books.db, &READER, &dependent, None).unwrap();
+    assert_eq!(stmt.guarantor_person_id, guard_tgt_person);
+    assert_eq!(stmt.total_balance_cents, 9_443);
+    assert_eq!(stmt.credit_cents, 824);
+    assert_eq!(balance_of(&books.db, &guard_src_person), 0);
+    assert_eq!(balance_of(&books.db, &guard_tgt_person), 9_443);
+    assert_eq!(balance_of(&books.db, &guardian_person_id), 17_223);
+}

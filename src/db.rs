@@ -217,7 +217,7 @@ impl Db {
         let src = Connection::open_with_flags(source, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         Backup::new(&src, &mut self.conn)?.run_to_completion(i32::MAX, Duration::ZERO, None)?;
         if self.optimize_on_close {
-            self.conn.execute_batch("PRAGMA optimize(0x10002)")?;
+            run_optimize(&self.conn, 0x10003)?;
         }
         Ok(())
     }
@@ -247,9 +247,8 @@ impl Db {
 
     fn open_new_prakari_file(path: &Path, clock: Clock) -> rusqlite::Result<Self> {
         let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-        let mut db = Self::configured_prakari(Connection::open_with_flags(path, flags)?, clock)?;
+        let db = Self::configured_prakari(Connection::open_with_flags(path, flags)?, clock)?;
         db.install_prakari_schema()?;
-        db.optimize_on_close = true;
         Ok(db)
     }
 
@@ -285,7 +284,7 @@ impl Db {
     }
 
     fn optimize_on_open(&mut self) -> rusqlite::Result<()> {
-        self.conn.execute_batch("PRAGMA optimize(0x10002)")?;
+        run_optimize(&self.conn, 0x10003)?;
         self.optimize_on_close = true;
         Ok(())
     }
@@ -439,9 +438,25 @@ impl Db {
 impl Drop for Db {
     fn drop(&mut self) {
         if self.optimize_on_close && !std::thread::panicking() && self.conn.is_autocommit() {
-            let _ = self.conn.execute_batch("PRAGMA optimize");
+            let _ = run_optimize(&self.conn, 0x0003);
         }
     }
+}
+
+/// Runs `PRAGMA optimize` in dry-run mode (bit `0x0001` set) and executes each
+/// returned `ANALYZE` statement directly without SQLite's automatic 400-row
+/// `analysis_limit`, preventing skewed leading index keys from poisoning
+/// `sqlite_stat1` after bulk imports or seeds.
+fn run_optimize(conn: &Connection, dry_run_mask: u32) -> rusqlite::Result<()> {
+    let mut statement = conn.prepare(&format!("PRAGMA optimize(0x{dry_run_mask:x})"))?;
+    let actions: Vec<String> = statement
+        .query_map([], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    drop(statement);
+    for sql in actions {
+        conn.execute_batch(&sql)?;
+    }
+    Ok(())
 }
 
 fn copy_schema_template_into(dest: &mut Connection) -> rusqlite::Result<()> {

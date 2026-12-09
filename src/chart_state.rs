@@ -1355,11 +1355,11 @@ fn recorded_findings(
     as_of: NaiveDate,
 ) -> rusqlite::Result<Vec<RecordedEntry>> {
     let charts = crate::patient_merge::chart_with_merged_subquery("?1");
-    let mut statement = db.conn().prepare(&format!(
+    let mut statement = db.conn().prepare_cached(&format!(
         "SELECT finding.id, finding.finding_type, finding.observed_on, created.position, \
                 finding.material, finding.label, finding.missing_reason, finding.alloy \
          FROM finding \
-         {created} \
+         CROSS {created} \
          WHERE finding.chart_id IN ({charts}) AND finding.status <> ?2 AND finding.observed_on <= ?3 \
            AND (finding.resolved_on IS NULL OR finding.resolved_on > ?3)",
         created = chart_events::creating_event_join("created", StreamType::Finding, "finding.id"),
@@ -1420,11 +1420,11 @@ fn with_targets(
 
 fn history_dates(db: &Db, chart_id: &str, as_of: NaiveDate) -> rusqlite::Result<Vec<HistoryDate>> {
     let charts = crate::patient_merge::chart_with_merged_subquery("?1");
-    let mut statement = db.conn().prepare(&format!(
+    let mut statement = db.conn().prepare_cached(&format!(
         "SELECT procedure.service_date, procedurecode.id, procedurecode.code \
          FROM procedure \
-         {created} \
-         JOIN procedurecode ON procedurecode.id = procedure.procedure_code_id \
+         CROSS JOIN procedurecode ON procedurecode.id = procedure.procedure_code_id \
+         CROSS {created} \
          WHERE procedure.chart_id IN ({charts}) AND procedure.status = ?2 \
            AND procedurecode.history_kind = ?3 \
            AND procedure.service_date <= ?4 \
@@ -1465,13 +1465,13 @@ fn recorded_procedures(
     as_of: NaiveDate,
 ) -> rusqlite::Result<Vec<RecordedEntry>> {
     let charts = crate::patient_merge::chart_with_merged_subquery("?1");
-    let mut statement = db.conn().prepare(&format!(
+    let mut statement = db.conn().prepare_cached(&format!(
         "SELECT procedure.id, procedure.service_date, created.position, \
                 procedurecode.chart_effect, procedurecode.code, procedure.material, procedure.alloy, \
                 procedure.procedure_code_id, procedure.missing_reason \
          FROM procedure \
-         JOIN procedurecode ON procedurecode.id = procedure.procedure_code_id \
-         {created} \
+         CROSS JOIN procedurecode ON procedurecode.id = procedure.procedure_code_id \
+         CROSS {created} \
          WHERE procedure.chart_id IN ({charts}) AND procedure.status <> ?2 \
            AND procedure.service_date <= ?3",
         created =
@@ -1655,13 +1655,13 @@ fn cached_undoable(
 }
 
 fn finding_drafts(db: &Db, chart_id: &str) -> rusqlite::Result<Vec<EntryDraft>> {
-    let mut statement = db.conn().prepare(&format!(
+    let mut statement = db.conn().prepare_cached(&format!(
         "SELECT finding.id, finding.finding_type, finding.label, finding.status, \
                 finding.observed_on, finding.material, created.position, \
                 target.tooth, target.surfaces, target.region_kind, target.region, \
                 created.command_id, NULL, NULL \
          FROM finding \
-         {created} \
+         CROSS {created} \
          LEFT JOIN anatomical_target target ON target.id = ( \
              SELECT picked.id FROM anatomical_target picked \
              WHERE picked.finding_id = finding.id ORDER BY picked.id LIMIT 1) \
@@ -1677,16 +1677,16 @@ fn finding_drafts(db: &Db, chart_id: &str) -> rusqlite::Result<Vec<EntryDraft>> 
 }
 
 fn procedure_drafts(db: &Db, chart_id: &str) -> rusqlite::Result<Vec<EntryDraft>> {
-    let mut statement = db.conn().prepare(&format!(
+    let mut statement = db.conn().prepare_cached(&format!(
         "SELECT procedure.id, COALESCE(procedurecode.chart_effect, procedurecode.code), \
                 procedurecode.code, procedure.status, procedure.service_date, \
                 procedure.material, created.position, \
                 target.tooth, target.surfaces, target.region_kind, target.region, \
                 created.command_id, provider.name, procedurecode.chart_effect \
          FROM procedure \
-         JOIN procedurecode ON procedurecode.id = procedure.procedure_code_id \
-         JOIN provider ON provider.id = procedure.provider_id \
-         {created} \
+         CROSS JOIN procedurecode ON procedurecode.id = procedure.procedure_code_id \
+         CROSS JOIN provider ON provider.id = procedure.provider_id \
+         CROSS {created} \
          LEFT JOIN anatomical_target target ON target.id = ( \
              SELECT picked.id FROM anatomical_target picked \
              WHERE picked.procedure_id = procedure.id ORDER BY picked.id LIMIT 1) \
@@ -1740,7 +1740,7 @@ fn latest_counting_event(
 
 fn entry_dates(db: &Db, chart_id: &str) -> rusqlite::Result<BTreeSet<NaiveDate>> {
     let charts = crate::patient_merge::chart_with_merged_subquery("?1");
-    let mut statement = db.conn().prepare(&format!(
+    let mut statement = db.conn().prepare_cached(&format!(
         "SELECT service_date FROM procedure WHERE chart_id IN ({charts}) AND status <> ?2 \
          UNION SELECT observed_on FROM finding WHERE chart_id IN ({charts}) AND status <> ?3"
     ))?;

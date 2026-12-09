@@ -290,11 +290,10 @@ fn load_bookable_plan_items(
     let Some(plan) = current_plan(db, chart_id, &subject, false, &[])? else {
         return Ok(Vec::new());
     };
-    let practice_id: String = db.conn().query_row(
-        "SELECT practice_id FROM office WHERE id = ?1",
-        [&subject.office_id],
-        |row| row.get(0),
-    )?;
+    let practice_id: String = db
+        .conn()
+        .prepare_cached("SELECT practice_id FROM office WHERE id = ?1")?
+        .query_row([&subject.office_id], |row| row.get(0))?;
     let codes: BTreeMap<String, String> = chart_events::plan::version_items(db, &plan.version_id)?
         .into_iter()
         .map(|item| (item.id, item.procedure_code_id))
@@ -327,7 +326,7 @@ fn load_bookable_plan_items(
 }
 
 fn sent_lab_due_dates(db: &Db, chart_id: &str) -> rusqlite::Result<BTreeMap<String, NaiveDate>> {
-    let mut statement = db.conn().prepare(
+    let mut statement = db.conn().prepare_cached(
         "SELECT item.plan_item_id, MAX(lab_case.due_on) \
          FROM lab_case \
          JOIN lab_case_item item ON item.lab_case_id = lab_case.id \
@@ -346,7 +345,7 @@ fn expired_predetermination_dates(
     chart_id: &str,
     today: NaiveDate,
 ) -> rusqlite::Result<BTreeMap<String, NaiveDate>> {
-    let mut statement = db.conn().prepare(
+    let mut statement = db.conn().prepare_cached(
         "SELECT item.plan_item_id, MAX(predetermination.expires_on) \
          FROM predetermination_item item \
          JOIN predetermination ON predetermination.id = item.predetermination_id \
@@ -367,7 +366,7 @@ fn appointment_type_for_code(
     procedure_code_id: &str,
 ) -> rusqlite::Result<Option<String>> {
     db.conn()
-        .query_row(
+        .prepare_cached(
             "SELECT id \
              FROM appointment_type \
              WHERE procedure_code_id = ?1 \
@@ -375,9 +374,8 @@ fn appointment_type_for_code(
                AND is_hidden = 0 \
              ORDER BY name, id \
              LIMIT 1",
-            params![procedure_code_id, practice_id],
-            |row| row.get(0),
-        )
+        )?
+        .query_row(params![procedure_code_id, practice_id], |row| row.get(0))
         .optional()
 }
 
@@ -413,7 +411,7 @@ fn load_booking_history(db: &Db, chart_id: &str) -> Result<BookingHistory, Comma
 }
 
 fn last_hygienist_on_chart(db: &Db, chart_id: &str) -> rusqlite::Result<Option<String>> {
-    let mut statement = db.conn().prepare(
+    let mut statement = db.conn().prepare_cached(
         "SELECT id FROM appointment \
          WHERE chart_id = ?1 AND status = ?2 \
          ORDER BY starts_local DESC, id DESC",
@@ -434,7 +432,7 @@ fn last_hygienist_on_chart(db: &Db, chart_id: &str) -> rusqlite::Result<Option<S
 
 fn last_radiograph_on_chart(db: &Db, chart_id: &str) -> Result<Option<NaiveDate>, CommandError> {
     let created = chart_events::creating_event_join("created", StreamType::Document, "document.id");
-    let mut statement = db.conn().prepare(&format!(
+    let mut statement = db.conn().prepare_cached(&format!(
         "SELECT document.acquired_on, created.recorded_at \
          FROM document {created} \
          WHERE document.chart_id = ?1 \
@@ -603,15 +601,16 @@ fn summarize(
 pub(crate) fn subject_of(db: &Db, chart_id: &str) -> Result<Subject, CommandError> {
     let (patient_id, person_id, office_id, birth_date): (String, String, String, Option<SqlDate>) =
         db.conn()
-            .query_row(
+            .prepare_cached(
                 "SELECT patient.id, person.id, patient.home_office_id, person.birth_date \
                  FROM chart \
                  JOIN patient ON patient.id = chart.patient_id \
                  JOIN person ON person.id = patient.person_id \
                  WHERE chart.id = ?1",
-                [chart_id],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-            )
+            )?
+            .query_row([chart_id], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            })
             .optional()?
             .ok_or(ClinicalError::UnknownChart)?;
     Ok(Subject {
@@ -718,7 +717,7 @@ fn current_coverage(
     chart_id: &str,
     today: NaiveDate,
 ) -> Result<Vec<SummaryCoverage>, CommandError> {
-    let mut statement = db.conn().prepare(&format!(
+    let mut statement = db.conn().prepare_cached(&format!(
         "SELECT insurance_plan.name, carrier.name, coverage.ordinal, \
                 insurance_plan.annual_max_kind, insurance_plan.annual_max_cents, \
                 insurance_plan.deductible_kind, insurance_plan.deductible_cents, \
@@ -752,8 +751,8 @@ fn current_coverage(
 }
 
 fn recent_perio_exams(db: &Db, chart_id: &str) -> Result<Vec<SummaryPerioExam>, ClinicalError> {
-    let mut statement = db.conn().prepare(&format!(
-        "SELECT exam.id, exam.exam_on FROM perio_exam exam \
+    let mut statement = db.conn().prepare_cached(&format!(
+        "SELECT exam.id, exam.exam_on, exam.stage, exam.grade FROM perio_exam exam \
          {created} \
          WHERE exam.chart_id = ?1 AND exam.status IN ({counted}) \
          ORDER BY exam.exam_on DESC, created.position DESC \
@@ -763,12 +762,27 @@ fn recent_perio_exams(db: &Db, chart_id: &str) -> Result<Vec<SummaryPerioExam>, 
     ))?;
     let exams = statement
         .query_map([chart_id], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, SqlDate>(1)?.0))
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, SqlDate>(1)?.0,
+                row.get::<_, Option<u8>>(2)?,
+                row.get::<_, Option<PerioGrade>>(3)?,
+            ))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut eligible_cache: BTreeMap<NaiveDate, u32> = BTreeMap::new();
     exams
         .into_iter()
-        .map(|(id, exam_on)| perio_stats(db, chart_id, id, exam_on))
+        .map(|(id, exam_on, stage, grade)| {
+            let sites_eligible = if let Some(&cached) = eligible_cache.get(&exam_on) {
+                cached
+            } else {
+                let loaded = perio::sites_eligible(db, chart_id, exam_on)?;
+                eligible_cache.entry(exam_on).or_insert(loaded);
+                loaded
+            };
+            perio_stats(db, id, exam_on, stage, grade, sites_eligible)
+        })
         .collect()
 }
 
@@ -778,30 +792,57 @@ pub(crate) fn bleeding_tenths(bleeding_sites: u32, sites_assessed: u32) -> Optio
 
 fn perio_stats(
     db: &Db,
-    chart_id: &str,
     id: String,
     exam_on: NaiveDate,
+    stage: Option<u8>,
+    grade: Option<PerioGrade>,
+    sites_eligible: u32,
 ) -> Result<SummaryPerioExam, ClinicalError> {
-    let mut statement = db.conn().prepare(&format!(
-        "SELECT tooth, site, depth_mm, bleeding, recession_mm FROM perio_site \
-         WHERE perio_exam_id = ?1 AND {}",
+    let mut statement = db.conn().prepare_cached(&format!(
+        "SELECT tooth, site, depth_mm, bleeding, recession_mm, furcation, plaque, calculus, \
+                CASE WHEN {} THEN 1 ELSE 0 END \
+         FROM perio_site \
+         WHERE perio_exam_id = ?1",
         perio::ASSESSED_SITE
     ))?;
-    let measured = statement
-        .query_map([&id], |row| {
-            Ok((
-                WorstSite {
-                    tooth: row.get(0)?,
-                    site: row.get(1)?,
-                },
-                row.get::<_, Option<u8>>(2)?,
-                row.get::<_, bool>(3)?,
-                row.get::<_, Option<i16>>(4)?,
-            ))
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut measured: Vec<(WorstSite, Option<u8>, bool, Option<i16>)> = Vec::new();
+    let mut furcations: Vec<(WorstSite, u8)> = Vec::new();
+    let mut plaque_sites = 0_u32;
+    let mut calculus_sites = 0_u32;
+    let rows = statement.query_map([&id], |row| {
+        Ok((
+            WorstSite {
+                tooth: row.get(0)?,
+                site: row.get(1)?,
+            },
+            row.get::<_, Option<u8>>(2)?,
+            row.get::<_, bool>(3)?,
+            row.get::<_, Option<i16>>(4)?,
+            row.get::<_, Option<u8>>(5)?,
+            row.get::<_, bool>(6)?,
+            row.get::<_, bool>(7)?,
+            row.get::<_, i64>(8)? != 0,
+        ))
+    })?;
+    for row in rows {
+        let (at, depth, bleeding, recession, furcation, plaque, calculus, assessed) = row?;
+        if assessed {
+            measured.push((at, depth, bleeding, recession));
+        }
+        if let Some(grade) = furcation
+            && grade > 0
+        {
+            furcations.push((at, grade));
+        }
+        if plaque {
+            plaque_sites += 1;
+        }
+        if calculus {
+            calculus_sites += 1;
+        }
+    }
+    furcations.sort_by_key(|(at, _)| (at.tooth, site_order(at.site)));
     let sites_assessed = measured.len() as u32;
-    let sites_eligible = perio::sites_eligible(db, chart_id, exam_on)?;
     let bleeding_sites = measured
         .iter()
         .filter(|(_, _, bleeding, _)| *bleeding)
@@ -824,27 +865,14 @@ fn perio_stats(
         .filter(|(_, grade)| Some(*grade) == worst_mobility)
         .map(|(tooth, _)| *tooth)
         .collect();
-    let furcations = site_furcations(db, &id)?;
     let worst_furcation = furcations.iter().map(|(_, grade)| *grade).max();
     let furcation_sites = furcations
         .iter()
         .filter(|(_, grade)| Some(*grade) == worst_furcation)
         .map(|(at, _)| *at)
         .collect();
-    let (plaque_sites, calculus_sites): (u32, u32) = db.conn().query_row(
-        "SELECT COALESCE(SUM(CASE WHEN plaque = 1 THEN 1 ELSE 0 END), 0), \
-                COALESCE(SUM(CASE WHEN calculus = 1 THEN 1 ELSE 0 END), 0) \
-         FROM perio_site WHERE perio_exam_id = ?1",
-        [&id],
-        |row| Ok((row.get(0)?, row.get(1)?)),
-    )?;
     let plaque_denom = sites_assessed.max(plaque_sites);
     let calculus_denom = sites_assessed.max(calculus_sites);
-    let (stage, grade) = db.conn().query_row(
-        "SELECT stage, grade FROM perio_exam WHERE id = ?1",
-        [&id],
-        |row| Ok((row.get(0)?, row.get(1)?)),
-    )?;
     Ok(SummaryPerioExam {
         id,
         exam_on: date_text(exam_on),
@@ -872,33 +900,12 @@ fn perio_stats(
 
 fn tooth_mobility(db: &Db, exam_id: &str) -> rusqlite::Result<Vec<(u8, u8)>> {
     db.conn()
-        .prepare(
+        .prepare_cached(
             "SELECT tooth, mobility FROM perio_tooth \
              WHERE perio_exam_id = ?1 AND mobility IS NOT NULL AND mobility > 0 ORDER BY tooth",
         )?
         .query_map([exam_id], |row| Ok((row.get(0)?, row.get(1)?)))?
         .collect()
-}
-
-fn site_furcations(db: &Db, exam_id: &str) -> rusqlite::Result<Vec<(WorstSite, u8)>> {
-    let mut found = db
-        .conn()
-        .prepare(
-            "SELECT tooth, site, furcation FROM perio_site \
-             WHERE perio_exam_id = ?1 AND furcation > 0",
-        )?
-        .query_map([exam_id], |row| {
-            Ok((
-                WorstSite {
-                    tooth: row.get(0)?,
-                    site: row.get(1)?,
-                },
-                row.get(2)?,
-            ))
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    found.sort_by_key(|(at, _)| (at.tooth, site_order(at.site)));
-    Ok(found)
 }
 
 fn site_order(site: PerioSite) -> usize {
@@ -959,29 +966,52 @@ pub(crate) fn current_plan_for_provider(
     let zone = local_time::building_zone(db, &subject.office_id)?;
     let mut code_cache: BTreeMap<String, String> = BTreeMap::new();
     let mut description_cache: BTreeMap<String, String> = BTreeMap::new();
+    let mut fee_cache: BTreeMap<(String, NaiveDate), Option<i64>> = BTreeMap::new();
+    let mut shares_cache: BTreeMap<NaiveDate, BTreeMap<String, (Option<PayerAmounts>, Basis)>> =
+        BTreeMap::new();
     for listed in all_listed {
         let item_date = local_time::date_in_zone(zone, listed.recorded_at.0);
-        let fee_cents = fee_catalog::plan_item_fee_cents_for(
-            db,
-            chart_id,
-            effective_provider,
-            &listed.procedure_code_id,
-            &subject.office_id,
-            subject.today,
-            item_date,
-        )?;
+        let fee_key = (listed.procedure_code_id.clone(), item_date);
+        let fee_cents = if let Some(&cached) = fee_cache.get(&fee_key) {
+            cached
+        } else {
+            let loaded = fee_catalog::plan_item_fee_cents_for(
+                db,
+                chart_id,
+                effective_provider,
+                &listed.procedure_code_id,
+                &subject.office_id,
+                subject.today,
+                item_date,
+            )?;
+            fee_cache.entry(fee_key).or_insert(loaded);
+            loaded
+        };
         let completed_on = chart_events::plan::completion_date(db, &listed.id)?;
         let specialist_completion = referrals::plan_item_specialist_completed(db, &listed.id)?;
         let (estimate, estimate_basis, allowed_cents) = if sees_patient {
-            let (amounts, basis, allowed) = match posted_eob(db, &listed.id)? {
+            let completion_procedure = chart_events::plan::completion_procedure_id(db, &listed.id)?;
+            let eob = match completion_procedure.as_deref() {
+                Some(procedure_id) => posted_eob_of(db, procedure_id)?,
+                None => None,
+            };
+            let (amounts, basis, allowed) = match eob {
                 Some((amounts, basis)) => (
                     Some(amounts),
                     basis,
                     fee_cents.map(|fee| fee - amounts.writeoff_cents),
                 ),
                 None if completed_on.is_some() => {
-                    let (amounts, basis) =
-                        completed_figure(db, chart_id, &listed.id, completed_on)?;
+                    let (amounts, basis) = match (completion_procedure.as_deref(), completed_on) {
+                        (Some(procedure_id), Some(service_date)) => claimable_figure_cached(
+                            db,
+                            chart_id,
+                            procedure_id,
+                            service_date,
+                            &mut shares_cache,
+                        )?,
+                        _ => (None, Basis::Unknown(coverage::UnknownReason::NoFee)),
+                    };
                     let allowed = fee_cents
                         .zip(amounts)
                         .map(|(fee, amounts)| fee - amounts.writeoff_cents);
@@ -1099,47 +1129,36 @@ fn phase_fees(items: &[SummaryPlanItem], targets: &[(i64, SqlDate)]) -> Vec<Summ
         .collect()
 }
 
-fn posted_eob(db: &Db, plan_item_id: &str) -> Result<Option<(PayerAmounts, Basis)>, CommandError> {
-    let Some(procedure_id) = chart_events::plan::completion_procedure_id(db, plan_item_id)? else {
-        return Ok(None);
-    };
-    posted_eob_of(db, &procedure_id)
-}
-
 fn posted_eob_of(
     db: &Db,
     procedure_id: &str,
 ) -> Result<Option<(PayerAmounts, Basis)>, CommandError> {
     let found = db
         .conn()
-        .query_row(
-            &format!(
-                "SELECT line.write_off_cents, line.paid_cents, line.patient_cents, carrier.name, \
-                        claim.id, line.open_cents, claim.status \
-                 FROM claim_line line \
-                 JOIN claim ON claim.id = line.claim_id \
-                 JOIN carrier ON carrier.id = claim.carrier_id \
-                 {created} \
-                 WHERE line.procedure_id = ?1 AND line.payer_allowed_cents IS NOT NULL \
-                 ORDER BY created.position DESC LIMIT 1",
-                created =
-                    chart_events::creating_event_join("created", StreamType::Claim, "claim.id"),
-            ),
-            [procedure_id],
-            |row| {
-                Ok((
-                    PayerAmounts {
-                        writeoff_cents: row.get(0)?,
-                        insurer_cents: row.get(1)?,
-                        patient_cents: row.get(2)?,
-                    },
-                    row.get::<_, String>(3)?,
-                    row.get::<_, String>(4)?,
-                    row.get::<_, i64>(5)?,
-                    row.get::<_, String>(6)?,
-                ))
-            },
-        )
+        .prepare_cached(&format!(
+            "SELECT line.write_off_cents, line.paid_cents, line.patient_cents, carrier.name, \
+                    claim.id, line.open_cents, claim.status \
+             FROM claim_line line \
+             JOIN claim ON claim.id = line.claim_id \
+             JOIN carrier ON carrier.id = claim.carrier_id \
+             {created} \
+             WHERE line.procedure_id = ?1 AND line.payer_allowed_cents IS NOT NULL \
+             ORDER BY created.position DESC LIMIT 1",
+            created = chart_events::creating_event_join("created", StreamType::Claim, "claim.id"),
+        ))?
+        .query_row([procedure_id], |row| {
+            Ok((
+                PayerAmounts {
+                    writeoff_cents: row.get(0)?,
+                    insurer_cents: row.get(1)?,
+                    patient_cents: row.get(2)?,
+                },
+                row.get::<_, String>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, i64>(5)?,
+                row.get::<_, String>(6)?,
+            ))
+        })
         .optional()?;
     let Some((amounts, carrier, claim_id, open_cents, status)) = found else {
         return Ok(None);
@@ -1155,19 +1174,34 @@ fn posted_eob_of(
     )))
 }
 
-fn completed_figure(
+fn claimable_figure_cached(
     db: &Db,
     chart_id: &str,
-    plan_item_id: &str,
-    completed_on: Option<NaiveDate>,
+    procedure_id: &str,
+    service_date: NaiveDate,
+    shares_cache: &mut BTreeMap<NaiveDate, BTreeMap<String, (Option<PayerAmounts>, Basis)>>,
 ) -> Result<(Option<PayerAmounts>, Basis), CommandError> {
-    let (Some(procedure_id), Some(service_date)) = (
-        chart_events::plan::completion_procedure_id(db, plan_item_id)?,
-        completed_on,
-    ) else {
-        return Ok((None, Basis::Unknown(coverage::UnknownReason::NoFee)));
-    };
-    claimable_figure(db, chart_id, &procedure_id, service_date)
+    if let Some(frozen) = claims::active_line_figure(db, procedure_id)? {
+        return Ok(frozen);
+    }
+    if !shares_cache.contains_key(&service_date) {
+        let by_proc: BTreeMap<String, (Option<PayerAmounts>, Basis)> =
+            claims::claimable_shares_on(db, chart_id, service_date)?
+                .into_iter()
+                .map(|(claimable, computed)| {
+                    (
+                        claimable.procedure.procedure_id,
+                        coverage::computed_amounts_and_basis(&computed),
+                    )
+                })
+                .collect();
+        shares_cache.entry(service_date).or_insert(by_proc);
+    }
+    Ok(shares_cache
+        .get(&service_date)
+        .and_then(|by_proc| by_proc.get(procedure_id))
+        .cloned()
+        .unwrap_or((None, Basis::Unknown(coverage::UnknownReason::NoFee))))
 }
 
 pub(crate) fn completed_procedure_figure(
@@ -1180,11 +1214,8 @@ pub(crate) fn completed_procedure_figure(
     }
     let service_date: Option<SqlDate> = db
         .conn()
-        .query_row(
-            "SELECT service_date FROM procedure WHERE id = ?1",
-            [procedure_id],
-            |row| row.get(0),
-        )
+        .prepare_cached("SELECT service_date FROM procedure WHERE id = ?1")?
+        .query_row([procedure_id], |row| row.get(0))
         .optional()?;
     match service_date {
         Some(date) => claimable_figure(db, chart_id, procedure_id, date.0),
@@ -1280,11 +1311,16 @@ fn lab_cases(
 ) -> Result<Vec<SummaryLabCase>, CommandError> {
     let ids: Vec<String> = db
         .conn()
-        .prepare("SELECT id FROM lab_case WHERE chart_id = ?1 ORDER BY due_on, id")?
+        .prepare_cached("SELECT id FROM lab_case WHERE chart_id = ?1 ORDER BY due_on, id")?
         .query_map([chart_id], |row| row.get(0))?
         .collect::<rusqlite::Result<_>>()?;
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let upcoming_visits = lists::upcoming_chart_visits(db, chart_id)?;
+    let zone = local_time::building_zone(db, &subject.office_id)?;
     ids.iter()
-        .map(|id| summary_lab_case(db, id, subject, sight))
+        .map(|id| summary_lab_case(db, id, subject, sight, zone, &upcoming_visits))
         .collect()
 }
 
@@ -1293,23 +1329,29 @@ fn summary_lab_case(
     lab_case_id: &str,
     subject: &Subject,
     sight: &ScheduleSight,
+    zone: Tz,
+    upcoming_visits: &[lists::NextVisit],
 ) -> Result<SummaryLabCase, CommandError> {
     let case = crate::lab_cases::load_lab_case(db, lab_case_id)?
         .ok_or(rusqlite::Error::QueryReturnedNoRows)?;
     let state = crate::lab_cases::read_state(&case)?;
-    let (lab_name, provider_name): (String, String) = db.conn().query_row(
-        "SELECT lab.name, provider.name FROM lab, provider WHERE lab.id = ?1 AND provider.id = ?2",
-        params![case.lab_id, case.provider_id],
-        |row| Ok((row.get(0)?, row.get(1)?)),
-    )?;
+    let (lab_name, provider_name): (String, String) = db
+        .conn()
+        .prepare_cached(
+            "SELECT lab.name, provider.name FROM lab, provider WHERE lab.id = ?1 AND provider.id = ?2",
+        )?
+        .query_row(params![case.lab_id, case.provider_id], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })?;
     let (visit_date, visit_date_withheld) =
         delivery_visit(db, case.appointment_id.as_deref(), sight)?;
-    let seat_visits = lists::upcoming_chart_visits(db, &case.chart_id)?
-        .into_iter()
+    let seat_visits = upcoming_visits
+        .iter()
         .filter(|visit| {
             sight.offices().contains(&visit.office_id)
                 && case.try_in_appointment_id.as_deref() != Some(visit.appointment_id.as_str())
         })
+        .cloned()
         .collect();
     let items = case
         .plan_item_ids
@@ -1321,7 +1363,7 @@ fn summary_lab_case(
             })
         })
         .collect::<rusqlite::Result<_>>()?;
-    let fee_cents = lab_case_fee_cents(db, &case.chart_id, subject, &case.plan_item_ids)?;
+    let fee_cents = lab_case_fee_cents(db, &case.chart_id, subject, zone, &case.plan_item_ids)?;
     let margin_cents = fee_cents
         .zip(case.invoice_cents)
         .map(|(fee, cost)| fee - cost);
@@ -1358,6 +1400,7 @@ fn lab_case_fee_cents(
     db: &Db,
     chart_id: &str,
     subject: &Subject,
+    zone: Tz,
     plan_item_ids: &[String],
 ) -> Result<Option<i64>, CommandError> {
     if plan_item_ids.is_empty() {
@@ -1368,7 +1411,7 @@ fn lab_case_fee_cents(
         let code_id = chart_events::plan::item_procedure_code_id(db, plan_item_id)?
             .ok_or(rusqlite::Error::QueryReturnedNoRows)?;
         let recorded_at = chart_events::plan::item_recorded_at(db, plan_item_id)?;
-        let item_date = local_time::local_date_at(db, &subject.office_id, recorded_at.0)?;
+        let item_date = local_time::date_in_zone(zone, recorded_at.0);
         let Some(item_fee) = fee_catalog::plan_item_fee_cents(
             db,
             chart_id,
@@ -1393,8 +1436,10 @@ fn delivery_visit(
     let visit: Option<(String, String)> = match appointment_id {
         Some(appointment_id) => db
             .conn()
-            .query_row(
+            .prepare_cached(
                 "SELECT starts_local, office_id FROM appointment WHERE id = ?1 AND status <> ?2",
+            )?
+            .query_row(
                 params![appointment_id, AppointmentStatus::Cancelled.as_str()],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
@@ -1437,7 +1482,7 @@ fn conditions(
     chart_id: &str,
     office_id: &str,
 ) -> Result<Vec<SummaryCondition>, CommandError> {
-    let mut statement = db.conn().prepare(&format!(
+    let mut statement = db.conn().prepare_cached(&format!(
         "SELECT problem.name, created.recorded_at FROM problem \
          {created} \
          WHERE problem.chart_id = ?1 AND problem.status = ?2 \
@@ -1449,12 +1494,15 @@ fn conditions(
             Ok((row.get::<_, String>(0)?, row.get::<_, SqlInstant>(1)?))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    rows.into_iter()
-        .map(|(name, recorded_at)| {
-            Ok(SummaryCondition {
-                name,
-                recorded_on: local_time::local_date_at(db, office_id, recorded_at.0)?,
-            })
+    if rows.is_empty() {
+        return Ok(Vec::new());
+    }
+    let zone = local_time::building_zone(db, office_id)?;
+    Ok(rows
+        .into_iter()
+        .map(|(name, recorded_at)| SummaryCondition {
+            name,
+            recorded_on: local_time::date_in_zone(zone, recorded_at.0),
         })
-        .collect()
+        .collect())
 }

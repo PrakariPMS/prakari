@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use chrono::NaiveDate;
 use rusqlite::{OptionalExtension, params};
@@ -40,6 +40,64 @@ fn canonical_person_expr(column: &str) -> String {
              WHERE src_p.person_id = {column}), \
             {column})"
     )
+}
+
+fn canonical_person_source_ids(db: &Db, person_id: &str) -> rusqlite::Result<Vec<String>> {
+    let mut patient_stmt = db
+        .conn()
+        .prepare_cached("SELECT id, merged_into_patient_id FROM patient WHERE person_id = ?1")?;
+    let patient_row: Option<(String, Option<String>)> = patient_stmt
+        .query_row([person_id], |row| Ok((row.get(0)?, row.get(1)?)))
+        .optional()?;
+    let Some((patient_id, merged_into_patient_id)) = patient_row else {
+        return Ok(vec![person_id.to_string()]);
+    };
+    let mut source_ids = Vec::new();
+    if merged_into_patient_id.is_none() {
+        source_ids.push(person_id.to_string());
+    }
+    let mut merged_stmt = db
+        .conn()
+        .prepare_cached("SELECT person_id FROM patient WHERE merged_into_patient_id = ?1")?;
+    let merged_rows = merged_stmt.query_map([&patient_id], |row| row.get::<_, String>(0))?;
+    for merged_person_id in merged_rows {
+        source_ids.push(merged_person_id?);
+    }
+    Ok(source_ids)
+}
+
+fn canonical_person_source_ids_json(db: &Db, person_id: &str) -> rusqlite::Result<Option<String>> {
+    let source_ids = canonical_person_source_ids(db, person_id)?;
+    if source_ids.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(crate::db::to_json(&source_ids)?))
+}
+
+fn canonical_person_source_map(
+    db: &Db,
+    target_person_ids: &[&str],
+) -> rusqlite::Result<HashMap<String, String>> {
+    if target_person_ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let targets_json = crate::db::to_json(target_person_ids)?;
+    let rows = db.query_cached_all(
+        "SELECT t.value AS target_person_id, t.value AS source_person_id \
+         FROM json_each(?1) t \
+         WHERE NOT EXISTS ( \
+             SELECT 1 FROM patient p \
+             WHERE p.person_id = t.value AND p.merged_into_patient_id IS NOT NULL \
+         ) \
+         UNION ALL \
+         SELECT target_p.person_id AS target_person_id, src_p.person_id AS source_person_id \
+         FROM json_each(?1) t \
+         JOIN patient target_p ON target_p.person_id = t.value \
+         JOIN patient src_p ON src_p.merged_into_patient_id = target_p.id",
+        [targets_json],
+        |row| Ok((row.get::<_, String>(1)?, row.get::<_, String>(0)?)),
+    )?;
+    Ok(rows.into_iter().collect())
 }
 pub(crate) const ACCOUNTS_RECEIVABLE: &str = "accounts_receivable";
 const UNDEPOSITED_FUNDS: &str = "undeposited_funds";
@@ -523,7 +581,7 @@ pub fn family_balances(
 
 fn balances_by_family(db: &Db, practice_id: &str) -> rusqlite::Result<Vec<FamilyBalance>> {
     let person = canonical_person_expr("line.responsible_person_id");
-    let mut statement = db.conn().prepare(&format!(
+    let mut statement = db.conn().prepare_cached(&format!(
         "SELECT {person}, SUM(line.debit_cents) - SUM(line.credit_cents) \
          FROM journal_line line \
          JOIN account ON account.id = line.account_id \
@@ -932,31 +990,30 @@ impl StoredReceipt {
 }
 
 fn load_receipt(db: &Db, receipt_id: &str) -> rusqlite::Result<Option<StoredReceipt>> {
-    db.conn()
-        .query_row(
-            "SELECT office_id, payer_person_id, amount_cents, \
-                    (SELECT COALESCE(SUM(amount_cents), 0) FROM allocation \
-                     WHERE receipt_id = receipt.id AND reversed_by_command_id IS NULL), \
-                    (SELECT COALESCE(SUM(amount_cents), 0) FROM refund WHERE receipt_id = receipt.id), \
-                    (SELECT COALESCE(SUM(amount_cents), 0) FROM allocation \
-                     WHERE receipt_id = receipt.id AND reversed_by_command_id IS NULL \
-                       AND command_id <> receipt.command_id), \
-                    EXISTS (SELECT 1 FROM journal_entry \
-                            WHERE command_id = receipt.command_id AND state = ?2) \
-             FROM receipt WHERE id = ?1",
-            params![receipt_id, EntryState::Reversed.as_str()],
-            |row| {
-                Ok(StoredReceipt {
-                    office_id: row.get(0)?,
-                    payer_person_id: row.get(1)?,
-                    amount_cents: row.get(2)?,
-                    allocated_cents: row.get(3)?,
-                    refunded_cents: row.get(4)?,
-                    later_live_applied_cents: row.get(5)?,
-                    entry_reversed: row.get(6)?,
-                })
-            },
-        )
+    let mut statement = db.conn().prepare_cached(
+        "SELECT office_id, payer_person_id, amount_cents, \
+                (SELECT COALESCE(SUM(amount_cents), 0) FROM allocation \
+                 WHERE receipt_id = receipt.id AND reversed_by_command_id IS NULL), \
+                (SELECT COALESCE(SUM(amount_cents), 0) FROM refund WHERE receipt_id = receipt.id), \
+                (SELECT COALESCE(SUM(amount_cents), 0) FROM allocation \
+                 WHERE receipt_id = receipt.id AND reversed_by_command_id IS NULL \
+                   AND command_id <> receipt.command_id), \
+                EXISTS (SELECT 1 FROM journal_entry \
+                        WHERE command_id = receipt.command_id AND state = ?2) \
+         FROM receipt WHERE id = ?1",
+    )?;
+    statement
+        .query_row(params![receipt_id, EntryState::Reversed.as_str()], |row| {
+            Ok(StoredReceipt {
+                office_id: row.get(0)?,
+                payer_person_id: row.get(1)?,
+                amount_cents: row.get(2)?,
+                allocated_cents: row.get(3)?,
+                refunded_cents: row.get(4)?,
+                later_live_applied_cents: row.get(5)?,
+                entry_reversed: row.get(6)?,
+            })
+        })
         .optional()
 }
 
@@ -1550,7 +1607,7 @@ fn responsible_persons_of_charges(
     db: &Db,
     entries: &[(String, i64)],
 ) -> rusqlite::Result<BTreeSet<String>> {
-    let mut statement = db.conn().prepare(&format!(
+    let mut statement = db.conn().prepare_cached(&format!(
         "SELECT DISTINCT line.responsible_person_id FROM journal_line line \
          JOIN account ON account.id = line.account_id AND account.role = '{ACCOUNTS_RECEIVABLE}' \
          WHERE line.procedure_id = ?1 AND line.responsible_person_id IS NOT NULL"
@@ -1619,7 +1676,7 @@ fn receipts_with_credit_oldest_first(
     db: &Db,
     person_id: &str,
 ) -> rusqlite::Result<Vec<(String, i64)>> {
-    let mut statement = db.conn().prepare(
+    let mut statement = db.conn().prepare_cached(
         "SELECT receipt.id FROM receipt \
          JOIN journal_entry entry ON entry.command_id = receipt.command_id \
          WHERE receipt.payer_kind = ?1 AND receipt.payer_person_id = ?2 \
@@ -1660,7 +1717,11 @@ fn payer_reserves_for_procedures(
 ) -> rusqlite::Result<BTreeMap<String, PayerReserve>> {
     let mut reserves = BTreeMap::new();
     let mut unclaimed_days: BTreeSet<(String, NaiveDate)> = BTreeSet::new();
+    let mut open_by_procedure: HashMap<&str, i64> = HashMap::with_capacity(entries.len());
     for entry in entries {
+        open_by_procedure
+            .entry(entry.procedure_id)
+            .or_insert(entry.open_cents);
         if let Some(line) = entry.line {
             let reserve = claim_line_reserve(db, line, entry.open_cents)?;
             reserves.insert(entry.procedure_id.to_string(), reserve);
@@ -1678,11 +1739,7 @@ fn payer_reserves_for_procedures(
         for (claimable, computed) in claims::claimable_year_shares(db, &chart_id, service_date)? {
             shared_days.insert((chart_id.clone(), claimable.service_date));
             let procedure_id = &claimable.procedure.procedure_id;
-            let Some(open) = entries
-                .iter()
-                .find(|entry| entry.procedure_id == procedure_id)
-                .map(|entry| entry.open_cents)
-            else {
+            let Some(&open) = open_by_procedure.get(procedure_id.as_str()) else {
                 continue;
             };
             let (amounts, basis) = coverage::computed_amounts_and_basis(&computed);
@@ -1748,34 +1805,39 @@ fn procedure_chart_and_date(
     db: &Db,
     procedure_id: &str,
 ) -> rusqlite::Result<Option<(String, NaiveDate)>> {
-    db.conn()
-        .query_row(
-            "SELECT chart_id, service_date FROM procedure WHERE id = ?1",
-            [procedure_id],
-            |row| Ok((row.get(0)?, row.get::<_, SqlDate>(1)?.0)),
-        )
+    let mut statement = db
+        .conn()
+        .prepare_cached("SELECT chart_id, service_date FROM procedure WHERE id = ?1")?;
+    statement
+        .query_row([procedure_id], |row| {
+            Ok((row.get(0)?, row.get::<_, SqlDate>(1)?.0))
+        })
         .optional()
 }
 
 fn standing_carrier_allocated_cents(db: &Db, procedure_id: &str) -> rusqlite::Result<i64> {
-    db.conn().query_row(
+    let mut statement = db.conn().prepare_cached(
         "SELECT COALESCE(SUM(allocation.amount_cents), 0) \
          FROM allocation \
          JOIN receipt ON receipt.id = allocation.receipt_id AND receipt.payer_kind = ?2 \
          JOIN journal_entry entry ON entry.command_id = allocation.command_id AND entry.state = ?3 \
          WHERE allocation.procedure_id = ?1 AND allocation.reversed_by_command_id IS NULL",
+    )?;
+    statement.query_row(
         params![procedure_id, CARRIER_PAYER, EntryState::Standing.as_str()],
         |row| row.get(0),
     )
 }
 
 fn standing_write_off_on_procedure(db: &Db, procedure_id: &str) -> rusqlite::Result<i64> {
-    db.conn().query_row(
+    let mut statement = db.conn().prepare_cached(
         "SELECT COALESCE(SUM(line.debit_cents), 0) \
          FROM journal_line line \
          JOIN journal_entry entry ON entry.id = line.entry_id AND entry.state = ?2 \
          JOIN account ON account.id = line.account_id AND account.role = ?3 \
          WHERE line.procedure_id = ?1",
+    )?;
+    statement.query_row(
         params![
             procedure_id,
             EntryState::Standing.as_str(),
@@ -1786,7 +1848,7 @@ fn standing_write_off_on_procedure(db: &Db, procedure_id: &str) -> rusqlite::Res
 }
 
 fn charged_procedures_oldest_first(db: &Db, patient_id: &str) -> rusqlite::Result<Vec<String>> {
-    let mut statement = db.conn().prepare(&format!(
+    let mut statement = db.conn().prepare_cached(&format!(
         "SELECT line.procedure_id FROM journal_line line \
          JOIN account ON account.id = line.account_id AND account.role = '{ACCOUNTS_RECEIVABLE}' \
          JOIN journal_entry entry ON entry.id = line.entry_id \
@@ -2098,31 +2160,29 @@ fn build_family_statement(
 }
 
 fn person_display_name(db: &Db, person_id: &str) -> rusqlite::Result<String> {
-    db.conn().query_row(
-        "SELECT first_name, last_name FROM person WHERE id = ?1",
-        [person_id],
-        |row| {
-            Ok(crate::patients::display_name(
-                &row.get::<_, String>(0)?,
-                &row.get::<_, String>(1)?,
-            ))
-        },
-    )
+    let mut statement = db
+        .conn()
+        .prepare_cached("SELECT first_name, last_name FROM person WHERE id = ?1")?;
+    statement.query_row([person_id], |row| {
+        Ok(crate::patients::display_name(
+            &row.get::<_, String>(0)?,
+            &row.get::<_, String>(1)?,
+        ))
+    })
 }
 
 fn patient_display_name(db: &Db, patient_id: &str) -> rusqlite::Result<String> {
-    db.conn().query_row(
+    let mut statement = db.conn().prepare_cached(
         "SELECT person.first_name, person.last_name FROM patient \
          JOIN person ON person.id = patient.person_id \
          WHERE patient.id = ?1",
-        [patient_id],
-        |row| {
-            Ok(crate::patients::display_name(
-                &row.get::<_, String>(0)?,
-                &row.get::<_, String>(1)?,
-            ))
-        },
-    )
+    )?;
+    statement.query_row([patient_id], |row| {
+        Ok(crate::patients::display_name(
+            &row.get::<_, String>(0)?,
+            &row.get::<_, String>(1)?,
+        ))
+    })
 }
 
 fn statement_row_description(row: &LedgerRow) -> String {
@@ -2446,13 +2506,14 @@ fn stronger_basis(current: Option<Basis>, next: Basis) -> Option<Basis> {
 }
 
 fn has_closed_claim(db: &Db, procedure_id: &str) -> rusqlite::Result<bool> {
-    db.conn().query_row(
+    let mut statement = db.conn().prepare_cached(
         "SELECT EXISTS ( \
              SELECT 1 FROM claim_line line JOIN claim ON claim.id = line.claim_id \
              WHERE line.procedure_id = ?1 AND claim.status = ?2)",
-        params![procedure_id, ClaimState::Closed.as_str()],
-        |row| row.get(0),
-    )
+    )?;
+    statement.query_row(params![procedure_id, ClaimState::Closed.as_str()], |row| {
+        row.get(0)
+    })
 }
 
 pub(crate) fn responsible_person_expr(patient_alias: &str) -> String {
@@ -2464,15 +2525,12 @@ pub(crate) fn responsible_person_expr(patient_alias: &str) -> String {
 }
 
 fn responsible_person(db: &Db, patient_id: &str) -> rusqlite::Result<Option<String>> {
-    db.conn()
-        .query_row(
-            &format!(
-                "SELECT {} FROM patient WHERE id = ?1",
-                responsible_person_expr("patient")
-            ),
-            [patient_id],
-            |row| row.get(0),
-        )
+    let mut statement = db.conn().prepare_cached(&format!(
+        "SELECT {} FROM patient WHERE id = ?1",
+        responsible_person_expr("patient")
+    ))?;
+    statement
+        .query_row([patient_id], |row| row.get(0))
         .optional()
 }
 
@@ -2484,41 +2542,80 @@ pub(crate) fn balance_cents_by_patient(
         return Ok(BTreeMap::new());
     }
     let ids_json = crate::db::to_json(patient_ids)?;
-    let person = canonical_person_expr("line.responsible_person_id");
-    let rows = db.query_cached_all(
+    let patient_responsibles: Vec<(String, String)> = db.query_cached_all(
         &format!(
-            "SELECT patient.id, CAST(COALESCE(( \
-                SELECT SUM(line.debit_cents) - SUM(line.credit_cents) \
-                FROM journal_line line \
-                JOIN account ON account.id = line.account_id AND account.role = '{ACCOUNTS_RECEIVABLE}' \
-                JOIN chart ON chart.id = line.chart_id AND chart.role IN ('{OFFICE_CHART_ROLE}', '{MERGED_CHART_ROLE}') \
-                WHERE {person} = {responsible} \
-             ), 0) AS INTEGER) AS day_book_balance \
+            "SELECT patient.id, {responsible} \
              FROM patient WHERE patient.id IN (SELECT value FROM json_each(?1))",
             responsible = responsible_person_expr("patient"),
         ),
         [ids_json],
-        |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)),
+        |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
     )?;
-    Ok(rows.into_iter().collect())
+    if patient_responsibles.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let distinct_targets: Vec<&str> = patient_responsibles
+        .iter()
+        .map(|(_, responsible)| responsible.as_str())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let source_to_target = canonical_person_source_map(db, &distinct_targets)?;
+    let mut balance_by_target: HashMap<&str, i64> = HashMap::new();
+    if !source_to_target.is_empty() {
+        let source_ids: Vec<&str> = source_to_target.keys().map(String::as_str).collect();
+        let source_ids_json = crate::db::to_json(&source_ids)?;
+        let rows: Vec<(String, i64)> = db.query_cached_all(
+            &format!(
+                "SELECT line.responsible_person_id, SUM(line.debit_cents) - SUM(line.credit_cents) \
+                 FROM journal_line line \
+                 JOIN account ON account.id = line.account_id AND account.role = '{ACCOUNTS_RECEIVABLE}' \
+                 JOIN chart ON chart.id = line.chart_id AND chart.role IN ('{OFFICE_CHART_ROLE}', '{MERGED_CHART_ROLE}') \
+                 WHERE line.responsible_person_id IN (SELECT value FROM json_each(?1)) \
+                 GROUP BY line.responsible_person_id"
+            ),
+            [source_ids_json],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)),
+        )?;
+        for (source_person_id, cents) in rows {
+            if let Some(target_person_id) = source_to_target.get(&source_person_id) {
+                *balance_by_target
+                    .entry(target_person_id.as_str())
+                    .or_default() += cents;
+            }
+        }
+    }
+    Ok(patient_responsibles
+        .into_iter()
+        .map(|(patient_id, responsible)| {
+            let cents = balance_by_target
+                .get(responsible.as_str())
+                .copied()
+                .unwrap_or(0);
+            (patient_id, cents)
+        })
+        .collect())
 }
 
 fn receivable_by_procedure(
     db: &Db,
     person_id: &str,
 ) -> rusqlite::Result<Vec<(Option<String>, i64)>> {
-    let person = canonical_person_expr("line.responsible_person_id");
-    let mut statement = db.conn().prepare(&format!(
-        "SELECT line.procedure_id, SUM(line.debit_cents) - SUM(line.credit_cents) \
-         FROM journal_line line \
-         JOIN account ON account.id = line.account_id AND account.role = '{ACCOUNTS_RECEIVABLE}' \
-         JOIN chart ON chart.id = line.chart_id AND chart.role IN ('{OFFICE_CHART_ROLE}', '{MERGED_CHART_ROLE}') \
-         WHERE {person} = ?1 \
-         GROUP BY line.procedure_id"
-    ))?;
-    statement
-        .query_map([person_id], |row| Ok((row.get(0)?, row.get(1)?)))?
-        .collect()
+    let Some(person_ids_json) = canonical_person_source_ids_json(db, person_id)? else {
+        return Ok(Vec::new());
+    };
+    db.query_cached_all(
+        &format!(
+            "SELECT line.procedure_id, SUM(line.debit_cents) - SUM(line.credit_cents) \
+             FROM journal_line line \
+             JOIN account ON account.id = line.account_id AND account.role = '{ACCOUNTS_RECEIVABLE}' \
+             JOIN chart ON chart.id = line.chart_id AND chart.role IN ('{OFFICE_CHART_ROLE}', '{MERGED_CHART_ROLE}') \
+             WHERE line.responsible_person_id IN (SELECT value FROM json_each(?1)) \
+             GROUP BY line.procedure_id"
+        ),
+        [person_ids_json],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )
 }
 
 struct RawReceivable {
@@ -2567,8 +2664,40 @@ fn raw_open_receivables(
     person_id: Option<&str>,
     through: Option<NaiveDate>,
 ) -> rusqlite::Result<Vec<RawReceivable>> {
+    if let Some(target_person_id) = person_id {
+        let Some(person_ids_json) = canonical_person_source_ids_json(db, target_person_id)? else {
+            return Ok(Vec::new());
+        };
+        let mut statement = db.conn().prepare_cached(&format!(
+            "SELECT chart.patient_id, line.procedure_id, line.office_id, \
+                    COALESCE(procedure.service_date, MIN(entry.occurred_on)), \
+                    SUM(line.debit_cents) - SUM(line.credit_cents) \
+             FROM journal_line line \
+             JOIN journal_entry entry ON entry.id = line.entry_id \
+             JOIN account ON account.id = line.account_id AND account.role = '{ACCOUNTS_RECEIVABLE}' \
+             JOIN chart ON chart.id = line.chart_id AND chart.role IN ('{OFFICE_CHART_ROLE}', '{MERGED_CHART_ROLE}') \
+             LEFT JOIN procedure ON procedure.id = line.procedure_id \
+             WHERE line.responsible_person_id IN (SELECT value FROM json_each(?1)) \
+               AND (?2 IS NULL OR entry.occurred_on <= ?2) \
+             GROUP BY chart.patient_id, line.procedure_id, line.office_id \
+             HAVING SUM(line.debit_cents) - SUM(line.credit_cents) <> 0 \
+             ORDER BY chart.patient_id, line.procedure_id, line.office_id"
+        ))?;
+        return statement
+            .query_map(params![person_ids_json, through.map(SqlDate)], |row| {
+                Ok(RawReceivable {
+                    responsible_person_id: target_person_id.to_string(),
+                    patient_id: row.get(0)?,
+                    procedure_id: row.get(1)?,
+                    office_id: row.get(2)?,
+                    aged_from: row.get::<_, SqlDate>(3)?.0,
+                    receivable_cents: row.get(4)?,
+                })
+            })?
+            .collect();
+    }
     let person = canonical_person_expr("line.responsible_person_id");
-    let mut statement = db.conn().prepare(&format!(
+    let mut statement = db.conn().prepare_cached(&format!(
         "SELECT {person}, chart.patient_id, line.procedure_id, line.office_id, \
                 COALESCE(procedure.service_date, MIN(entry.occurred_on)), \
                 SUM(line.debit_cents) - SUM(line.credit_cents) \
@@ -2578,14 +2707,13 @@ fn raw_open_receivables(
          JOIN chart ON chart.id = line.chart_id AND chart.role IN ('{OFFICE_CHART_ROLE}', '{MERGED_CHART_ROLE}') \
          LEFT JOIN procedure ON procedure.id = line.procedure_id \
          WHERE line.responsible_person_id IS NOT NULL \
-           AND (?1 IS NULL OR {person} = ?1) \
-           AND (?2 IS NULL OR entry.occurred_on <= ?2) \
+           AND (?1 IS NULL OR entry.occurred_on <= ?1) \
          GROUP BY {person}, chart.patient_id, line.procedure_id, line.office_id \
          HAVING SUM(line.debit_cents) - SUM(line.credit_cents) <> 0 \
          ORDER BY {person}, chart.patient_id, line.procedure_id, line.office_id"
     ))?;
     statement
-        .query_map(params![person_id, through.map(SqlDate)], |row| {
+        .query_map(params![through.map(SqlDate)], |row| {
             Ok(RawReceivable {
                 responsible_person_id: row.get(0)?,
                 patient_id: row.get(1)?,
@@ -2598,8 +2726,12 @@ fn raw_open_receivables(
         .collect()
 }
 
-fn active_claim_lines(db: &Db) -> rusqlite::Result<Vec<ActiveClaimLine>> {
-    let mut statement = db.conn().prepare(&format!(
+fn active_claim_lines(db: &Db, procedure_ids: &[&str]) -> rusqlite::Result<Vec<ActiveClaimLine>> {
+    if procedure_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let procedure_ids_json = crate::db::to_json(procedure_ids)?;
+    let mut statement = db.conn().prepare_cached(&format!(
         "SELECT claim.id, claim.submitted_at, claim.status, claim.follows_claim_id, \
                 claim.next_coverage_id, line.procedure_id, line.open_cents, line.fee_cents, \
                 line.allowed_cents, line.expected_cents, procedure.provider_id, \
@@ -2610,17 +2742,18 @@ fn active_claim_lines(db: &Db) -> rusqlite::Result<Vec<ActiveClaimLine>> {
                             AND ipofs.office_id = procedure.office_id), \
                          plan.allowed_fee_schedule_id), \
                 plan.plan_kind = 'dhmo' \
-         FROM claim \
-         JOIN claim_line line ON line.claim_id = claim.id \
+         FROM claim_line line \
+         JOIN claim ON claim.id = line.claim_id \
          JOIN procedure ON procedure.id = line.procedure_id \
          JOIN coverage ON coverage.id = claim.coverage_id \
          JOIN insurance_plan plan ON plan.id = coverage.insurance_plan_id \
-         WHERE claim.status IN ({active}) \
+         WHERE line.procedure_id IN (SELECT value FROM json_each(?1)) \
+           AND claim.status IN ({active}) \
          ORDER BY claim.submitted_at, claim.id, line.line_number",
         active = ClaimState::sql_list(ClaimState::is_active)
     ))?;
     let rows = statement
-        .query_map([], |row| {
+        .query_map([procedure_ids_json], |row| {
             Ok((
                 ActiveClaimLine {
                     claim: PendingClaim {
@@ -2645,19 +2778,30 @@ fn active_claim_lines(db: &Db) -> rusqlite::Result<Vec<ActiveClaimLine>> {
             ))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut network_cache: HashMap<(String, String), bool> = HashMap::new();
     rows.into_iter()
         .map(|(mut line, provider_id, plan_id, allowed_schedule)| {
             if line.is_dhmo {
                 line.in_network = true;
                 line.out_of_network_basis = false;
+            } else if allowed_schedule.is_none() {
+                line.in_network = false;
+                line.out_of_network_basis = false;
             } else {
-                line.in_network = crate::fee_catalog::provider_is_in_network(
-                    db,
-                    &provider_id,
-                    &plan_id,
-                    allowed_schedule.as_deref(),
-                )?;
-                line.out_of_network_basis = !line.in_network && allowed_schedule.is_some();
+                let key = (provider_id, plan_id);
+                let in_network = if let Some(&cached) = network_cache.get(&key) {
+                    cached
+                } else {
+                    let computed = crate::fee_catalog::provider_is_in_network(
+                        db,
+                        &key.0,
+                        &key.1,
+                        allowed_schedule.as_deref(),
+                    )?;
+                    *network_cache.entry(key).or_insert(computed)
+                };
+                line.in_network = in_network;
+                line.out_of_network_basis = !in_network;
             }
             Ok(line)
         })
@@ -2793,10 +2937,24 @@ fn split_receivables(
     person_id: Option<&str>,
     through: Option<NaiveDate>,
 ) -> rusqlite::Result<SplitReceivables> {
-    let claim_lines = active_claim_lines(db)?;
+    let raw_rows = raw_open_receivables(db, person_id, through)?;
+    if raw_rows.is_empty() {
+        return Ok(SplitReceivables {
+            items: Vec::new(),
+            claims: Vec::new(),
+        });
+    }
+    let positive_procedure_ids: Vec<&str> = raw_rows
+        .iter()
+        .filter(|raw| raw.receivable_cents > 0)
+        .filter_map(|raw| raw.procedure_id.as_deref())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let claim_lines = active_claim_lines(db, &positive_procedure_ids)?;
     let by_procedure = first_claim_by_procedure(&claim_lines);
-    let mut rows = Vec::new();
-    for raw in raw_open_receivables(db, person_id, through)? {
+    let mut rows = Vec::with_capacity(raw_rows.len());
+    for raw in raw_rows {
         let claim_index = claim_index_of(&raw, &by_procedure);
         let reserving = reserving_of(db, &raw, claim_index.map(|index| &claim_lines[index]))?;
         rows.push(Classified {
@@ -2903,33 +3061,33 @@ fn claim_and_earlier(db: &Db, claim_id: &str) -> rusqlite::Result<Vec<String>> {
 }
 
 fn follows_claim(db: &Db, claim_id: &str) -> rusqlite::Result<Option<String>> {
-    db.conn()
-        .query_row(
-            "SELECT follows_claim_id FROM claim WHERE id = ?1",
-            [claim_id],
-            |row| row.get(0),
-        )
+    let mut statement = db
+        .conn()
+        .prepare_cached("SELECT follows_claim_id FROM claim WHERE id = ?1")?;
+    statement
+        .query_row([claim_id], |row| row.get(0))
         .optional()
         .map(Option::flatten)
 }
 
 fn stated_write_off(db: &Db, claim_id: &str, procedure_id: &str) -> rusqlite::Result<Option<i64>> {
-    db.conn()
-        .query_row(
-            "SELECT write_off_cents FROM claim_line \
-             WHERE claim_id = ?1 AND procedure_id = ?2 AND payer_allowed_cents IS NOT NULL",
-            [claim_id, procedure_id],
-            |row| row.get(0),
-        )
+    let mut statement = db.conn().prepare_cached(
+        "SELECT write_off_cents FROM claim_line \
+         WHERE claim_id = ?1 AND procedure_id = ?2 AND payer_allowed_cents IS NOT NULL",
+    )?;
+    statement
+        .query_row([claim_id, procedure_id], |row| row.get(0))
         .optional()
 }
 
 fn standing_write_off_debit(db: &Db, procedure_id: &str, claim_id: &str) -> rusqlite::Result<i64> {
-    db.conn().query_row(
+    let mut statement = db.conn().prepare_cached(
         "SELECT COALESCE(SUM(line.debit_cents), 0) FROM journal_line line \
          JOIN journal_entry entry ON entry.id = line.entry_id AND entry.state = ?3 \
          JOIN account ON account.id = line.account_id AND account.role = ?4 \
          WHERE line.procedure_id = ?1 AND line.claim_id = ?2",
+    )?;
+    statement.query_row(
         params![
             procedure_id,
             claim_id,
@@ -2956,16 +3114,19 @@ fn patient_credit_cents_through(
     person_id: &str,
     through: Option<NaiveDate>,
 ) -> rusqlite::Result<i64> {
-    let person = canonical_person_expr("line.responsible_person_id");
-    db.conn().query_row(
-        &format!(
-            "SELECT COALESCE(SUM(line.credit_cents) - SUM(line.debit_cents), 0) FROM journal_line line \
-             JOIN journal_entry entry ON entry.id = line.entry_id \
-             JOIN account ON account.id = line.account_id AND account.role = ?1 \
-             WHERE {person} = ?2 \
-               AND (?3 IS NULL OR entry.occurred_on <= ?3)"
-        ),
-        params![PATIENT_CREDIT, person_id, through.map(SqlDate)],
+    let Some(person_ids_json) = canonical_person_source_ids_json(db, person_id)? else {
+        return Ok(0);
+    };
+    let mut statement = db.conn().prepare_cached(
+        "SELECT COALESCE(SUM(line.credit_cents) - SUM(line.debit_cents), 0) \
+         FROM journal_line line \
+         JOIN journal_entry entry ON entry.id = line.entry_id \
+         JOIN account ON account.id = line.account_id AND account.role = ?1 \
+         WHERE line.responsible_person_id IN (SELECT value FROM json_each(?2)) \
+           AND (?3 IS NULL OR entry.occurred_on <= ?3)",
+    )?;
+    statement.query_row(
+        params![PATIENT_CREDIT, person_ids_json, through.map(SqlDate)],
         |row| row.get(0),
     )
 }
@@ -2975,24 +3136,23 @@ pub(crate) fn paid_by_person_since_cents(
     person_id: &str,
     since: NaiveDate,
 ) -> rusqlite::Result<i64> {
-    let payer = canonical_person_expr("receipt.payer_person_id");
-    db.conn().query_row(
-        &format!(
-            "SELECT COALESCE(SUM( \
-                 receipt.amount_cents - COALESCE( \
-                     (SELECT SUM(refund.amount_cents) FROM refund \
-                      WHERE refund.receipt_id = receipt.id), 0)), 0) \
-             FROM receipt \
-             JOIN journal_entry entry ON entry.command_id = receipt.command_id \
-             WHERE receipt.payer_kind = '{PERSON_PAYER}' \
-               AND {payer} = ?1 \
-               AND entry.state = '{STANDING}' \
-               AND entry.occurred_on >= ?2",
-            STANDING = EntryState::Standing.as_str(),
-        ),
-        params![person_id, SqlDate(since)],
-        |row| row.get(0),
-    )
+    let Some(person_ids_json) = canonical_person_source_ids_json(db, person_id)? else {
+        return Ok(0);
+    };
+    let mut statement = db.conn().prepare_cached(&format!(
+        "SELECT COALESCE(SUM( \
+             receipt.amount_cents - COALESCE( \
+                 (SELECT SUM(refund.amount_cents) FROM refund \
+                  WHERE refund.receipt_id = receipt.id), 0)), 0) \
+         FROM receipt \
+         JOIN journal_entry entry ON entry.command_id = receipt.command_id \
+         WHERE receipt.payer_kind = '{PERSON_PAYER}' \
+           AND receipt.payer_person_id IN (SELECT value FROM json_each(?1)) \
+           AND entry.state = '{STANDING}' \
+           AND entry.occurred_on >= ?2",
+        STANDING = EntryState::Standing.as_str(),
+    ))?;
+    statement.query_row(params![person_ids_json, SqlDate(since)], |row| row.get(0))
 }
 
 fn procedure_detail(db: &Db, procedure_id: &str) -> rusqlite::Result<ProcedureDetail> {
@@ -3019,7 +3179,7 @@ fn procedure_detail(db: &Db, procedure_id: &str) -> rusqlite::Result<ProcedureDe
 }
 
 fn uncharged_procedures(db: &Db, patient_id: &str) -> rusqlite::Result<Vec<UnchargedProcedure>> {
-    let mut statement = db.conn().prepare(&format!(
+    let mut statement = db.conn().prepare_cached(&format!(
         "SELECT procedure.id, procedure.fee_cents FROM procedure \
          JOIN chart ON chart.id = procedure.chart_id \
                    AND chart.patient_id = ?1 AND chart.role IN ('{OFFICE_CHART_ROLE}', '{MERGED_CHART_ROLE}') \
@@ -3058,22 +3218,23 @@ fn ledger_rows_through(
     person_id: &str,
     through: Option<NaiveDate>,
 ) -> Result<Vec<LedgerRow>, ReceiptError> {
+    let Some(person_ids_json) = canonical_person_source_ids_json(db, person_id)? else {
+        return Ok(Vec::new());
+    };
     let entry_line = "(SELECT MIN(id) FROM journal_line WHERE entry_id = entry.id)";
-    let charged_person = canonical_person_expr("charged.responsible_person_id");
-    let line_person = canonical_person_expr("line.responsible_person_id");
-    let payer_person = canonical_person_expr("receipt.payer_person_id");
-    let charged_to_person = format!(
-        "EXISTS (SELECT 1 FROM journal_line charged \
-           JOIN account receivable ON receivable.id = charged.account_id \
-                                  AND receivable.role = '{ACCOUNTS_RECEIVABLE}' \
-           WHERE charged.entry_id = entry.id AND {charged_person} = ?1)"
+    let person_set = "(SELECT value FROM json_each(?1))";
+    let charged_entries = format!(
+        "(SELECT DISTINCT charged.entry_id FROM journal_line charged \
+          JOIN account receivable ON receivable.id = charged.account_id \
+                                 AND receivable.role = '{ACCOUNTS_RECEIVABLE}' \
+          WHERE charged.responsible_person_id IN {person_set})"
     );
-    let procedure_charged_to_person = format!(
-        "EXISTS (SELECT 1 FROM journal_line charged \
-           JOIN account receivable ON receivable.id = charged.account_id \
-                                  AND receivable.role = '{ACCOUNTS_RECEIVABLE}' \
-           WHERE charged.procedure_id = allocation.procedure_id \
-             AND {charged_person} = ?1)"
+    let charged_procedures = format!(
+        "(SELECT DISTINCT charged.procedure_id FROM journal_line charged \
+          JOIN account receivable ON receivable.id = charged.account_id \
+                                 AND receivable.role = '{ACCOUNTS_RECEIVABLE}' \
+          WHERE charged.responsible_person_id IN {person_set} \
+            AND charged.procedure_id IS NOT NULL)"
     );
     let standing = EntryState::Standing.as_str();
     let queries = [
@@ -3086,7 +3247,7 @@ fn ledger_rows_through(
                  JOIN account ON account.id = line.account_id AND account.role = '{PRODUCTION}' \
                  JOIN journal_entry entry ON entry.id = line.entry_id \
                  WHERE line.credit_cents > 0 AND line.procedure_id IS NOT NULL \
-                   AND entry.reverses_id IS NULL AND {charged_to_person} \
+                   AND entry.reverses_id IS NULL AND entry.id IN {charged_entries} \
                  ORDER BY line.id"
             ),
         ),
@@ -3098,7 +3259,7 @@ fn ledger_rows_through(
                         NULL, NULL, NULL, MAX(SUM(line.debit_cents), SUM(line.credit_cents)) \
                  FROM journal_entry entry \
                  JOIN journal_line line ON line.entry_id = entry.id \
-                                       AND {line_person} = ?1 \
+                                       AND line.responsible_person_id IN {person_set} \
                  WHERE entry.reverses_id IS NOT NULL \
                  GROUP BY entry.id"
             ),
@@ -3110,7 +3271,7 @@ fn ledger_rows_through(
                         receipt.method, receipt.amount_cents \
                  FROM receipt \
                  JOIN journal_entry entry ON entry.command_id = receipt.command_id \
-                 WHERE {payer_person} = ?1"
+                 WHERE receipt.payer_person_id IN {person_set}"
             ),
         ),
         (
@@ -3119,7 +3280,8 @@ fn ledger_rows_through(
                 "SELECT entry.id, entry.occurred_on, {entry_line}, allocation.procedure_id, \
                         receipt.id, allocation.id, receipt.method, allocation.amount_cents \
                  FROM allocation \
-                 JOIN receipt ON receipt.id = allocation.receipt_id AND {payer_person} = ?1 \
+                 JOIN receipt ON receipt.id = allocation.receipt_id \
+                             AND receipt.payer_person_id IN {person_set} \
                  JOIN journal_entry entry ON entry.command_id = allocation.command_id \
                  WHERE allocation.reversed_by_command_id IS NULL \
                  ORDER BY allocation.position"
@@ -3131,7 +3293,8 @@ fn ledger_rows_through(
                 "SELECT entry.id, entry.occurred_on, {entry_line}, allocation.procedure_id, \
                         receipt.id, allocation.id, receipt.method, allocation.amount_cents \
                  FROM allocation \
-                 JOIN receipt ON receipt.id = allocation.receipt_id AND {payer_person} = ?1 \
+                 JOIN receipt ON receipt.id = allocation.receipt_id \
+                             AND receipt.payer_person_id IN {person_set} \
                  JOIN journal_entry entry ON entry.command_id = allocation.reversed_by_command_id \
                  ORDER BY allocation.position"
             ),
@@ -3142,7 +3305,8 @@ fn ledger_rows_through(
                 "SELECT entry.id, entry.occurred_on, {entry_line}, NULL, refund.receipt_id, NULL, \
                         refund.method, refund.amount_cents \
                  FROM refund \
-                 JOIN receipt ON receipt.id = refund.receipt_id AND {payer_person} = ?1 \
+                 JOIN receipt ON receipt.id = refund.receipt_id \
+                             AND receipt.payer_person_id IN {person_set} \
                  JOIN journal_entry entry ON entry.command_id = refund.command_id"
             ),
         ),
@@ -3154,7 +3318,7 @@ fn ledger_rows_through(
                  FROM allocation \
                  JOIN receipt ON receipt.id = allocation.receipt_id AND receipt.payer_kind = 'carrier' \
                  JOIN journal_entry entry ON entry.command_id = allocation.command_id \
-                 WHERE {procedure_charged_to_person} \
+                 WHERE allocation.procedure_id IN {charged_procedures} \
                  ORDER BY allocation.position"
             ),
         ),
@@ -3166,7 +3330,7 @@ fn ledger_rows_through(
                  FROM allocation \
                  JOIN receipt ON receipt.id = allocation.receipt_id AND receipt.payer_kind = 'carrier' \
                  JOIN journal_entry entry ON entry.command_id = allocation.reversed_by_command_id \
-                 WHERE {procedure_charged_to_person} \
+                 WHERE allocation.procedure_id IN {charged_procedures} \
                  ORDER BY allocation.position"
             ),
         ),
@@ -3177,7 +3341,7 @@ fn ledger_rows_through(
                         NULL, NULL, recoupment.method, recoupment.amount_cents \
                  FROM recoupment \
                  JOIN journal_entry entry ON entry.command_id = recoupment.command_id \
-                 WHERE {charged_to_person} \
+                 WHERE entry.id IN {charged_entries} \
                  ORDER BY recoupment.position"
             ),
         ),
@@ -3191,16 +3355,16 @@ fn ledger_rows_through(
                              AND account.role = '{CONTRACTUAL_WRITE_OFF}' \
                  JOIN journal_entry entry ON entry.id = line.entry_id \
                  WHERE line.debit_cents > 0 AND entry.state = '{standing}' \
-                   AND {charged_to_person} \
+                   AND entry.id IN {charged_entries} \
                  ORDER BY line.id"
             ),
         ),
     ];
     let mut raw_rows = Vec::new();
     for (kind, sql) in &queries {
-        let mut statement = db.conn().prepare(sql)?;
+        let mut statement = db.conn().prepare_cached(sql)?;
         let found = statement
-            .query_map([person_id], |row| {
+            .query_map([&person_ids_json], |row| {
                 Ok(RawRow {
                     entry_id: row.get(0)?,
                     occurred_on: row.get::<_, SqlDate>(1)?.0,
@@ -3223,7 +3387,7 @@ fn ledger_rows_through(
                 "SELECT entry.id, entry.occurred_on, {entry_line}, fee.id, fee.amount_cents \
                  FROM late_cancel_fee fee \
                  JOIN journal_entry entry ON entry.id = fee.journal_entry_id \
-                 WHERE {charged_to_person}"
+                 WHERE fee.journal_entry_id IN {charged_entries}"
             ),
         ),
         (
@@ -3232,14 +3396,14 @@ fn ledger_rows_through(
                 "SELECT entry.id, entry.occurred_on, {entry_line}, fee.id, fee.amount_cents \
                  FROM late_cancel_fee fee \
                  JOIN journal_entry entry ON entry.id = fee.waive_journal_entry_id \
-                 WHERE {charged_to_person}"
+                 WHERE fee.waive_journal_entry_id IN {charged_entries}"
             ),
         ),
     ];
     for (kind, sql) in &fee_queries {
-        let mut statement = db.conn().prepare(sql)?;
+        let mut statement = db.conn().prepare_cached(sql)?;
         let found = statement
-            .query_map([person_id], |row| {
+            .query_map([&person_ids_json], |row| {
                 Ok(RawRow {
                     entry_id: row.get(0)?,
                     occurred_on: row.get::<_, SqlDate>(1)?.0,
@@ -3259,7 +3423,7 @@ fn ledger_rows_through(
         raw_rows.retain(|(_, raw)| raw.occurred_on <= cutoff);
     }
     raw_rows.sort_by_key(|(_, raw)| (raw.occurred_on, raw.sort_line));
-    let mut cache = LedgerBatchCache::load(db, person_id, &raw_rows)?;
+    let mut cache = LedgerBatchCache::load(db, &person_ids_json, &raw_rows)?;
     let mut charge_entries_seen = HashSet::new();
     raw_rows
         .into_iter()
@@ -3284,7 +3448,7 @@ struct LedgerBatchCache {
 impl LedgerBatchCache {
     fn load(
         db: &Db,
-        person_id: &str,
+        person_ids_json: &str,
         raw_rows: &[(LedgerRowKind, RawRow)],
     ) -> Result<Self, ReceiptError> {
         let entry_ids: Vec<String> = raw_rows
@@ -3295,7 +3459,7 @@ impl LedgerBatchCache {
             .collect();
         let entries =
             journal::entry_states_and_reversals(db, &entry_ids).map_err(ReceiptError::Journal)?;
-        let entry_totals = entry_totals_by_entry(db, person_id, &entry_ids)?;
+        let entry_totals = entry_totals_by_entry(db, person_ids_json, &entry_ids)?;
         Ok(Self {
             entries,
             entry_totals,
@@ -3335,24 +3499,26 @@ impl LedgerBatchCache {
 
 fn entry_totals_by_entry(
     db: &Db,
-    person_id: &str,
+    person_ids_json: &str,
     entry_ids: &[String],
 ) -> rusqlite::Result<BTreeMap<String, i64>> {
     if entry_ids.is_empty() {
         return Ok(BTreeMap::new());
     }
-    let line_person = canonical_person_expr("line.responsible_person_id");
     let ids_json = crate::db::to_json(entry_ids)?;
-    let sql = format!(
+    let rows = db.query_cached_all(
         "SELECT line.entry_id, ABS(COALESCE(SUM(line.debit_cents - line.credit_cents), 0)) \
          FROM journal_line line JOIN account ON account.id = line.account_id \
-         WHERE {line_person} = ?1 AND account.role IN (?2, ?3) \
+         WHERE line.responsible_person_id IN (SELECT value FROM json_each(?1)) \
+           AND account.role IN (?2, ?3) \
            AND line.entry_id IN (SELECT value FROM json_each(?4)) \
-         GROUP BY line.entry_id"
-    );
-    let rows = db.query_cached_all(
-        &sql,
-        params![person_id, ACCOUNTS_RECEIVABLE, PATIENT_CREDIT, ids_json],
+         GROUP BY line.entry_id",
+        params![
+            person_ids_json,
+            ACCOUNTS_RECEIVABLE,
+            PATIENT_CREDIT,
+            ids_json
+        ],
         |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)),
     )?;
     Ok(rows.into_iter().collect())
@@ -3410,16 +3576,17 @@ fn ledger_row(
     let mut fee_code: Option<String> = None;
     let mut fee_reason: Option<String> = None;
     if let Some(fee_id) = raw.late_cancel_fee_id.as_deref() {
+        let mut statement = db.conn().prepare_cached(
+            "SELECT code, note, waived_at, waive_reason FROM late_cancel_fee WHERE id = ?1",
+        )?;
         let (code, note, waived_at, waive_reason): (
             String,
             String,
             Option<String>,
             Option<String>,
-        ) = db.conn().query_row(
-            "SELECT code, note, waived_at, waive_reason FROM late_cancel_fee WHERE id = ?1",
-            [fee_id],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-        )?;
+        ) = statement.query_row([fee_id], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+        })?;
         fee_code = Some(code);
         if kind == LedgerRowKind::LateCancelFee {
             fee_reason = Some(note);
@@ -3433,19 +3600,19 @@ fn ledger_row(
     let reason = match (kind, &raw.allocation_id) {
         (LedgerRowKind::LateCancelFee | LedgerRowKind::FeeWaiver, _) => fee_reason,
         (LedgerRowKind::Unapplied | LedgerRowKind::InsuranceUnposted, Some(allocation_id)) => {
-            db.conn().query_row(
-                "SELECT reversal_reason FROM allocation WHERE id = ?1",
-                [allocation_id],
-                |row| row.get(0),
-            )?
+            let mut statement = db
+                .conn()
+                .prepare_cached("SELECT reversal_reason FROM allocation WHERE id = ?1")?;
+            statement.query_row([allocation_id], |row| row.get(0))?
         }
-        (LedgerRowKind::InsuranceRecoupment, _) => db.conn().query_row(
-            "SELECT recoupment.reason FROM recoupment \
-             JOIN journal_entry entry ON entry.command_id = recoupment.command_id \
-             WHERE entry.id = ?1",
-            [&raw.entry_id],
-            |row| row.get(0),
-        )?,
+        (LedgerRowKind::InsuranceRecoupment, _) => {
+            let mut statement = db.conn().prepare_cached(
+                "SELECT recoupment.reason FROM recoupment \
+                 JOIN journal_entry entry ON entry.command_id = recoupment.command_id \
+                 WHERE entry.id = ?1",
+            )?;
+            statement.query_row([&raw.entry_id], |row| row.get(0))?
+        }
         _ => None,
     };
     let entry_total_cents = cache.entry_totals.get(&raw.entry_id).copied().unwrap_or(0);
@@ -3480,41 +3647,636 @@ fn carrier_or_source_payer(
     entry_id: &str,
 ) -> Result<Option<String>, ReceiptError> {
     if kind == LedgerRowKind::InsuranceRecoupment {
-        return db
-            .conn()
-            .query_row(
-                "SELECT carrier.name FROM recoupment \
-                 JOIN journal_entry entry ON entry.command_id = recoupment.command_id \
-                 JOIN claim ON claim.id = recoupment.claim_id \
-                 JOIN carrier ON carrier.id = claim.carrier_id \
-                 WHERE entry.id = ?1",
-                [entry_id],
-                |row| row.get(0),
-            )
+        let mut statement = db.conn().prepare_cached(
+            "SELECT carrier.name FROM recoupment \
+             JOIN journal_entry entry ON entry.command_id = recoupment.command_id \
+             JOIN claim ON claim.id = recoupment.claim_id \
+             JOIN carrier ON carrier.id = claim.carrier_id \
+             WHERE entry.id = ?1",
+        )?;
+        return statement
+            .query_row([entry_id], |row| row.get(0))
             .map_err(Into::into);
     }
     let Some(receipt_id) = receipt_id else {
         return Ok(None);
     };
     match kind {
-        LedgerRowKind::Payment => db
-            .conn()
-            .query_row(
-                "SELECT source FROM receipt WHERE id = ?1",
-                [receipt_id],
-                |row| row.get(0),
-            )
-            .map_err(Into::into),
-        LedgerRowKind::InsurancePayment | LedgerRowKind::InsuranceUnposted => db
-            .conn()
-            .query_row(
+        LedgerRowKind::Payment => {
+            let mut statement = db
+                .conn()
+                .prepare_cached("SELECT source FROM receipt WHERE id = ?1")?;
+            statement
+                .query_row([receipt_id], |row| row.get(0))
+                .map_err(Into::into)
+        }
+        LedgerRowKind::InsurancePayment | LedgerRowKind::InsuranceUnposted => {
+            let mut statement = db.conn().prepare_cached(
                 "SELECT carrier.name FROM receipt \
                  LEFT JOIN carrier ON carrier.id = receipt.payer_carrier_id \
                  WHERE receipt.id = ?1",
-                [receipt_id],
+            )?;
+            statement
+                .query_row([receipt_id], |row| row.get(0))
+                .map_err(Into::into)
+        }
+        _ => Ok(None),
+    }
+}
+
+#[cfg(test)]
+mod canonical_person_tests {
+    use std::collections::BTreeMap;
+
+    use chrono::{FixedOffset, NaiveDate, TimeZone, Weekday};
+
+    use super::*;
+    use crate::charges;
+    use crate::clinical::{self, AnatomicalTargetInput, CompletedProcedure};
+    use crate::db::{Clock, Db};
+    use crate::demo;
+    use crate::patient_merge;
+    use crate::patients::{self, NewPatient, NewPerson, NewResponsibleParty};
+
+    fn seeded_context() -> (Db, String, String, String, String, String) {
+        let now = FixedOffset::west_opt(7 * 3600)
+            .unwrap()
+            .with_ymd_and_hms(2026, 11, 15, 12, 0, 0)
+            .unwrap();
+        let db = Db::create_prakari_in_memory(Clock::Fixed(now)).unwrap();
+        demo::seed_demo_today(
+            &db,
+            &[
+                Weekday::Mon,
+                Weekday::Tue,
+                Weekday::Wed,
+                Weekday::Thu,
+                Weekday::Fri,
+            ],
+        )
+        .unwrap();
+        let (practice_id, schedule_id): (String, String) = db
+            .conn()
+            .query_row(
+                "SELECT id, default_fee_schedule_id FROM practice LIMIT 1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        let office_id: String = db
+            .conn()
+            .query_row("SELECT id FROM office LIMIT 1", [], |row| row.get(0))
+            .unwrap();
+        let provider_id: String = db
+            .conn()
+            .query_row("SELECT id FROM provider LIMIT 1", [], |row| row.get(0))
+            .unwrap();
+        let user_id: String = db
+            .conn()
+            .query_row(
+                "SELECT id FROM user \
+                 WHERE id <> '00000000000000000000000000' \
+                 ORDER BY id LIMIT 1",
+                [],
                 |row| row.get(0),
             )
-            .map_err(Into::into),
-        _ => Ok(None),
+            .unwrap();
+        // Give the test actor full permissions across clinical, patient merge, and money commands.
+        let role_id = new_ulid(&db).unwrap();
+        db.conn()
+            .execute(
+                "INSERT INTO role (id, name) VALUES (?1, 'Test Super')",
+                params![&role_id],
+            )
+            .unwrap();
+        for perm in Permission::ALL {
+            db.conn()
+                .execute(
+                    "INSERT INTO role_permission (role_id, permission) VALUES (?1, ?2)",
+                    params![&role_id, perm.as_str()],
+                )
+                .unwrap();
+        }
+        let assign_id = new_ulid(&db).unwrap();
+        db.conn()
+            .execute(
+                "INSERT INTO user_role (id, user_id, role_id, office_id, effective_from) \
+                 VALUES (?1, ?2, ?3, NULL, '2020-01-01')",
+                params![&assign_id, &user_id, &role_id],
+            )
+            .unwrap();
+        (
+            db,
+            practice_id,
+            office_id,
+            provider_id,
+            user_id,
+            schedule_id,
+        )
+    }
+
+    fn cmd<'a>(user_id: &'a str, key: &'a str) -> CommandRequest<'a> {
+        CommandRequest {
+            user_id,
+            idempotency_key: key,
+            request_hash: key,
+        }
+    }
+
+    fn add_code(db: &Db, practice_id: &str, schedule_id: &str, id: &str, code: &str, fee: i64) {
+        db.conn()
+            .execute(
+                "INSERT INTO procedurecode (id, practice_id, code) VALUES (?1, ?2, ?3)",
+                params![id, practice_id, code],
+            )
+            .unwrap();
+        db.conn()
+            .execute(
+                "INSERT INTO procedurecode_revision \
+                 (procedure_code_id, edition, effective_from, description) \
+                 VALUES (?1, 2026, '2026-01-01', ?2)",
+                params![id, code],
+            )
+            .unwrap();
+        db.conn()
+            .execute(
+                "INSERT INTO fee \
+                 (fee_schedule_id, procedure_code_id, provider_id, effective_from, amount_cents) \
+                 VALUES (?1, ?2, NULL, '2020-01-01', ?3)",
+                params![schedule_id, id, fee],
+            )
+            .unwrap();
+    }
+
+    fn make_patient(
+        db: &Db,
+        practice_id: &str,
+        office_id: &str,
+        user_id: &str,
+        key: &str,
+        first_name: &str,
+        last_name: &str,
+    ) -> (String, String, String) {
+        let person_id = patients::create_person(
+            db,
+            &cmd(user_id, &format!("{key}-person")),
+            &NewPerson {
+                first_name,
+                last_name,
+                birth_date: None,
+                mobile_phone: None,
+                email: None,
+            },
+        )
+        .unwrap();
+        let patient_id = patients::create_patient(
+            db,
+            &cmd(user_id, &format!("{key}-patient")),
+            &NewPatient {
+                person_id: &person_id,
+                practice_id,
+                home_office_id: office_id,
+            },
+        )
+        .unwrap();
+        patients::set_responsible_party(
+            db,
+            &cmd(user_id, &format!("{key}-resp")),
+            &NewResponsibleParty {
+                patient_id: &patient_id,
+                person_id: &person_id,
+                effective_from: NaiveDate::from_ymd_opt(2020, 1, 1).unwrap(),
+            },
+        )
+        .unwrap();
+        let chart_id: String = db
+            .conn()
+            .query_row(
+                "SELECT id FROM chart WHERE patient_id = ?1 AND role = 'office'",
+                [&patient_id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        (patient_id, person_id, chart_id)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn charge(
+        db: &Db,
+        office_id: &str,
+        provider_id: &str,
+        user_id: &str,
+        key: &str,
+        chart_id: &str,
+        code_id: &str,
+    ) -> String {
+        let completed = clinical::complete_procedure(
+            db,
+            &cmd(user_id, &format!("{key}-comp")),
+            &CompletedProcedure {
+                chart_id,
+                procedure_code_id: code_id,
+                service_date: NaiveDate::from_ymd_opt(2026, 11, 15).unwrap(),
+                provider_id,
+                office_id,
+                target: AnatomicalTargetInput {
+                    numbering_system: None,
+                    tooth: None,
+                    surfaces: None,
+                    region_kind: Some("whole_mouth"),
+                    region: None,
+                },
+                plan_item_id: None,
+                material: None,
+                alloy: None,
+                missing_tooth_override: None,
+                appointment_id: None,
+            },
+        )
+        .unwrap();
+        charges::post_charge(db, &cmd(user_id, key), &completed.procedure_id).unwrap();
+        completed.procedure_id
+    }
+
+    #[test]
+    fn balance_batch_and_person_queries_match_merged_and_guardian_uneven_cent_semantics() {
+        let (db, practice_id, office_id, provider_id, user_id, schedule_id) = seeded_context();
+        add_code(&db, &practice_id, &schedule_id, "ut-13743", "T9101", 13_743);
+        add_code(&db, &practice_id, &schedule_id, "ut-8826", "T9102", 8_826);
+        add_code(&db, &practice_id, &schedule_id, "ut-6189", "T9103", 6_189);
+        add_code(&db, &practice_id, &schedule_id, "ut-4377", "T9104", 4_377);
+
+        // 1. Merged pair: source ($137.43 charge, $49.17 paid / $31.11 applied, $5.13 refund)
+        //    + target ($88.26 charge, $27.63 paid / $15.19 applied).
+        let (src_pat, src_person, src_chart) = make_patient(
+            &db,
+            &practice_id,
+            &office_id,
+            &user_id,
+            "m-src",
+            "Aria",
+            "Chen",
+        );
+        let (tgt_pat, tgt_person, tgt_chart) = make_patient(
+            &db,
+            &practice_id,
+            &office_id,
+            &user_id,
+            "m-tgt",
+            "Aria",
+            "Chen",
+        );
+        let src_proc = charge(
+            &db,
+            &office_id,
+            &provider_id,
+            &user_id,
+            "m-chg-src",
+            &src_chart,
+            "ut-13743",
+        );
+        let src_rcpt = post_receipt(
+            &db,
+            &cmd(&user_id, "m-rcpt-src"),
+            &NewReceipt {
+                office_id: &office_id,
+                payer_person_id: &src_person,
+                method: "cash",
+                source: None,
+                amount_cents: 4_917,
+                allocations: &[NewAllocation {
+                    procedure_id: &src_proc,
+                    amount_cents: 3_111,
+                }],
+            },
+        )
+        .unwrap();
+        refund_receipt(
+            &db,
+            &cmd(&user_id, "m-ref-src"),
+            &src_rcpt,
+            513,
+            Tender::Cash,
+            "Uneven refund",
+        )
+        .unwrap();
+        let tgt_proc = charge(
+            &db,
+            &office_id,
+            &provider_id,
+            &user_id,
+            "m-chg-tgt",
+            &tgt_chart,
+            "ut-8826",
+        );
+        post_receipt(
+            &db,
+            &cmd(&user_id, "m-rcpt-tgt"),
+            &NewReceipt {
+                office_id: &office_id,
+                payer_person_id: &tgt_person,
+                method: "card",
+                source: None,
+                amount_cents: 2_763,
+                allocations: &[NewAllocation {
+                    procedure_id: &tgt_proc,
+                    amount_cents: 1_519,
+                }],
+            },
+        )
+        .unwrap();
+        patient_merge::merge_patients(
+            &db,
+            &cmd(&user_id, "m-merge"),
+            &src_pat,
+            &tgt_pat,
+            "Duplicate chart",
+        )
+        .unwrap();
+
+        // 2. Standalone non-patient guardian paying for two children.
+        let guardian_person = patients::create_person(
+            &db,
+            &cmd(&user_id, "g-person"),
+            &NewPerson {
+                first_name: "Nora",
+                last_name: "Quinn",
+                birth_date: None,
+                mobile_phone: None,
+                email: None,
+            },
+        )
+        .unwrap();
+        let (child_a, _, chart_a) = make_patient(
+            &db,
+            &practice_id,
+            &office_id,
+            &user_id,
+            "g-ca",
+            "Eli",
+            "Quinn",
+        );
+        let (child_b, _, chart_b) = make_patient(
+            &db,
+            &practice_id,
+            &office_id,
+            &user_id,
+            "g-cb",
+            "Mae",
+            "Quinn",
+        );
+        for (k, pat) in [("g-ra", &child_a), ("g-rb", &child_b)] {
+            patients::set_responsible_party(
+                &db,
+                &cmd(&user_id, k),
+                &NewResponsibleParty {
+                    patient_id: pat,
+                    person_id: &guardian_person,
+                    effective_from: NaiveDate::from_ymd_opt(2020, 1, 2).unwrap(),
+                },
+            )
+            .unwrap();
+        }
+        let proc_a = charge(
+            &db,
+            &office_id,
+            &provider_id,
+            &user_id,
+            "g-chg-a",
+            &chart_a,
+            "ut-13743",
+        );
+        let proc_b = charge(
+            &db,
+            &office_id,
+            &provider_id,
+            &user_id,
+            "g-chg-b",
+            &chart_b,
+            "ut-8826",
+        );
+        post_receipt(
+            &db,
+            &cmd(&user_id, "g-rcpt-a"),
+            &NewReceipt {
+                office_id: &office_id,
+                payer_person_id: &guardian_person,
+                method: "cash",
+                source: None,
+                amount_cents: 4_917,
+                allocations: &[NewAllocation {
+                    procedure_id: &proc_a,
+                    amount_cents: 3_111,
+                }],
+            },
+        )
+        .unwrap();
+        post_receipt(
+            &db,
+            &cmd(&user_id, "g-rcpt-b"),
+            &NewReceipt {
+                office_id: &office_id,
+                payer_person_id: &guardian_person,
+                method: "check",
+                source: None,
+                amount_cents: 2_235,
+                allocations: &[NewAllocation {
+                    procedure_id: &proc_b,
+                    amount_cents: 2_235,
+                }],
+            },
+        )
+        .unwrap();
+
+        // 3. Merged patient-guardian paying for a dependent.
+        let (g_src_pat, g_src_person, _) = make_patient(
+            &db,
+            &practice_id,
+            &office_id,
+            &user_id,
+            "mg-src",
+            "Omar",
+            "Diaz",
+        );
+        let (g_tgt_pat, g_tgt_person, g_tgt_chart) = make_patient(
+            &db,
+            &practice_id,
+            &office_id,
+            &user_id,
+            "mg-tgt",
+            "Omar",
+            "Diaz",
+        );
+        let (dep_pat, _, dep_chart) = make_patient(
+            &db,
+            &practice_id,
+            &office_id,
+            &user_id,
+            "mg-dep",
+            "Luz",
+            "Diaz",
+        );
+        patients::set_responsible_party(
+            &db,
+            &cmd(&user_id, "mg-resp-dep"),
+            &NewResponsibleParty {
+                patient_id: &dep_pat,
+                person_id: &g_src_person,
+                effective_from: NaiveDate::from_ymd_opt(2020, 1, 2).unwrap(),
+            },
+        )
+        .unwrap();
+        let dep_proc = charge(
+            &db,
+            &office_id,
+            &provider_id,
+            &user_id,
+            "mg-chg-dep",
+            &dep_chart,
+            "ut-6189",
+        );
+        post_receipt(
+            &db,
+            &cmd(&user_id, "mg-rcpt-src"),
+            &NewReceipt {
+                office_id: &office_id,
+                payer_person_id: &g_src_person,
+                method: "cash",
+                source: None,
+                amount_cents: 1_947,
+                allocations: &[NewAllocation {
+                    procedure_id: &dep_proc,
+                    amount_cents: 1_123,
+                }],
+            },
+        )
+        .unwrap();
+        charge(
+            &db,
+            &office_id,
+            &provider_id,
+            &user_id,
+            "mg-chg-tgt",
+            &g_tgt_chart,
+            "ut-4377",
+        );
+        patient_merge::merge_patients(
+            &db,
+            &cmd(&user_id, "mg-merge"),
+            &g_src_pat,
+            &g_tgt_pat,
+            "Duplicate guardian",
+        )
+        .unwrap();
+
+        // 4. Standalone zero-balance patient.
+        let (zero_pat, _, _) = make_patient(
+            &db,
+            &practice_id,
+            &office_id,
+            &user_id,
+            "zero-p",
+            "Zoe",
+            "Zero",
+        );
+
+        // Multi-patient batch balance_cents_by_patient across every case + unknown patient id.
+        let batch = balance_cents_by_patient(
+            &db,
+            &[
+                src_pat.clone(),
+                tgt_pat.clone(),
+                child_a.clone(),
+                child_b.clone(),
+                g_src_pat.clone(),
+                g_tgt_pat.clone(),
+                dep_pat.clone(),
+                zero_pat.clone(),
+                "nonexistent-patient-id".to_string(),
+            ],
+        )
+        .unwrap();
+        let expected: BTreeMap<String, i64> = [
+            (src_pat.clone(), 0),
+            (tgt_pat.clone(), 17_939),
+            (child_a.clone(), 17_223),
+            (child_b.clone(), 17_223),
+            (g_src_pat.clone(), 0),
+            (g_tgt_pat.clone(), 9_443),
+            (dep_pat.clone(), 9_443),
+            (zero_pat.clone(), 0),
+        ]
+        .into_iter()
+        .collect();
+        assert_eq!(batch, expected);
+
+        // Direct single-person money queries must match exact canonical_person_expr semantics:
+        // merged-away source persons return 0 / empty when queried directly.
+        let since = NaiveDate::from_ymd_opt(2026, 11, 1).unwrap();
+        assert_eq!(patient_money(&db, &src_pat).unwrap().balance_cents, 0);
+        assert_eq!(patient_credit_for_patient(&db, &src_pat).unwrap(), 0);
+        assert_eq!(
+            paid_by_person_since_cents(&db, &src_person, since).unwrap(),
+            0
+        );
+        assert!(
+            receivable_by_procedure(&db, &src_person)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            raw_open_receivables(&db, Some(&src_person), None)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            ledger_rows_through(&db, &src_person, None)
+                .unwrap()
+                .is_empty()
+        );
+
+        // Merged target aggregates source + target.
+        assert_eq!(patient_money(&db, &tgt_pat).unwrap().balance_cents, 17_939);
+        assert_eq!(patient_credit_for_patient(&db, &tgt_pat).unwrap(), 2_537);
+        assert_eq!(
+            paid_by_person_since_cents(&db, &tgt_person, since).unwrap(),
+            (4_917 - 513) + 2_763
+        );
+        assert_eq!(
+            receivable_by_procedure(&db, &tgt_person)
+                .unwrap()
+                .iter()
+                .map(|(_, cents)| cents)
+                .sum::<i64>(),
+            17_939
+        );
+        assert_eq!(
+            raw_open_receivables(&db, Some(&tgt_person), None)
+                .unwrap()
+                .len(),
+            2
+        );
+        assert_eq!(
+            ledger_rows_through(&db, &tgt_person, None).unwrap().len(),
+            7
+        );
+
+        // Standalone guardian + merged patient-guardian paid_by_person_since_cents & credits.
+        assert_eq!(
+            paid_by_person_since_cents(&db, &guardian_person, since).unwrap(),
+            4_917 + 2_235
+        );
+        assert_eq!(patient_credit_for_patient(&db, &child_a).unwrap(), 1_806);
+        assert_eq!(patient_credit_for_patient(&db, &child_b).unwrap(), 1_806);
+        assert_eq!(
+            paid_by_person_since_cents(&db, &g_src_person, since).unwrap(),
+            0
+        );
+        assert_eq!(
+            paid_by_person_since_cents(&db, &g_tgt_person, since).unwrap(),
+            1_947
+        );
+        assert_eq!(patient_credit_for_patient(&db, &dep_pat).unwrap(), 824);
+        assert_eq!(patient_credit_for_patient(&db, &g_tgt_pat).unwrap(), 824);
     }
 }

@@ -6,7 +6,7 @@ use axum::response::{IntoResponse, Response};
 use prakari::api_clients::{self, ApiClientAuthError, ApiClientOpError, AuthenticatedApiClient};
 use prakari::commands::CommandError;
 use prakari::dates::{parse_date, parse_local_datetime};
-use prakari::imaging_bridge::{BridgeImageInput, ImagingBridgeError};
+use prakari::imaging_bridge::ImagingBridgeError;
 use prakari::local_time::LocalRange;
 use prakari::receipts::{NewPayment, ReceiptError, Tender};
 use prakari::schedule::{BookingError, NewAppointment, ResourceSegment};
@@ -364,10 +364,6 @@ pub(super) async fn post_v1_imaging_ingest(
         log_client_status(&app, client_id, "POST", "/api/v1/imaging/ingest", 400).await;
         return with_v1_headers(ApiError::EmptyIdempotencyKey.into_response(), sandbox);
     }
-    let Some(bytes) = decode_base64(&body.content_base64) else {
-        log_client_status(&app, client_id, "POST", "/api/v1/imaging/ingest", 400).await;
-        return with_v1_headers(ApiError::MalformedBody.into_response(), sandbox);
-    };
     let acquired_on = match body.acquired_on.as_deref() {
         None => None,
         Some(text) => match parse_date(text) {
@@ -378,9 +374,26 @@ pub(super) async fn post_v1_imaging_ingest(
             }
         },
     };
-    let hash = match payload_hash(&body) {
-        Ok(hash) => hash,
-        Err(err) => return with_v1_headers(err.into_response(), sandbox),
+    let decoded = tokio::task::spawn_blocking(move || {
+        let bytes = decode_base64(&body.content_base64);
+        let hash = payload_hash(&body);
+        (body, bytes, hash)
+    })
+    .await;
+    let (body, bytes, hash) = match decoded {
+        Ok((body, Some(bytes), Ok(hash))) => (body, bytes, hash),
+        Ok((_, None, _)) => {
+            log_client_status(&app, client_id, "POST", "/api/v1/imaging/ingest", 400).await;
+            return with_v1_headers(ApiError::MalformedBody.into_response(), sandbox);
+        }
+        Ok((_, Some(_), Err(err))) => {
+            log_client_status(&app, client_id, "POST", "/api/v1/imaging/ingest", 500).await;
+            return with_v1_headers(err.into_response(), sandbox);
+        }
+        Err(err) => {
+            log_client_status(&app, client_id, "POST", "/api/v1/imaging/ingest", 500).await;
+            return with_v1_headers(ApiError::internal(err).into_response(), sandbox);
+        }
     };
     let mut teeth = body.teeth;
     if let Some(tooth) = body.tooth
@@ -388,22 +401,73 @@ pub(super) async fn post_v1_imaging_ingest(
     {
         teeth.push(tooth);
     }
+    let meta = std::sync::Arc::new(prakari::documents::V1ImageIngestMeta {
+        chart_id: body.chart_id,
+        patient_id: body.patient_id,
+        teeth,
+        kind: body.kind.as_core(),
+        acquired_on,
+        provider_id: body.provider_id,
+        procedure_id: body.procedure_id,
+        file_name: body.file_name,
+    });
+    let idempotency_key = body.idempotency_key;
+    let bytes_empty = bytes.is_empty();
+    let plan = {
+        let client = client.clone();
+        let meta = std::sync::Arc::clone(&meta);
+        let idempotency_key = idempotency_key.clone();
+        let hash = hash.clone();
+        app.store
+            .call(move |db| {
+                prakari::documents::prepare_v1_image_ingest(
+                    db,
+                    &client,
+                    &idempotency_key,
+                    &hash,
+                    &meta,
+                    bytes_empty,
+                )
+                .map_err(v1_write_failure)
+            })
+            .await
+    };
+    let commit = match plan {
+        Ok(Ok(prakari::documents::V1ImageIngestPlan::Replayed(ingested))) => {
+            log_client_status(&app, client_id, "POST", "/api/v1/imaging/ingest", 201).await;
+            return with_v1_headers(
+                (
+                    StatusCode::CREATED,
+                    Json(V1IngestedImagePayload::from(ingested)),
+                )
+                    .into_response(),
+                sandbox,
+            );
+        }
+        Ok(Ok(prakari::documents::V1ImageIngestPlan::Refused(refused))) => refused,
+        Ok(Ok(prakari::documents::V1ImageIngestPlan::Write(prepared))) => {
+            match tokio::task::spawn_blocking(move || prepared.write_and_hash(&bytes)).await {
+                Ok(staged_or_refused) => staged_or_refused,
+                Err(err) => {
+                    log_client_status(&app, client_id, "POST", "/api/v1/imaging/ingest", 500).await;
+                    return with_v1_headers(ApiError::internal(err).into_response(), sandbox);
+                }
+            }
+        }
+        Ok(Err(err)) => {
+            let status = err.status_and_code().0.as_u16() as i64;
+            log_client_status(&app, client_id, "POST", "/api/v1/imaging/ingest", status).await;
+            return with_v1_headers(err.into_response(), sandbox);
+        }
+        Err(err) => {
+            log_client_status(&app, client_id, "POST", "/api/v1/imaging/ingest", 500).await;
+            return with_v1_headers(ApiError::internal(err).into_response(), sandbox);
+        }
+    };
     let outcome = app
         .store
         .call(move |db| {
-            let tooth_refs: Vec<&str> = teeth.iter().map(String::as_str).collect();
-            let input = BridgeImageInput {
-                chart_id: body.chart_id.as_deref(),
-                patient_id: body.patient_id.as_deref(),
-                teeth: &tooth_refs,
-                kind: body.kind.as_core(),
-                acquired_on,
-                provider_id: body.provider_id.as_deref(),
-                procedure_id: body.procedure_id.as_deref(),
-                file_name: &body.file_name,
-                bytes: &bytes,
-            };
-            api_clients::v1_ingest_image(db, &client, &body.idempotency_key, &hash, &input)
+            prakari::documents::commit_v1_image_ingest(db, &client, commit, &hash, &meta)
                 .map(V1IngestedImagePayload::from)
                 .map_err(v1_write_failure)
         })

@@ -1,4 +1,6 @@
-use chrono::{Datelike, Duration, NaiveDate, NaiveDateTime, TimeZone};
+use std::collections::BTreeMap;
+
+use chrono::{Datelike, Days, Duration, NaiveDate, NaiveDateTime, NaiveTime, TimeZone};
 use chrono_tz::Tz;
 use rusqlite::{OptionalExtension, named_params, params};
 
@@ -98,12 +100,11 @@ impl<'a> Calendar<'a> {
         checked_appointment_id: Option<&'a str>,
     ) -> Result<Self, ZoneError> {
         let timezone = local_time::building_zone(db, office_id)?;
-        let hours = db.conn().query_row(
+        let mut statement = db.conn().prepare_cached(
             "SELECT practice.zone_release_hours FROM office \
              JOIN practice ON practice.id = office.practice_id WHERE office.id = ?1",
-            params![office_id],
-            |row| row.get(0),
         )?;
+        let hours = statement.query_row(params![office_id], |row| row.get(0))?;
         Ok(Calendar {
             db,
             office_id,
@@ -135,7 +136,7 @@ impl<'a> Calendar<'a> {
     }
 
     fn windows_on(&self, resource: &Resource, on: NaiveDate) -> Result<Vec<ZoneWindow>, ZoneError> {
-        let mut statement = self.db.conn().prepare(&format!(
+        let mut statement = self.db.conn().prepare_cached(&format!(
             "SELECT appointment_type_id, start_time, end_time FROM schedule_zone \
              WHERE office_id = :office AND {} = :resource AND {}",
             resource.column().name(),
@@ -178,13 +179,13 @@ impl<'a> Calendar<'a> {
     }
 
     fn is_filled(&self, resource: &Resource, zone: Segment) -> Result<bool, ZoneError> {
-        Ok(self.db.conn().query_row(
-            &format!(
-                "SELECT EXISTS (SELECT 1 FROM resource_reservation \
-                 WHERE released_at IS NULL AND {} = ?1 AND starts_at < ?2 AND ?3 < ends_at \
-                   AND (?4 IS NULL OR appointment_id IS NULL OR appointment_id <> ?4))",
-                resource.column().name()
-            ),
+        let mut statement = self.db.conn().prepare_cached(&format!(
+            "SELECT EXISTS (SELECT 1 FROM resource_reservation \
+             WHERE released_at IS NULL AND {} = ?1 AND ends_at > ?3 AND starts_at < ?2 \
+               AND (?4 IS NULL OR appointment_id IS NULL OR appointment_id <> ?4))",
+            resource.column().name()
+        ))?;
+        Ok(statement.query_row(
             params![
                 resource.id(),
                 SqlInstant(zone.ends_at),
@@ -254,22 +255,21 @@ struct VisitToCheck {
 }
 
 fn stored_visit(db: &Db, appointment_id: &str) -> rusqlite::Result<Option<VisitToCheck>> {
-    db.conn()
-        .query_row(
-            "SELECT office_id, appointment_type_id FROM appointment WHERE id = ?1",
-            params![appointment_id],
-            |row| {
-                Ok(VisitToCheck {
-                    office_id: row.get(0)?,
-                    appointment_type_id: row.get(1)?,
-                })
-            },
-        )
+    let mut statement = db
+        .conn()
+        .prepare_cached("SELECT office_id, appointment_type_id FROM appointment WHERE id = ?1")?;
+    statement
+        .query_row(params![appointment_id], |row| {
+            Ok(VisitToCheck {
+                office_id: row.get(0)?,
+                appointment_type_id: row.get(1)?,
+            })
+        })
         .optional()
 }
 
 fn reserved_segments(db: &Db, appointment_id: &str) -> rusqlite::Result<Vec<(Resource, Segment)>> {
-    let mut statement = db.conn().prepare(
+    let mut statement = db.conn().prepare_cached(
         "SELECT operatory_id, provider_id, starts_at, ends_at FROM resource_reservation \
          WHERE appointment_id = ?1 AND released_at IS NULL AND patient_id IS NULL ORDER BY id",
     )?;
@@ -316,23 +316,52 @@ pub fn warnings(db: &Db, appointment_id: &str) -> Result<Vec<ZoneWarning>, ZoneE
     Ok(warnings)
 }
 
+pub(crate) fn date_window(from: NaiveDate, through: NaiveDate) -> Segment {
+    let starts_at = from
+        .checked_sub_days(Days::new(1))
+        .unwrap_or(from)
+        .and_time(NaiveTime::MIN);
+    let ends_at = through
+        .checked_add_days(Days::new(2))
+        .unwrap_or(through)
+        .and_time(NaiveTime::MIN);
+    Segment { starts_at, ends_at }
+}
+
+pub(crate) fn segment_window(segment: Segment) -> Segment {
+    Segment {
+        starts_at: segment.starts_at - Duration::days(1),
+        ends_at: segment.ends_at + Duration::days(1),
+    }
+}
+
 pub(crate) fn patient_busy_segments(
     db: &Db,
     patient_id: &str,
     except_appointment_id: Option<&str>,
+    window: Segment,
 ) -> rusqlite::Result<Vec<Segment>> {
-    let mut statement = db.conn().prepare(
+    let mut statement = db.conn().prepare_cached(
         "SELECT starts_at, ends_at FROM resource_reservation \
          WHERE released_at IS NULL AND patient_id = ?1 \
+           AND ends_at > ?3 AND starts_at < ?4 \
            AND (?2 IS NULL OR appointment_id IS NULL OR appointment_id <> ?2)",
     )?;
     statement
-        .query_map(params![patient_id, except_appointment_id], |row| {
-            Ok(Segment {
-                starts_at: row.get::<_, SqlInstant>(0)?.0,
-                ends_at: row.get::<_, SqlInstant>(1)?.0,
-            })
-        })?
+        .query_map(
+            params![
+                patient_id,
+                except_appointment_id,
+                SqlInstant(window.starts_at),
+                SqlInstant(window.ends_at),
+            ],
+            |row| {
+                Ok(Segment {
+                    starts_at: row.get::<_, SqlInstant>(0)?.0,
+                    ends_at: row.get::<_, SqlInstant>(1)?.0,
+                })
+            },
+        )?
         .collect()
 }
 
@@ -340,8 +369,9 @@ pub(crate) fn busy_segments(
     db: &Db,
     resource: &Resource,
     except_appointment_id: Option<&str>,
+    window: Segment,
 ) -> rusqlite::Result<Vec<Segment>> {
-    busy_segments_in_office(db, resource, None, except_appointment_id)
+    busy_segments_in_office(db, resource, None, except_appointment_id, window)
 }
 
 fn busy_segments_in_office(
@@ -349,66 +379,115 @@ fn busy_segments_in_office(
     resource: &Resource,
     target_office_id: Option<&str>,
     except_appointment_id: Option<&str>,
+    window: Segment,
 ) -> rusqlite::Result<Vec<Segment>> {
     let target_travel: i64 = match (resource, target_office_id) {
-        (Resource::Provider(_), Some(oid)) => db
-            .conn()
-            .query_row(
+        (Resource::Provider(_), Some(oid)) => {
+            let mut travel_stmt = db.conn().prepare_cached(
                 "SELECT COALESCE(require_inter_office_travel_minutes, 0) FROM office WHERE id = ?1",
-                [oid],
-                |row| row.get(0),
-            )
-            .optional()?
-            .unwrap_or(0),
+            )?;
+            travel_stmt
+                .query_row([oid], |row| row.get(0))
+                .optional()?
+                .unwrap_or(0)
+        }
         _ => 0,
     };
-    let mut statement = db.conn().prepare(&format!(
+    let (query_start, query_end) = match (resource, target_office_id) {
+        (Resource::Provider(_), Some(_)) => (
+            window.starts_at - Duration::days(1),
+            window.ends_at + Duration::days(1),
+        ),
+        _ => (window.starts_at, window.ends_at),
+    };
+    let mut statement = db.conn().prepare_cached(&format!(
         "SELECT r.starts_at, r.ends_at, r.office_id, \
                 COALESCE(o.require_inter_office_travel_minutes, 0) \
          FROM resource_reservation r \
          LEFT JOIN office o ON o.id = r.office_id \
          WHERE r.released_at IS NULL AND r.{} = ?1 \
+           AND r.ends_at > ?3 AND r.starts_at < ?4 \
            AND (?2 IS NULL OR r.appointment_id IS NULL OR r.appointment_id <> ?2)",
         resource.column().name()
     ))?;
     statement
-        .query_map(params![resource.id(), except_appointment_id], |row| {
-            let mut starts_at = row.get::<_, SqlInstant>(0)?.0;
-            let mut ends_at = row.get::<_, SqlInstant>(1)?.0;
-            let res_office_id: String = row.get(2)?;
-            let other_travel: i64 = row.get(3)?;
-            if let (Resource::Provider(_), Some(target)) = (resource, target_office_id)
-                && res_office_id != target
-            {
-                let travel = target_travel.max(other_travel);
-                if travel > 0 {
-                    let pad = Duration::minutes(travel);
-                    starts_at -= pad;
-                    ends_at += pad;
+        .query_map(
+            params![
+                resource.id(),
+                except_appointment_id,
+                SqlInstant(query_start),
+                SqlInstant(query_end),
+            ],
+            |row| {
+                let mut starts_at = row.get::<_, SqlInstant>(0)?.0;
+                let mut ends_at = row.get::<_, SqlInstant>(1)?.0;
+                let res_office_id: String = row.get(2)?;
+                let other_travel: i64 = row.get(3)?;
+                if let (Resource::Provider(_), Some(target)) = (resource, target_office_id)
+                    && res_office_id != target
+                {
+                    let travel = target_travel.max(other_travel);
+                    if travel > 0 {
+                        let pad = Duration::minutes(travel);
+                        starts_at -= pad;
+                        ends_at += pad;
+                    }
                 }
-            }
-            Ok(Segment { starts_at, ends_at })
-        })?
+                Ok(Segment { starts_at, ends_at })
+            },
+        )?
         .collect()
 }
 
 pub(crate) fn without(free: Vec<Segment>, busy: &[Segment]) -> Vec<Segment> {
-    busy.iter().fold(free, |free, taken| {
-        free.into_iter()
-            .flat_map(|stretch| {
-                let before = Segment {
-                    starts_at: stretch.starts_at,
-                    ends_at: stretch.ends_at.min(taken.starts_at),
-                };
-                let after = Segment {
-                    starts_at: stretch.starts_at.max(taken.ends_at),
-                    ends_at: stretch.ends_at,
-                };
-                [before, after]
-            })
-            .filter(|stretch| stretch.starts_at < stretch.ends_at)
-            .collect()
-    })
+    if free.is_empty() || busy.is_empty() {
+        return free;
+    }
+    let already_merged = busy
+        .windows(2)
+        .all(|pair| pair[0].starts_at <= pair[0].ends_at && pair[0].ends_at <= pair[1].starts_at)
+        && busy
+            .last()
+            .is_none_or(|last| last.starts_at <= last.ends_at);
+    if already_merged {
+        without_sorted(free, busy)
+    } else {
+        let sorted = merged(busy.to_vec());
+        without_sorted(free, &sorted)
+    }
+}
+
+fn without_sorted(free: Vec<Segment>, busy: &[Segment]) -> Vec<Segment> {
+    let mut remaining = Vec::with_capacity(free.len());
+    for stretch in free {
+        if stretch.starts_at >= stretch.ends_at {
+            continue;
+        }
+        let mut cursor = stretch.starts_at;
+        let first = busy.partition_point(|taken| taken.ends_at <= cursor);
+        for taken in &busy[first..] {
+            if taken.starts_at >= stretch.ends_at {
+                break;
+            }
+            if taken.starts_at > cursor {
+                remaining.push(Segment {
+                    starts_at: cursor,
+                    ends_at: taken.starts_at,
+                });
+            }
+            cursor = cursor.max(taken.ends_at);
+            if cursor >= stretch.ends_at {
+                break;
+            }
+        }
+        if cursor < stretch.ends_at {
+            remaining.push(Segment {
+                starts_at: cursor,
+                ends_at: stretch.ends_at,
+            });
+        }
+    }
+    remaining
 }
 
 fn holds_matching_visit(
@@ -461,7 +540,7 @@ pub fn find_openings(
 fn office_resources(db: &Db, office_id: &str, on: NaiveDate) -> Result<Vec<Resource>, ZoneError> {
     let mut resources = Vec::new();
     {
-        let mut statement = db.conn().prepare(
+        let mut statement = db.conn().prepare_cached(
             "SELECT id FROM operatory WHERE office_id = ?1 \
              AND (terminated_on IS NULL OR terminated_on >= ?2) \
              ORDER BY name, id",
@@ -513,12 +592,14 @@ fn free_stretches(
     from: NaiveDate,
     through: NaiveDate,
 ) -> Result<Vec<DayStretch>, ZoneError> {
-    let busy = busy_segments_in_office(
+    let window = date_window(from, through);
+    let busy = merged(busy_segments_in_office(
         db,
         resource,
         Some(calendar.office_id),
         calendar.checked_appointment_id,
-    )?;
+        window,
+    )?);
     let mut stretches = Vec::new();
     for on in from.iter_days().take_while(|day| *day <= through) {
         let available = merged(availability::available_intervals(
@@ -529,7 +610,7 @@ fn free_stretches(
             on,
         )?);
         let zones = calendar.windows_on(resource, on)?;
-        for segment in without(available, &busy) {
+        for segment in without_sorted(available, &busy) {
             stretches.push(DayStretch {
                 segment,
                 zones: zones.clone(),
@@ -608,7 +689,7 @@ pub(crate) fn intersect_openings(
         search.from,
         search.through,
     )?;
-    let chair_gaps = resource_gaps(
+    let chair_gaps = resource_gaps_by_id(
         db,
         &calendar,
         search.chairs,
@@ -617,7 +698,7 @@ pub(crate) fn intersect_openings(
         search.through,
     )?;
     let dentist_gaps = match search.exam_minutes {
-        Some(_) => resource_gaps(
+        Some(_) => resource_gaps_by_id(
             db,
             &calendar,
             search.dentists,
@@ -625,10 +706,16 @@ pub(crate) fn intersect_openings(
             search.from,
             search.through,
         )?,
-        None => Vec::new(),
+        None => BTreeMap::new(),
     };
+    let patient_window = date_window(search.from, search.through);
     let patient_busy = match search.patient_id {
-        Some(patient_id) => patient_busy_segments(db, patient_id, search.except_appointment_id)?,
+        Some(patient_id) => merged(patient_busy_segments(
+            db,
+            patient_id,
+            search.except_appointment_id,
+            patient_window,
+        )?),
         None => Vec::new(),
     };
     let mut slots = Vec::new();
@@ -646,9 +733,7 @@ pub(crate) fn intersect_openings(
                 search.dentists,
                 &dentist_gaps,
             );
-            let patient_free = patient_busy.iter().all(|taken| {
-                taken.ends_at <= visit_segment.starts_at || visit_segment.ends_at <= taken.starts_at
-            });
+            let patient_free = is_free_in_sorted(&patient_busy, visit_segment);
             if let (true, Some((operatory_id, chair_matches)), Some(exam_dentist_id)) = (
                 patient_free,
                 pick_chair(
@@ -694,6 +779,12 @@ pub(crate) fn intersect_openings(
     Ok(slots)
 }
 
+fn is_free_in_sorted(busy: &[Segment], segment: Segment) -> bool {
+    let idx = busy.partition_point(|taken| taken.ends_at <= segment.starts_at);
+    busy.get(idx)
+        .is_none_or(|taken| taken.starts_at >= segment.ends_at)
+}
+
 fn resource_gaps(
     db: &Db,
     calendar: &Calendar,
@@ -708,6 +799,26 @@ fn resource_gaps(
         for stretch in free_stretches(db, calendar, &resource, from, through)? {
             gaps.push((id.clone(), stretch));
         }
+    }
+    Ok(gaps)
+}
+
+fn resource_gaps_by_id(
+    db: &Db,
+    calendar: &Calendar,
+    ids: &[String],
+    resource_for: fn(String) -> Resource,
+    from: NaiveDate,
+    through: NaiveDate,
+) -> Result<BTreeMap<String, Vec<DayStretch>>, ZoneError> {
+    let mut gaps: BTreeMap<String, Vec<DayStretch>> = BTreeMap::new();
+    for id in ids {
+        if gaps.contains_key(id) {
+            continue;
+        }
+        let resource = resource_for(id.clone());
+        let stretches = free_stretches(db, calendar, &resource, from, through)?;
+        gaps.entry(id.clone()).or_default().extend(stretches);
     }
     Ok(gaps)
 }
@@ -728,7 +839,7 @@ fn exam_cover(
     visit: Segment,
     provider_id: &str,
     dentists: &[String],
-    dentist_gaps: &[(String, DayStretch)],
+    dentist_gaps: &BTreeMap<String, Vec<DayStretch>>,
 ) -> Option<Option<String>> {
     let Some(minutes) = exam_minutes else {
         return Some(None);
@@ -743,20 +854,28 @@ fn exam_cover(
     first_cover(dentists, dentist_gaps, exam, Some(provider_id)).map(Some)
 }
 
+fn covering_stretches(stretches: &[DayStretch], segment: Segment) -> &[DayStretch] {
+    let idx = stretches.partition_point(|stretch| stretch.segment.ends_at < segment.ends_at);
+    &stretches[idx..]
+}
+
 fn pick_chair(
     order: &[String],
-    gaps: &[(String, DayStretch)],
+    gaps: &BTreeMap<String, Vec<DayStretch>>,
     segment: Segment,
     appointment_type_id: Option<&str>,
     visit: Duration,
 ) -> Option<(String, bool)> {
     let mut fallback: Option<String> = None;
     for id in order {
-        for (gap_id, stretch) in gaps {
-            if gap_id != id
-                || stretch.segment.starts_at > segment.starts_at
-                || segment.ends_at > stretch.segment.ends_at
-            {
+        let Some(stretches) = gaps.get(id) else {
+            continue;
+        };
+        for stretch in covering_stretches(stretches, segment) {
+            if stretch.segment.starts_at > segment.starts_at {
+                break;
+            }
+            if segment.ends_at > stretch.segment.ends_at {
                 continue;
             }
             if holds_matching_visit(&stretch.zones, appointment_type_id, segment, visit) {
@@ -772,7 +891,7 @@ fn pick_chair(
 
 fn first_cover(
     order: &[String],
-    gaps: &[(String, DayStretch)],
+    gaps: &BTreeMap<String, Vec<DayStretch>>,
     segment: Segment,
     skip: Option<&str>,
 ) -> Option<String> {
@@ -780,12 +899,11 @@ fn first_cover(
         if skip == Some(id.as_str()) {
             return None;
         }
-        gaps.iter()
-            .any(|(gap_id, stretch)| {
-                gap_id == id
-                    && stretch.segment.starts_at <= segment.starts_at
-                    && segment.ends_at <= stretch.segment.ends_at
-            })
+        let stretches = gaps.get(id)?;
+        covering_stretches(stretches, segment)
+            .iter()
+            .take_while(|stretch| stretch.segment.starts_at <= segment.starts_at)
+            .any(|stretch| segment.ends_at <= stretch.segment.ends_at)
             .then(|| id.clone())
     })
 }

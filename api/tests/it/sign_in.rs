@@ -1753,3 +1753,58 @@ async fn outside_office_sign_in_requires_enrolment_accepts_totp_refuses_wrong_re
     assert_eq!(locked.status, StatusCode::LOCKED);
     assert_eq!(locked.json()["error"], "account_locked");
 }
+
+#[tokio::test]
+async fn concurrent_wrong_passwords_cannot_bypass_lockout() {
+    let path = office_file("sign_in_concurrent_lockout");
+    create_front_desk_user(&path, Some(PASSWORD));
+    let (app, store) = database_app(&path);
+
+    let total = (MAX_FAILED_ATTEMPTS as usize) + 3;
+    let mut set = tokio::task::JoinSet::new();
+    for _ in 0..total {
+        let app = app.clone();
+        set.spawn(async move { send(&app, credentials(LOGIN, WRONG_PASSWORD)).await });
+    }
+
+    let mut unauthorized = 0usize;
+    let mut locked = 0usize;
+    while let Some(joined) = set.join_next().await {
+        let reply = joined.unwrap();
+        match reply.status {
+            StatusCode::UNAUTHORIZED => unauthorized += 1,
+            StatusCode::LOCKED => {
+                assert_eq!(reply.json()["error"], "account_locked");
+                locked += 1;
+            }
+            other => panic!("unexpected status from concurrent wrong password: {other}"),
+        }
+    }
+    assert_eq!(unauthorized, MAX_FAILED_ATTEMPTS as usize);
+    assert_eq!(locked, 3);
+
+    let (failed_attempts, is_locked): (i64, bool) = store
+        .call(|db| {
+            db.conn()
+                .query_row(
+                    "SELECT c.failed_attempts, c.locked_until IS NOT NULL \
+                     FROM user_credential c JOIN user u ON u.id = c.user_id \
+                     WHERE u.login = ?1",
+                    [LOGIN],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .unwrap()
+        })
+        .await
+        .unwrap();
+    assert_eq!(failed_attempts, MAX_FAILED_ATTEMPTS);
+    assert!(is_locked);
+
+    let right_while_locked = send(&app, credentials(LOGIN, PASSWORD)).await;
+    assert_eq!(right_while_locked.status, StatusCode::LOCKED);
+    assert_eq!(right_while_locked.json()["error"], "account_locked");
+    assert_eq!(
+        count_audits(&store, "sign_in", "failed").await,
+        total as i64 + 1
+    );
+}

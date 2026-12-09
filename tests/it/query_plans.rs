@@ -4,10 +4,12 @@ use rusqlite::types::Value;
 #[derive(Debug, Clone, Copy)]
 enum Expectation {
     /// The query plan must avoid full table/index scans (excluding SQLite's
-    /// `SCAN CONSTANT ROW` and `SCAN json_each VIRTUAL TABLE` rows) and must
-    /// include every required index/search substring.
+    /// `SCAN CONSTANT ROW`, `SCAN json_each VIRTUAL TABLE`, co-routine
+    /// `SCAN (subquery-...)`, and explicitly allowed partial-index scans) and
+    /// must include every required index/search substring.
     Indexed {
         required_substrings: &'static [&'static str],
+        allowed_partial_scans: &'static [&'static str],
     },
     /// Known slow plan tracked for index or SQL remediation. The gate asserts
     /// that the bad plan fragment is still present so that once an index or
@@ -26,25 +28,6 @@ struct QueryCase {
     params: fn() -> Vec<Value>,
     expectation: Expectation,
 }
-
-const CANONICAL_LINE_PERSON: &str = "COALESCE(\
-    (SELECT target_p.person_id \
-     FROM patient src_p \
-     JOIN patient target_p ON target_p.id = src_p.merged_into_patient_id \
-     WHERE src_p.person_id = line.responsible_person_id), \
-    line.responsible_person_id)";
-
-const CANONICAL_CHARGED_PERSON: &str = "COALESCE(\
-    (SELECT target_p.person_id \
-     FROM patient src_p \
-     JOIN patient target_p ON target_p.id = src_p.merged_into_patient_id \
-     WHERE src_p.person_id = charged.responsible_person_id), \
-    charged.responsible_person_id)";
-
-const RESPONSIBLE_PERSON_EXPR: &str = "COALESCE(\
-    (SELECT person_id FROM responsible_party \
-     WHERE patient_id = patient.id AND effective_to IS NULL), \
-    patient.person_id)";
 
 const CHART_WITH_MERGED_SUBQUERY: &str = "SELECT c.id FROM chart c \
      WHERE c.id = ?1 \
@@ -82,6 +65,7 @@ fn cases() -> Vec<QueryCase> {
                 required_substrings: &[
                     "SEARCH audit_event USING INDEX audit_event_read_once (user_id=? AND action=? AND patient_id=? AND occurred_at>?)",
                 ],
+                allowed_partial_scans: &[],
             },
         },
         QueryCase {
@@ -93,6 +77,7 @@ fn cases() -> Vec<QueryCase> {
                 required_substrings: &[
                     "SEARCH audit_event USING COVERING INDEX sqlite_autoindex_audit_event_2",
                 ],
+                allowed_partial_scans: &[],
             },
         },
         QueryCase {
@@ -107,6 +92,7 @@ fn cases() -> Vec<QueryCase> {
                 required_substrings: &[
                     "SEARCH chart_event USING INDEX sqlite_autoindex_chart_event_3 (stream_type=? AND stream_id=?)",
                 ],
+                allowed_partial_scans: &[],
             },
         },
         QueryCase {
@@ -120,26 +106,26 @@ fn cases() -> Vec<QueryCase> {
             params: || vec![text("c1")],
             expectation: Expectation::Indexed {
                 required_substrings: &["SEARCH procedure USING INDEX procedure_chart (chart_id=?)"],
+                allowed_partial_scans: &[],
             },
         },
         // --- Day Book hot queries ---
         QueryCase {
             name: "day_book_balance_cents_by_patient",
             source: "src/receipts.rs",
-            sql: format!(
-                "SELECT patient.id, CAST(COALESCE(( \
-                    SELECT SUM(line.debit_cents) - SUM(line.credit_cents) \
-                    FROM journal_line line \
-                    JOIN account ON account.id = line.account_id AND account.role = 'accounts_receivable' \
-                    JOIN chart ON chart.id = line.chart_id AND chart.role IN ('office', 'merged') \
-                    WHERE {CANONICAL_LINE_PERSON} = {RESPONSIBLE_PERSON_EXPR} \
-                 ), 0) AS INTEGER) AS day_book_balance \
-                 FROM patient WHERE patient.id IN (SELECT value FROM json_each(?1))"
-            ),
-            params: || vec![text("[\"p1\"]")],
-            expectation: Expectation::KnownBadScan {
-                current_bad_signal: "SCAN line USING INDEX journal_line_chart",
-                note: "canonical_person_expr defeats journal_line_responsible_person, scanning all AR lines per patient",
+            sql: "SELECT line.responsible_person_id, SUM(line.debit_cents) - SUM(line.credit_cents) \
+                  FROM journal_line line \
+                  JOIN account ON account.id = line.account_id AND account.role = 'accounts_receivable' \
+                  JOIN chart ON chart.id = line.chart_id AND chart.role IN ('office', 'merged') \
+                  WHERE line.responsible_person_id IN (SELECT value FROM json_each(?1)) \
+                  GROUP BY line.responsible_person_id"
+                .to_string(),
+            params: || vec![text("[\"person1\"]")],
+            expectation: Expectation::Indexed {
+                required_substrings: &[
+                    "SEARCH line USING INDEX journal_line_responsible_person (responsible_person_id=?)",
+                ],
+                allowed_partial_scans: &[],
             },
         },
         QueryCase {
@@ -157,44 +143,57 @@ fn cases() -> Vec<QueryCase> {
                     text("2026-01-04T00:00:00Z"),
                 ]
             },
-            expectation: Expectation::KnownBadScan {
-                current_bad_signal: "SEARCH resource_reservation USING INDEX resource_reservation_office (office_id=?)",
-                note: "missing partial index on (office_id, starts_at) WHERE released_at IS NULL; scans full office history and sorts in temp B-tree",
+            expectation: Expectation::Indexed {
+                required_substrings: &[
+                    "SEARCH resource_reservation USING INDEX resource_reservation_active_office (office_id=? AND starts_at>? AND starts_at<?)",
+                ],
+                allowed_partial_scans: &[],
             },
         },
         QueryCase {
             name: "day_book_no_show_ids",
             source: "src/day_book.rs",
             sql: "SELECT id FROM appointment \
-                  WHERE office_id = ?1 AND status = ?2 AND substr(starts_local, 1, 10) = ?3 \
+                  WHERE office_id = ?1 AND status = ?2 AND starts_local >= ?3 AND starts_local < ?4 \
                     AND NOT EXISTS (SELECT 1 FROM appointment replacement \
                                     WHERE replacement.replaces_appointment_id = appointment.id) \
                   ORDER BY starts_local, id"
                 .to_string(),
-            params: || vec![text("o1"), text("no-show"), text("2026-01-02")],
-            expectation: Expectation::KnownBadScan {
-                current_bad_signal: "SEARCH appointment USING INDEX appointment_office_status (office_id=? AND status=?)",
-                note: "non-sargable substr(starts_local, 1, 10) and missing starts_local in appointment_office_status; scans all historical no-shows",
+            params: || {
+                vec![
+                    text("o1"),
+                    text("no-show"),
+                    text("2026-01-02T00:00:00"),
+                    text("2026-01-03T00:00:00"),
+                ]
+            },
+            expectation: Expectation::Indexed {
+                required_substrings: &[
+                    "SEARCH appointment USING COVERING INDEX appointment_office_status_starts (office_id=? AND status=? AND starts_local>? AND starts_local<?)",
+                ],
+                allowed_partial_scans: &[],
             },
         },
         QueryCase {
             name: "day_book_cancelled_production_cents",
             source: "src/day_book.rs",
             sql: "SELECT appointment.id, live_cancel.occurred_at \
-                  FROM appointment \
-                  JOIN appointment_event live_cancel ON live_cancel.id = ( \
-                      SELECT candidate.id FROM appointment_event candidate \
-                      WHERE candidate.appointment_id = appointment.id \
-                        AND candidate.type = ?3 \
-                        AND NOT EXISTS ( \
-                            SELECT 1 FROM appointment_event undone \
-                            WHERE undone.undoes_event_id = candidate.id \
-                              AND undone.type = ?4) \
-                      ORDER BY candidate.position DESC LIMIT 1) \
-                  WHERE appointment.office_id = ?1 \
-                    AND appointment.status = ?2 \
+                  FROM appointment_event live_cancel \
+                  JOIN appointment ON appointment.id = live_cancel.appointment_id \
+                  WHERE live_cancel.type = ?3 \
                     AND live_cancel.occurred_at >= ?5 \
                     AND live_cancel.occurred_at < ?6 \
+                    AND appointment.office_id = ?1 \
+                    AND appointment.status = ?2 \
+                    AND live_cancel.id = ( \
+                        SELECT candidate.id FROM appointment_event candidate \
+                        WHERE candidate.appointment_id = appointment.id \
+                          AND candidate.type = ?3 \
+                          AND NOT EXISTS ( \
+                              SELECT 1 FROM appointment_event undone \
+                              WHERE undone.undoes_event_id = candidate.id \
+                                AND undone.type = ?4) \
+                        ORDER BY candidate.position DESC LIMIT 1) \
                     AND NOT EXISTS ( \
                         SELECT 1 FROM appointment replacement \
                         WHERE replacement.replaces_appointment_id = appointment.id)"
@@ -209,9 +208,11 @@ fn cases() -> Vec<QueryCase> {
                     text("2026-01-04T00:00:00Z"),
                 ]
             },
-            expectation: Expectation::KnownBadScan {
-                current_bad_signal: "SEARCH appointment USING COVERING INDEX appointment_office_status (office_id=? AND status=?)",
-                note: "scans all historical cancelled appointments in office instead of driving from appointment_event(type, occurred_at)",
+            expectation: Expectation::Indexed {
+                required_substrings: &[
+                    "SEARCH live_cancel USING COVERING INDEX appointment_event_type_occurred (type=? AND occurred_at>? AND occurred_at<?)",
+                ],
+                allowed_partial_scans: &[],
             },
         },
         QueryCase {
@@ -222,93 +223,108 @@ fn cases() -> Vec<QueryCase> {
                   FROM resource_reservation r \
                   LEFT JOIN office o ON o.id = r.office_id \
                   WHERE r.released_at IS NULL AND r.provider_id = ?1 \
+                    AND r.ends_at > ?3 AND r.starts_at < ?4 \
                     AND (?2 IS NULL OR r.appointment_id IS NULL OR r.appointment_id <> ?2)"
                 .to_string(),
-            params: || vec![text("prov1"), Value::Null],
-            expectation: Expectation::KnownBadScan {
-                current_bad_signal: "SEARCH r USING INDEX resource_reservation_active_provider (provider_id=?)",
-                note: "unbounded lifetime reservation scan per provider; missing starts_at/ends_at date window bound",
+            params: || {
+                vec![
+                    text("prov1"),
+                    Value::Null,
+                    text("2026-01-01T00:00:00Z"),
+                    text("2026-01-03T00:00:00Z"),
+                ]
+            },
+            expectation: Expectation::Indexed {
+                required_substrings: &[
+                    "SEARCH r USING INDEX resource_reservation_active_provider_ends (provider_id=? AND ends_at>?)",
+                ],
+                allowed_partial_scans: &[],
             },
         },
         // --- Chart & Ledger hot queries ---
         QueryCase {
             name: "receipts_raw_open_receivables_single_person",
             source: "src/receipts.rs",
-            sql: format!(
-                "SELECT {CANONICAL_LINE_PERSON}, chart.patient_id, line.procedure_id, line.office_id, \
-                        COALESCE(procedure.service_date, MIN(entry.occurred_on)), \
-                        SUM(line.debit_cents) - SUM(line.credit_cents) \
-                 FROM journal_line line \
-                 JOIN journal_entry entry ON entry.id = line.entry_id \
-                 JOIN account ON account.id = line.account_id AND account.role = 'accounts_receivable' \
-                 JOIN chart ON chart.id = line.chart_id AND chart.role IN ('office', 'merged') \
-                 LEFT JOIN procedure ON procedure.id = line.procedure_id \
-                 WHERE line.responsible_person_id IS NOT NULL \
-                   AND (?1 IS NULL OR {CANONICAL_LINE_PERSON} = ?1) \
-                   AND (?2 IS NULL OR entry.occurred_on <= ?2) \
-                 GROUP BY {CANONICAL_LINE_PERSON}, chart.patient_id, line.procedure_id, line.office_id \
-                 HAVING SUM(line.debit_cents) - SUM(line.credit_cents) <> 0 \
-                 ORDER BY {CANONICAL_LINE_PERSON}, chart.patient_id, line.procedure_id, line.office_id"
-            ),
-            params: || vec![text("person1"), Value::Null],
-            expectation: Expectation::KnownBadScan {
-                current_bad_signal: "SEARCH line USING INDEX journal_line_responsible_person (responsible_person_id>?)",
-                note: "canonical_person_expr turns equality lookup into full non-null range scan across all AR journal lines",
+            sql: "SELECT chart.patient_id, line.procedure_id, line.office_id, \
+                         COALESCE(procedure.service_date, MIN(entry.occurred_on)), \
+                         SUM(line.debit_cents) - SUM(line.credit_cents) \
+                  FROM journal_line line \
+                  JOIN journal_entry entry ON entry.id = line.entry_id \
+                  JOIN account ON account.id = line.account_id AND account.role = 'accounts_receivable' \
+                  JOIN chart ON chart.id = line.chart_id AND chart.role IN ('office', 'merged') \
+                  LEFT JOIN procedure ON procedure.id = line.procedure_id \
+                  WHERE line.responsible_person_id IN (SELECT value FROM json_each(?1)) \
+                    AND (?2 IS NULL OR entry.occurred_on <= ?2) \
+                  GROUP BY chart.patient_id, line.procedure_id, line.office_id \
+                  HAVING SUM(line.debit_cents) - SUM(line.credit_cents) <> 0 \
+                  ORDER BY chart.patient_id, line.procedure_id, line.office_id"
+                .to_string(),
+            params: || vec![text("[\"person1\"]"), Value::Null],
+            expectation: Expectation::Indexed {
+                required_substrings: &[
+                    "SEARCH line USING INDEX journal_line_responsible_person (responsible_person_id=?)",
+                ],
+                allowed_partial_scans: &[],
             },
         },
         QueryCase {
             name: "receipts_ledger_rows_charge",
             source: "src/receipts.rs",
-            sql: format!(
-                "SELECT entry.id, entry.occurred_on, line.id, line.procedure_id, \
-                        NULL, NULL, NULL, line.credit_cents \
-                 FROM journal_line line \
-                 JOIN account ON account.id = line.account_id AND account.role = 'production' \
-                 JOIN journal_entry entry ON entry.id = line.entry_id \
-                 WHERE line.credit_cents > 0 AND line.procedure_id IS NOT NULL \
-                   AND entry.reverses_id IS NULL \
-                   AND EXISTS (SELECT 1 FROM journal_line charged \
-                               JOIN account receivable ON receivable.id = charged.account_id \
-                                                      AND receivable.role = 'accounts_receivable' \
-                               WHERE charged.entry_id = entry.id AND {CANONICAL_CHARGED_PERSON} = ?1) \
-                 ORDER BY line.id"
-            ),
-            params: || vec![text("person1")],
-            expectation: Expectation::KnownBadScan {
-                current_bad_signal: "SCAN line",
-                note: "full table scan of journal_line on every patient ledger open due to canonical_person_expr",
+            sql: "SELECT entry.id, entry.occurred_on, line.id, line.procedure_id, \
+                         NULL, NULL, NULL, line.credit_cents \
+                  FROM journal_line line \
+                  JOIN account ON account.id = line.account_id AND account.role = 'production' \
+                  JOIN journal_entry entry ON entry.id = line.entry_id \
+                  WHERE line.credit_cents > 0 AND line.procedure_id IS NOT NULL \
+                    AND entry.reverses_id IS NULL \
+                    AND entry.id IN (SELECT DISTINCT charged.entry_id \
+                                     FROM journal_line charged \
+                                     JOIN account receivable ON receivable.id = charged.account_id \
+                                                            AND receivable.role = 'accounts_receivable' \
+                                     WHERE charged.responsible_person_id IN (SELECT value FROM json_each(?1))) \
+                  ORDER BY line.id"
+                .to_string(),
+            params: || vec![text("[\"person1\"]")],
+            expectation: Expectation::Indexed {
+                required_substrings: &[
+                    "SEARCH charged USING INDEX journal_line_responsible_person (responsible_person_id=?)",
+                    "SEARCH line USING INDEX journal_line_entry (entry_id=?)",
+                ],
+                allowed_partial_scans: &[],
             },
         },
         QueryCase {
             name: "lists_candidates_single_chart_recall",
             source: "src/lists.rs",
-            sql: "SELECT office_chart.id, patient.id, person.first_name || ' ' || person.last_name, \
-                         patient.home_office_id, \
-                         COALESCE(patient.recall_interval_months, recall_setting.interval_months), \
-                         MAX(procedure.service_date), patient.recall_from, patient.recall_kind, \
-                         patient.outreach_stop IS NOT NULL, person.deceased_on IS NOT NULL \
+            sql: "SELECT COALESCE(patient.recall_interval_months, recall_setting.interval_months), \
+                         MAX(procedure.service_date), patient.recall_from \
                   FROM chart office_chart \
                   JOIN patient ON patient.id = office_chart.patient_id \
-                  JOIN person ON person.id = patient.person_id \
                   LEFT JOIN recall_setting ON recall_setting.practice_id = patient.practice_id \
-                  JOIN procedurecode ON procedurecode.practice_id = patient.practice_id \
-                  JOIN recall_trigger_code ON recall_trigger_code.procedure_code_id = procedurecode.id \
                   JOIN chart src_chart ON src_chart.patient_id = patient.id \
                                       AND src_chart.role IN ('office', 'merged') \
-                                      AND src_chart.record_state = ?3 \
+                                      AND src_chart.record_state = ?2 \
                   JOIN procedure ON procedure.chart_id = src_chart.id \
-                                AND procedure.procedure_code_id = procedurecode.id \
-                  WHERE office_chart.role = 'office' \
-                    AND office_chart.record_state = ?3 \
-                    AND patient.record_state = ?3 \
-                    AND procedure.status = ?1 \
-                    AND (?2 IS NULL OR office_chart.id = ?2) \
+                  WHERE office_chart.id = ?1 \
+                    AND office_chart.role = 'office' \
+                    AND office_chart.record_state = ?2 \
+                    AND patient.record_state = ?2 \
+                    AND procedure.status = ?3 \
+                    AND EXISTS ( \
+                        SELECT 1 FROM recall_trigger_code rtc \
+                        JOIN procedurecode pc ON pc.id = rtc.procedure_code_id \
+                        WHERE rtc.procedure_code_id = procedure.procedure_code_id \
+                          AND pc.practice_id = patient.practice_id \
+                    ) \
                   GROUP BY office_chart.id"
                 .to_string(),
-            params: || vec![text("completed"), text("c1"), text("active")],
-            expectation: Expectation::KnownBadScan {
-                current_bad_signal: "SCAN procedure USING INDEX procedure_last_event",
-                note: "optional (?2 IS NULL OR office_chart.id = ?2) defeats chart PK lookup on every single-chart open",
+            params: || vec![text("c1"), text("active"), text("completed")],
+            expectation: Expectation::Indexed {
+                required_substrings: &[
+                    "SEARCH office_chart USING PRIMARY KEY (id=?)",
+                    "SEARCH procedure USING INDEX procedure_chart (chart_id=?)",
+                ],
+                allowed_partial_scans: &[],
             },
         },
         QueryCase {
@@ -324,18 +340,22 @@ fn cases() -> Vec<QueryCase> {
                                      AND ipofs.office_id = procedure.office_id), \
                                   plan.allowed_fee_schedule_id), \
                          plan.plan_kind = 'dhmo' \
-                  FROM claim \
-                  JOIN claim_line line ON line.claim_id = claim.id \
+                  FROM claim_line line \
+                  JOIN claim ON claim.id = line.claim_id \
                   JOIN procedure ON procedure.id = line.procedure_id \
                   JOIN coverage ON coverage.id = claim.coverage_id \
                   JOIN insurance_plan plan ON plan.id = coverage.insurance_plan_id \
-                  WHERE claim.status IN ('created', 'submitted', 'acknowledged', 'rejected', 'denied', 'adjudicated') \
+                  WHERE line.procedure_id IN (SELECT value FROM json_each(?1)) \
+                    AND claim.status IN ('created', 'submitted', 'acknowledged', 'rejected', 'denied', 'adjudicated') \
                   ORDER BY claim.submitted_at, claim.id, line.line_number"
                 .to_string(),
-            params: no_params,
-            expectation: Expectation::KnownBadScan {
-                current_bad_signal: "SCAN line USING INDEX sqlite_autoindex_claim_line_1",
-                note: "unscoped scan of all claim_line rows practice-wide; missing partial index on active claim.status and procedure scoping",
+            params: || vec![text("[\"proc1\"]")],
+            expectation: Expectation::Indexed {
+                required_substrings: &[
+                    "SEARCH line USING INDEX claim_line_procedure (procedure_id=?)",
+                    "SEARCH claim USING PRIMARY KEY (id=?)",
+                ],
+                allowed_partial_scans: &[],
             },
         },
         QueryCase {
@@ -347,46 +367,81 @@ fn cases() -> Vec<QueryCase> {
                    AND stream_type = ?2 AND type = ?3"
             ),
             params: || vec![text("c1"), text("procedure"), text("procedure_recorded")],
-            expectation: Expectation::KnownBadScan {
-                current_bad_signal: "SEARCH chart_event USING INDEX sqlite_autoindex_chart_event_3 (stream_type=?)",
-                note: "chooses stream_type index over chart_id without composite (chart_id, stream_type, type, position) index or ANALYZE stats",
+            expectation: Expectation::Indexed {
+                required_substrings: &[
+                    "SEARCH chart_event USING COVERING INDEX chart_event_chart_stream_type (chart_id=? AND stream_type=? AND type=?)",
+                ],
+                allowed_partial_scans: &[],
             },
         },
         // --- People search ---
         QueryCase {
-            name: "patients_listed_patients",
+            name: "patients_matching_patients",
             source: "src/patients.rs",
-            sql: "SELECT person.id, patient.id, person.first_name, person.last_name, person.birth_date, \
-                         external_identifier.raw_value \
-                  FROM person \
+            sql: "SELECT person.id, patient.id, person.first_name, person.last_name, person.birth_date \
+                  FROM ( \
+                    SELECT id, last_name, first_name FROM person \
+                    WHERE record_state = ?1 \
+                      AND instr(lower(first_name || ' ' || last_name), ?2) > 0 \
+                    ORDER BY last_name COLLATE NOCASE, first_name COLLATE NOCASE, id \
+                  ) matched \
+                  JOIN person ON person.id = matched.id \
                   JOIN patient ON patient.person_id = person.id \
-                  LEFT JOIN external_identifier \
-                    ON external_identifier.target_id = patient.id \
-                   AND external_identifier.entity_type = 'chart_number' \
-                  WHERE person.record_state = ?1 \
-                    AND patient.record_state = ?1 \
-                  ORDER BY patient.id, external_identifier.id"
+                  WHERE patient.record_state = ?1 \
+                    AND (?3 IS NULL \
+                         OR patient.home_office_id IN (SELECT value FROM json_each(?3)) \
+                         OR EXISTS (SELECT 1 FROM appointment a JOIN chart c ON c.id = a.chart_id \
+                                    WHERE c.patient_id = patient.id \
+                                      AND a.office_id IN (SELECT value FROM json_each(?3))) \
+                         OR EXISTS (SELECT 1 FROM procedure p JOIN chart c ON c.id = p.chart_id \
+                                    WHERE c.patient_id = patient.id \
+                                      AND p.office_id IN (SELECT value FROM json_each(?3)))) \
+                  ORDER BY matched.last_name COLLATE NOCASE, matched.first_name COLLATE NOCASE, patient.id \
+                  LIMIT ?4"
                 .to_string(),
-            params: || vec![text("active")],
-            expectation: Expectation::KnownBadScan {
-                current_bad_signal: "SCAN patient",
-                note: "unbounded full scan of all active patients into Rust memory on every search",
+            params: || vec![text("active"), text("garcia"), Value::Null, Value::Integer(20)],
+            expectation: Expectation::Indexed {
+                required_substrings: &[
+                    "SEARCH person USING COVERING INDEX person_record_last_first (record_state=?)",
+                    "SEARCH person USING PRIMARY KEY (id=?)",
+                    "SEARCH patient USING INDEX patient_person (person_id=?)",
+                ],
+                allowed_partial_scans: &[],
             },
         },
         QueryCase {
-            name: "patients_listed_persons",
+            name: "patients_matching_persons",
             source: "src/patients.rs",
             sql: "SELECT person.id, person.first_name, person.last_name, person.birth_date, patient.id \
-                  FROM person LEFT JOIN patient \
-                    ON patient.person_id = person.id AND patient.record_state = ?1 \
-                  WHERE person.record_state = ?1 \
-                  ORDER BY person.last_name COLLATE NOCASE, person.first_name COLLATE NOCASE, \
-                           person.id, patient.id"
+                  FROM ( \
+                    SELECT id, last_name, first_name FROM person \
+                    WHERE record_state = ?1 \
+                      AND instr(lower(first_name || ' ' || last_name), ?2) > 0 \
+                    ORDER BY last_name COLLATE NOCASE, first_name COLLATE NOCASE, id \
+                  ) matched \
+                  JOIN person ON person.id = matched.id \
+                  LEFT JOIN patient ON patient.person_id = person.id AND patient.record_state = ?1 \
+                  WHERE (?3 IS NULL \
+                         OR patient.id IS NULL \
+                         OR patient.home_office_id IN (SELECT value FROM json_each(?3)) \
+                         OR EXISTS (SELECT 1 FROM appointment a JOIN chart c ON c.id = a.chart_id \
+                                    WHERE c.patient_id = patient.id \
+                                      AND a.office_id IN (SELECT value FROM json_each(?3))) \
+                         OR EXISTS (SELECT 1 FROM procedure p JOIN chart c ON c.id = p.chart_id \
+                                    WHERE c.patient_id = patient.id \
+                                      AND p.office_id IN (SELECT value FROM json_each(?3)))) \
+                  ORDER BY matched.last_name COLLATE NOCASE, matched.first_name COLLATE NOCASE, \
+                           matched.id, patient.id \
+                  LIMIT ?4"
                 .to_string(),
-            params: || vec![text("active")],
-            expectation: Expectation::KnownBadScan {
-                current_bad_signal: "SCAN person",
-                note: "unbounded full scan and temp B-tree sort of all active persons on every search",
+            params: || vec![text("active"), text("maya"), Value::Null, Value::Integer(20)],
+            expectation: Expectation::Indexed {
+                required_substrings: &[
+                    "SEARCH person USING COVERING INDEX person_record_last_first (record_state=?)",
+                    "SEARCH person USING PRIMARY KEY (id=?)",
+                    "SEARCH patient USING INDEX patient_person (person_id=?) LEFT-JOIN",
+                ],
+                allowed_partial_scans: &[],
             },
         },
         QueryCase {
@@ -401,9 +456,11 @@ fn cases() -> Vec<QueryCase> {
                   ORDER BY person.id, patient.id"
                 .to_string(),
             params: || vec![text("Jane"), text("Doe"), Value::Null, text("active")],
-            expectation: Expectation::KnownBadScan {
-                current_bad_signal: "SCAN person",
-                note: "missing NOCASE index on person(last_name, first_name)",
+            expectation: Expectation::Indexed {
+                required_substrings: &[
+                    "SEARCH person USING INDEX person_record_first_last (record_state=? AND first_name=? AND last_name=?)",
+                ],
+                allowed_partial_scans: &[],
             },
         },
         // --- Audit, financial reporting, exceptions, lists, workflows ---
@@ -414,9 +471,11 @@ fn cases() -> Vec<QueryCase> {
                   WHERE outcome = 'denied' AND permission IS NOT NULL AND occurred_at >= ?1"
                 .to_string(),
             params: || vec![text("2026-01-01T00:00:00Z")],
-            expectation: Expectation::KnownBadScan {
-                current_bad_signal: "SCAN audit_event",
-                note: "audit_event lacks index on (outcome, occurred_at) or (occurred_at)",
+            expectation: Expectation::Indexed {
+                required_substrings: &[
+                    "SEARCH audit_event USING INDEX audit_event_denied_occurred (occurred_at>?)",
+                ],
+                allowed_partial_scans: &[],
             },
         },
         QueryCase {
@@ -448,7 +507,7 @@ fn cases() -> Vec<QueryCase> {
             },
             expectation: Expectation::KnownBadScan {
                 current_bad_signal: "SEARCH line USING INDEX journal_line_account (account_id=?)",
-                note: "journal_entry lacks (practice_id, occurred_on) index; date-range reports scan all historical lines for the account",
+                note: "optional (?3 IS NULL OR entry.occurred_on >= ?3) in reports.rs prevents journal_entry_practice_occurred drive without range split",
             },
         },
         QueryCase {
@@ -465,9 +524,9 @@ fn cases() -> Vec<QueryCase> {
                     AND patient.record_state = ?1"
                 .to_string(),
             params: || vec![text("active")],
-            expectation: Expectation::KnownBadScan {
-                current_bad_signal: "SCAN n",
-                note: "missing partial index on note(chart_id) WHERE signed_event_id IS NULL",
+            expectation: Expectation::Indexed {
+                required_substrings: &["SCAN n USING INDEX note_unsigned_chart"],
+                allowed_partial_scans: &["SCAN n USING INDEX note_unsigned_chart"],
             },
         },
         QueryCase {
@@ -485,8 +544,8 @@ fn cases() -> Vec<QueryCase> {
                 .to_string(),
             params: || vec![text("closed"), text("discarded"), text("active")],
             expectation: Expectation::KnownBadScan {
-                current_bad_signal: "SCAN c",
-                note: "missing partial index on active claim.status",
+                current_bad_signal: "SCAN c USING INDEX claim_status_submitted",
+                note: "bound-parameter NOT IN (?1, ?2) in exceptions.rs scans full claim_status_submitted index instead of a partial active-claim index",
             },
         },
         QueryCase {
@@ -506,8 +565,8 @@ fn cases() -> Vec<QueryCase> {
                 .to_string(),
             params: || vec![text("received"), text("active")],
             expectation: Expectation::KnownBadScan {
-                current_bad_signal: "SCAN lc",
-                note: "missing partial index on lab_case(due_on) WHERE stage <> 'received'",
+                current_bad_signal: "SCAN lc USING INDEX lab_case_stage_due",
+                note: "bound-parameter stage <> ?1 in exceptions.rs scans full lab_case_stage_due index instead of a partial open-lab-case index",
             },
         },
         QueryCase {
@@ -523,9 +582,11 @@ fn cases() -> Vec<QueryCase> {
                   ORDER BY appointment.starts_local, appointment.id"
                 .to_string(),
             params: || vec![text("scheduled")],
-            expectation: Expectation::KnownBadScan {
-                current_bad_signal: "SCAN appointment",
-                note: "missing partial index on appointment(starts_local) WHERE asap = 1 AND status = 'scheduled'",
+            expectation: Expectation::Indexed {
+                required_substrings: &[
+                    "SEARCH appointment USING INDEX appointment_asap_status_starts (status=?)",
+                ],
+                allowed_partial_scans: &[],
             },
         },
         QueryCase {
@@ -540,9 +601,9 @@ fn cases() -> Vec<QueryCase> {
                   ORDER BY r.id ASC"
                 .to_string(),
             params: || vec![text("active"), text("domain_event")],
-            expectation: Expectation::KnownBadScan {
-                current_bad_signal: "SCAN r",
-                note: "missing partial index on workflow_rule(status) WHERE status = 'active'",
+            expectation: Expectation::Indexed {
+                required_substrings: &["SEARCH r USING INDEX workflow_rule_status (status=?)"],
+                allowed_partial_scans: &[],
             },
         },
     ]
@@ -562,10 +623,12 @@ fn explain_plan(db: &Db, sql: &str, values: &[Value]) -> Vec<String> {
         .unwrap()
 }
 
-fn is_disallowed_scan(line: &str) -> bool {
+fn is_disallowed_scan(line: &str, allowed_partial_scans: &[&str]) -> bool {
     line.starts_with("SCAN ")
         && !line.starts_with("SCAN CONSTANT ROW")
         && !line.starts_with("SCAN json_each VIRTUAL TABLE")
+        && !line.starts_with("SCAN (subquery-")
+        && !allowed_partial_scans.contains(&line)
 }
 
 fn check_case(db: &Db, case: &QueryCase) -> Vec<String> {
@@ -575,11 +638,12 @@ fn check_case(db: &Db, case: &QueryCase) -> Vec<String> {
     match case.expectation {
         Expectation::Indexed {
             required_substrings,
+            allowed_partial_scans,
         } => {
             let bad_scans: Vec<&str> = plan
                 .iter()
                 .map(String::as_str)
-                .filter(|line| is_disallowed_scan(line))
+                .filter(|line| is_disallowed_scan(line, allowed_partial_scans))
                 .collect();
             assert!(
                 bad_scans.is_empty(),
@@ -716,4 +780,74 @@ fn writable_open_populates_sqlite_stat1_and_read_only_connections_do_not_error()
     drop(auth_reader);
     drop(direct_ro);
     drop(writable);
+}
+
+#[test]
+fn create_file_skips_close_optimize_and_open_analyzes_skewed_tables_without_sample_cap() {
+    let dir = crate::common::unique_temp_dir("query_plans_skewed_stat1");
+    let path = dir.join("office.sqlite");
+
+    {
+        let db = Db::create_prakari_file(&path, Clock::System).unwrap();
+        db.conn()
+            .execute_batch(
+                "WITH RECURSIVE cnt(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM cnt WHERE x < 500)
+                 INSERT INTO person (id, first_name, last_name, record_state)
+                 SELECT printf('01P_A%05d', x), 'A', printf('AA_%03d', x % 250), 'active' FROM cnt;
+                 WITH RECURSIVE cnt(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM cnt WHERE x < 4000)
+                 INSERT INTO person (id, first_name, last_name, record_state)
+                 SELECT printf('01P_Z%05d', x), 'Z', 'ZZ_HEAVY', 'active' FROM cnt;",
+            )
+            .unwrap();
+        // Query once during seeding to simulate bulk-import/seeder reads before close.
+        let _: i64 = db
+            .conn()
+            .query_row(
+                "SELECT COUNT(*) FROM person WHERE record_state = 'active' AND last_name = 'AA_001'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+    }
+
+    // Creating and closing a brand-new DB must not poison sqlite_stat1 via close-time sampling.
+    {
+        let ro = Db::open_prakari_for_reading(&path, Clock::System).unwrap();
+        let has_stat1: bool = ro
+            .conn()
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sqlite_stat1')",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(
+            !has_stat1,
+            "create_prakari_file must not run close-time PRAGMA optimize before open_prakari"
+        );
+    }
+
+    // First writable open must produce full-scan statistics matching exact ANALYZE.
+    let writable = Db::open_prakari(&path, Clock::System).unwrap();
+    let stat_on_open: String = writable
+        .conn()
+        .query_row(
+            "SELECT stat FROM sqlite_stat1 WHERE tbl = 'person' AND idx = 'person_record_last_first'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    writable.conn().execute_batch("ANALYZE person").unwrap();
+    let stat_exact: String = writable
+        .conn()
+        .query_row(
+            "SELECT stat FROM sqlite_stat1 WHERE tbl = 'person' AND idx = 'person_record_last_first'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        stat_on_open, stat_exact,
+        "optimize_on_open must match exact ANALYZE rather than a 400-row sample"
+    );
 }

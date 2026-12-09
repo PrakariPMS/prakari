@@ -949,13 +949,14 @@ pub fn patient_by_id(
 }
 
 fn active_patient_view(db: &Db, patient_id: &str) -> rusqlite::Result<Option<PatientView>> {
-    let named = db
-        .conn()
+    let mut statement = db.conn().prepare_cached(
+        "SELECT person.first_name, person.last_name, person.birth_date, patient.home_office_id, patient.record_state \
+         FROM patient JOIN person ON person.id = patient.person_id \
+         WHERE patient.id = ?1 AND patient.record_state IN (?2, ?3) \
+           AND person.record_state = ?2",
+    )?;
+    let named = statement
         .query_row(
-            "SELECT person.first_name, person.last_name, person.birth_date, patient.home_office_id, patient.record_state \
-             FROM patient JOIN person ON person.id = patient.person_id \
-             WHERE patient.id = ?1 AND patient.record_state IN (?2, ?3) \
-               AND person.record_state = ?2",
             params![patient_id, ACTIVE_RECORD_STATE, MERGED_RECORD_STATE],
             |row| {
                 Ok((
@@ -993,13 +994,12 @@ fn active_patient_view(db: &Db, patient_id: &str) -> rusqlite::Result<Option<Pat
 }
 
 pub(crate) fn first_chart_number(db: &Db, patient_id: &str) -> rusqlite::Result<Option<String>> {
-    db.conn()
-        .query_row(
-            "SELECT raw_value FROM external_identifier \
-             WHERE target_id = ?1 AND entity_type = 'chart_number' ORDER BY id LIMIT 1",
-            [patient_id],
-            |row| row.get(0),
-        )
+    let mut statement = db.conn().prepare_cached(
+        "SELECT raw_value FROM external_identifier \
+         WHERE target_id = ?1 AND entity_type = 'chart_number' ORDER BY id LIMIT 1",
+    )?;
+    statement
+        .query_row([patient_id], |row| row.get(0))
         .optional()
 }
 
@@ -1024,26 +1024,24 @@ fn matching_people(
     limit: usize,
 ) -> rusqlite::Result<Vec<PeopleHit>> {
     let office_scope = patient_view_office_scope(db, reader.user_id)?;
-    let mut matches = Vec::new();
-    for candidate in listed_patients(db)? {
-        if !candidate_matches(&candidate, needle) {
-            continue;
-        }
-        if let Some(ref held) = office_scope
-            && !permissions::patient_visible_in_offices(db, &candidate.patient_id, held)?
-        {
-            continue;
-        }
-        matches.push(candidate);
+    if office_scope
+        .as_ref()
+        .is_some_and(std::collections::BTreeSet::is_empty)
+    {
+        return Ok(Vec::new());
     }
-    matches.sort_by(|left, right| candidate_order(left).cmp(&candidate_order(right)));
-    matches.truncate(limit);
+    let office_json = office_scope_json(office_scope.as_ref())?;
+    let matches = matching_patient_rows(db, needle, office_json.as_deref(), limit)?;
     let sight = ScheduleSight::of(db, reader.user_id)?;
     let mut hits = Vec::with_capacity(matches.len());
     for candidate in matches {
         let chart_id = lists::office_chart_id(db, &candidate.patient_id)?;
-        let (next_visit, next_visit_withheld) =
-            sight.filter(lists::next_visit(db, &candidate.patient_id)?);
+        let next_visit = match chart_id.as_deref() {
+            Some(chart_id) => lists::next_visit_for_chart(db, chart_id)?,
+            None => None,
+        };
+        let (next_visit, next_visit_withheld) = sight.filter(next_visit);
+        let chart_number = first_chart_number(db, &candidate.patient_id)?;
         let hit = PeopleHit {
             next_visit,
             next_visit_withheld,
@@ -1051,7 +1049,7 @@ fn matching_people(
             patient_id: candidate.patient_id,
             chart_id,
             display_name: display_name(&candidate.first_name, &candidate.last_name),
-            chart_number: candidate.chart_numbers.first().cloned(),
+            chart_number,
             birth_date: candidate.birth_date,
         };
         commands::audit_read_once(
@@ -1080,20 +1078,8 @@ pub fn search_persons(
     let limit = query.limit.clamp(1, PEOPLE_SEARCH_MAX_LIMIT) as usize;
     Ok(db.in_transaction(|db| {
         let office_scope = patient_view_office_scope(db, reader.user_id)?;
-        let mut hits = Vec::new();
-        for hit in listed_persons(db)? {
-            if !contains_text(&hit.display_name, &needle) {
-                continue;
-            }
-            if let Some(ref held) = office_scope
-                && let Some(ref patient_id) = hit.patient_id
-                && !permissions::patient_visible_in_offices(db, patient_id, held)?
-            {
-                continue;
-            }
-            hits.push(hit);
-        }
-        hits.truncate(limit);
+        let office_json = office_scope_json(office_scope.as_ref())?;
+        let hits = matching_person_rows(db, &needle, office_json.as_deref(), limit)?;
         for hit in &hits {
             if let Some(patient_id) = &hit.patient_id {
                 commands::audit_read_once(
@@ -1110,38 +1096,166 @@ pub fn search_persons(
     })?)
 }
 
-fn listed_persons(db: &Db) -> rusqlite::Result<Vec<PersonHit>> {
-    let mut statement = db.conn().prepare(
-        "SELECT person.id, person.first_name, person.last_name, person.birth_date, patient.id \
-         FROM person LEFT JOIN patient \
-           ON patient.person_id = person.id AND patient.record_state = ?1 \
-         WHERE person.record_state = ?1 \
-         ORDER BY person.last_name COLLATE NOCASE, person.first_name COLLATE NOCASE, \
-                  person.id, patient.id",
-    )?;
-    statement
-        .query_map([ACTIVE_RECORD_STATE], |row| {
-            Ok(PersonHit {
-                person_id: row.get(0)?,
-                display_name: display_name(&row.get::<_, String>(1)?, &row.get::<_, String>(2)?),
-                birth_date: row.get::<_, Option<SqlDate>>(3)?.map(|date| date.0),
-                patient_id: row.get(4)?,
-            })
-        })?
-        .collect()
+fn office_scope_json(
+    office_scope: Option<&std::collections::BTreeSet<String>>,
+) -> rusqlite::Result<Option<String>> {
+    let Some(held) = office_scope else {
+        return Ok(None);
+    };
+    let offices: Vec<&str> = held.iter().map(String::as_str).collect();
+    serde_json::to_string(&offices)
+        .map(Some)
+        .map_err(|failure| rusqlite::Error::ToSqlConversionFailure(Box::new(failure)))
 }
 
-struct ListedPatient {
+struct MatchedPatient {
     person_id: String,
     patient_id: String,
     first_name: String,
     last_name: String,
     birth_date: Option<NaiveDate>,
-    chart_numbers: Vec<String>,
 }
 
-fn listed_patients(db: &Db) -> rusqlite::Result<Vec<ListedPatient>> {
-    let mut statement = db.conn().prepare(
+fn map_matched_patient(row: &rusqlite::Row<'_>) -> rusqlite::Result<MatchedPatient> {
+    Ok(MatchedPatient {
+        person_id: row.get(0)?,
+        patient_id: row.get(1)?,
+        first_name: row.get(2)?,
+        last_name: row.get(3)?,
+        birth_date: row.get::<_, Option<SqlDate>>(4)?.map(|date| date.0),
+    })
+}
+
+fn map_person_hit(row: &rusqlite::Row<'_>) -> rusqlite::Result<PersonHit> {
+    Ok(PersonHit {
+        person_id: row.get(0)?,
+        display_name: display_name(&row.get::<_, String>(1)?, &row.get::<_, String>(2)?),
+        birth_date: row.get::<_, Option<SqlDate>>(3)?.map(|date| date.0),
+        patient_id: row.get(4)?,
+    })
+}
+
+fn matching_patient_rows(
+    db: &Db,
+    needle: &str,
+    office_json: Option<&str>,
+    limit: usize,
+) -> rusqlite::Result<Vec<MatchedPatient>> {
+    if !needle.is_ascii() {
+        return unicode_matching_patients(db, needle, office_json, limit);
+    }
+    let chart_person_ids = chart_number_matching_person_ids(db, needle)?;
+    if chart_person_ids.is_empty() {
+        name_matching_patients(db, needle, office_json, limit)
+    } else {
+        let chart_ids_json = serde_json::to_string(&chart_person_ids)
+            .map_err(|failure| rusqlite::Error::ToSqlConversionFailure(Box::new(failure)))?;
+        name_or_chart_matching_patients(db, needle, office_json, limit, &chart_ids_json)
+    }
+}
+
+fn chart_number_matching_person_ids(db: &Db, needle: &str) -> rusqlite::Result<Vec<String>> {
+    let mut statement = db.conn().prepare_cached(
+        "SELECT DISTINCT p.person_id \
+         FROM external_identifier ei \
+         CROSS JOIN patient p ON p.id = ei.target_id \
+         WHERE ei.entity_type = 'chart_number' \
+           AND instr(lower(ei.raw_value), ?1) > 0",
+    )?;
+    statement.query_map([needle], |row| row.get(0))?.collect()
+}
+
+// ASCII needles use SQLite's ASCII `lower()` and `COLLATE NOCASE` via the
+// `person_record_last_first` covering index so matching stops at `LIMIT`
+// without loading or sorting the full patient table in Rust. Non-ASCII
+// needles fall back to `unicode_matching_patients` for full Unicode folding.
+fn name_matching_patients(
+    db: &Db,
+    needle: &str,
+    office_json: Option<&str>,
+    limit: usize,
+) -> rusqlite::Result<Vec<MatchedPatient>> {
+    let mut statement = db.conn().prepare_cached(
+        "SELECT person.id, patient.id, person.first_name, person.last_name, person.birth_date \
+         FROM ( \
+           SELECT id, last_name, first_name FROM person \
+           WHERE record_state = ?1 \
+             AND instr(lower(first_name || ' ' || last_name), ?2) > 0 \
+           ORDER BY last_name COLLATE NOCASE, first_name COLLATE NOCASE, id \
+         ) matched \
+         JOIN person ON person.id = matched.id \
+         JOIN patient ON patient.person_id = person.id \
+         WHERE patient.record_state = ?1 \
+           AND (?3 IS NULL \
+                OR patient.home_office_id IN (SELECT value FROM json_each(?3)) \
+                OR EXISTS (SELECT 1 FROM appointment a JOIN chart c ON c.id = a.chart_id \
+                           WHERE c.patient_id = patient.id \
+                             AND a.office_id IN (SELECT value FROM json_each(?3))) \
+                OR EXISTS (SELECT 1 FROM procedure p JOIN chart c ON c.id = p.chart_id \
+                           WHERE c.patient_id = patient.id \
+                             AND p.office_id IN (SELECT value FROM json_each(?3)))) \
+         ORDER BY matched.last_name COLLATE NOCASE, matched.first_name COLLATE NOCASE, patient.id \
+         LIMIT ?4",
+    )?;
+    statement
+        .query_map(
+            params![ACTIVE_RECORD_STATE, needle, office_json, limit as i64],
+            map_matched_patient,
+        )?
+        .collect()
+}
+
+fn name_or_chart_matching_patients(
+    db: &Db,
+    needle: &str,
+    office_json: Option<&str>,
+    limit: usize,
+    chart_ids_json: &str,
+) -> rusqlite::Result<Vec<MatchedPatient>> {
+    let mut statement = db.conn().prepare_cached(
+        "SELECT person.id, patient.id, person.first_name, person.last_name, person.birth_date \
+         FROM ( \
+           SELECT id, last_name, first_name FROM person \
+           WHERE record_state = ?1 \
+             AND (instr(lower(first_name || ' ' || last_name), ?2) > 0 \
+                  OR id IN (SELECT value FROM json_each(?5))) \
+           ORDER BY last_name COLLATE NOCASE, first_name COLLATE NOCASE, id \
+         ) matched \
+         JOIN person ON person.id = matched.id \
+         JOIN patient ON patient.person_id = person.id \
+         WHERE patient.record_state = ?1 \
+           AND (?3 IS NULL \
+                OR patient.home_office_id IN (SELECT value FROM json_each(?3)) \
+                OR EXISTS (SELECT 1 FROM appointment a JOIN chart c ON c.id = a.chart_id \
+                           WHERE c.patient_id = patient.id \
+                             AND a.office_id IN (SELECT value FROM json_each(?3))) \
+                OR EXISTS (SELECT 1 FROM procedure p JOIN chart c ON c.id = p.chart_id \
+                           WHERE c.patient_id = patient.id \
+                             AND p.office_id IN (SELECT value FROM json_each(?3)))) \
+         ORDER BY matched.last_name COLLATE NOCASE, matched.first_name COLLATE NOCASE, patient.id \
+         LIMIT ?4",
+    )?;
+    statement
+        .query_map(
+            params![
+                ACTIVE_RECORD_STATE,
+                needle,
+                office_json,
+                limit as i64,
+                chart_ids_json,
+            ],
+            map_matched_patient,
+        )?
+        .collect()
+}
+
+fn unicode_matching_patients(
+    db: &Db,
+    needle: &str,
+    office_json: Option<&str>,
+    limit: usize,
+) -> rusqlite::Result<Vec<MatchedPatient>> {
+    let mut statement = db.conn().prepare_cached(
         "SELECT person.id, patient.id, person.first_name, person.last_name, person.birth_date, \
                 external_identifier.raw_value \
          FROM person \
@@ -1151,62 +1265,143 @@ fn listed_patients(db: &Db) -> rusqlite::Result<Vec<ListedPatient>> {
           AND external_identifier.entity_type = 'chart_number' \
          WHERE person.record_state = ?1 \
            AND patient.record_state = ?1 \
+           AND (?2 IS NULL \
+                OR patient.home_office_id IN (SELECT value FROM json_each(?2)) \
+                OR EXISTS (SELECT 1 FROM appointment a JOIN chart c ON c.id = a.chart_id \
+                           WHERE c.patient_id = patient.id \
+                             AND a.office_id IN (SELECT value FROM json_each(?2))) \
+                OR EXISTS (SELECT 1 FROM procedure p JOIN chart c ON c.id = p.chart_id \
+                           WHERE c.patient_id = patient.id \
+                             AND p.office_id IN (SELECT value FROM json_each(?2)))) \
          ORDER BY patient.id, external_identifier.id",
     )?;
-    let rows = statement.query_map([ACTIVE_RECORD_STATE], |row| {
-        Ok(PatientRow {
-            person_id: row.get(0)?,
-            patient_id: row.get(1)?,
-            first_name: row.get(2)?,
-            last_name: row.get(3)?,
-            birth_date: row.get::<_, Option<SqlDate>>(4)?.map(|date| date.0),
-            chart_number: row.get(5)?,
-        })
+    let rows = statement.query_map(params![ACTIVE_RECORD_STATE, office_json], |row| {
+        Ok((
+            MatchedPatient {
+                person_id: row.get(0)?,
+                patient_id: row.get(1)?,
+                first_name: row.get(2)?,
+                last_name: row.get(3)?,
+                birth_date: row.get::<_, Option<SqlDate>>(4)?.map(|date| date.0),
+            },
+            row.get::<_, Option<String>>(5)?,
+        ))
     })?;
-    let mut grouped = Vec::new();
+    let mut matches: Vec<MatchedPatient> = Vec::new();
+    let mut current: Option<(MatchedPatient, bool)> = None;
     for row in rows {
-        push_patient_row(&mut grouped, row?);
-    }
-    Ok(grouped)
-}
-
-struct PatientRow {
-    person_id: String,
-    patient_id: String,
-    first_name: String,
-    last_name: String,
-    birth_date: Option<NaiveDate>,
-    chart_number: Option<String>,
-}
-
-fn push_patient_row(grouped: &mut Vec<ListedPatient>, row: PatientRow) {
-    if let Some(current) = grouped.last_mut()
-        && current.patient_id == row.patient_id
-    {
-        current.chart_numbers.extend(row.chart_number);
-        return;
-    }
-    grouped.push(ListedPatient {
-        person_id: row.person_id,
-        patient_id: row.patient_id,
-        first_name: row.first_name,
-        last_name: row.last_name,
-        birth_date: row.birth_date,
-        chart_numbers: row.chart_number.into_iter().collect(),
-    });
-}
-
-fn candidate_matches(candidate: &ListedPatient, needle: &str) -> bool {
-    contains_text(&candidate.first_name, needle)
-        || contains_text(&candidate.last_name, needle)
-        || contains_text(
+        let (candidate, chart_number) = row?;
+        let chart_hit = chart_number
+            .as_deref()
+            .is_some_and(|number| contains_text(number, needle));
+        if let Some((ref active, ref mut matched)) = current
+            && active.patient_id == candidate.patient_id
+        {
+            *matched = *matched || chart_hit;
+            continue;
+        }
+        if let Some((prev, true)) = current.take() {
+            matches.push(prev);
+        }
+        let name_hit = contains_text(
             &display_name(&candidate.first_name, &candidate.last_name),
             needle,
+        );
+        current = Some((candidate, name_hit || chart_hit));
+    }
+    if let Some((prev, true)) = current {
+        matches.push(prev);
+    }
+    matches.sort_by(|left, right| {
+        (
+            left.last_name.to_lowercase(),
+            left.first_name.to_lowercase(),
+            left.patient_id.as_str(),
         )
-        || candidate
-            .chart_numbers
-            .iter()
-            .any(|number| contains_text(number, needle))
+            .cmp(&(
+                right.last_name.to_lowercase(),
+                right.first_name.to_lowercase(),
+                right.patient_id.as_str(),
+            ))
+    });
+    matches.truncate(limit);
+    Ok(matches)
+}
+
+fn matching_person_rows(
+    db: &Db,
+    needle: &str,
+    office_json: Option<&str>,
+    limit: usize,
+) -> rusqlite::Result<Vec<PersonHit>> {
+    if !needle.is_ascii() {
+        return unicode_matching_persons(db, needle, office_json, limit);
+    }
+    let mut statement = db.conn().prepare_cached(
+        "SELECT person.id, person.first_name, person.last_name, person.birth_date, patient.id \
+         FROM ( \
+           SELECT id, last_name, first_name FROM person \
+           WHERE record_state = ?1 \
+             AND instr(lower(first_name || ' ' || last_name), ?2) > 0 \
+           ORDER BY last_name COLLATE NOCASE, first_name COLLATE NOCASE, id \
+         ) matched \
+         JOIN person ON person.id = matched.id \
+         LEFT JOIN patient ON patient.person_id = person.id AND patient.record_state = ?1 \
+         WHERE (?3 IS NULL \
+                OR patient.id IS NULL \
+                OR patient.home_office_id IN (SELECT value FROM json_each(?3)) \
+                OR EXISTS (SELECT 1 FROM appointment a JOIN chart c ON c.id = a.chart_id \
+                           WHERE c.patient_id = patient.id \
+                             AND a.office_id IN (SELECT value FROM json_each(?3))) \
+                OR EXISTS (SELECT 1 FROM procedure p JOIN chart c ON c.id = p.chart_id \
+                           WHERE c.patient_id = patient.id \
+                             AND p.office_id IN (SELECT value FROM json_each(?3)))) \
+         ORDER BY matched.last_name COLLATE NOCASE, matched.first_name COLLATE NOCASE, \
+                  matched.id, patient.id \
+         LIMIT ?4",
+    )?;
+    statement
+        .query_map(
+            params![ACTIVE_RECORD_STATE, needle, office_json, limit as i64],
+            map_person_hit,
+        )?
+        .collect()
+}
+
+fn unicode_matching_persons(
+    db: &Db,
+    needle: &str,
+    office_json: Option<&str>,
+    limit: usize,
+) -> rusqlite::Result<Vec<PersonHit>> {
+    let mut statement = db.conn().prepare_cached(
+        "SELECT person.id, person.first_name, person.last_name, person.birth_date, patient.id \
+         FROM person \
+         LEFT JOIN patient ON patient.person_id = person.id AND patient.record_state = ?1 \
+         WHERE person.record_state = ?1 \
+           AND (?2 IS NULL \
+                OR patient.id IS NULL \
+                OR patient.home_office_id IN (SELECT value FROM json_each(?2)) \
+                OR EXISTS (SELECT 1 FROM appointment a JOIN chart c ON c.id = a.chart_id \
+                           WHERE c.patient_id = patient.id \
+                             AND a.office_id IN (SELECT value FROM json_each(?2))) \
+                OR EXISTS (SELECT 1 FROM procedure p JOIN chart c ON c.id = p.chart_id \
+                           WHERE c.patient_id = patient.id \
+                             AND p.office_id IN (SELECT value FROM json_each(?2)))) \
+         ORDER BY person.last_name COLLATE NOCASE, person.first_name COLLATE NOCASE, \
+                  person.id, patient.id",
+    )?;
+    let mut hits = Vec::new();
+    for row in statement.query_map(params![ACTIVE_RECORD_STATE, office_json], map_person_hit)? {
+        let hit = row?;
+        if contains_text(&hit.display_name, needle) {
+            hits.push(hit);
+            if hits.len() >= limit {
+                break;
+            }
+        }
+    }
+    Ok(hits)
 }
 
 fn contains_text(haystack: &str, needle: &str) -> bool {
@@ -1217,16 +1412,8 @@ pub(crate) fn display_name(first_name: &str, last_name: &str) -> String {
     format!("{first_name} {last_name}")
 }
 
-fn candidate_order(candidate: &ListedPatient) -> (String, String, &str) {
-    (
-        candidate.last_name.to_lowercase(),
-        candidate.first_name.to_lowercase(),
-        candidate.patient_id.as_str(),
-    )
-}
-
 fn find_people(db: &Db, query: &PersonQuery) -> rusqlite::Result<Vec<PersonMatch>> {
-    let mut statement = db.conn().prepare(
+    let mut statement = db.conn().prepare_cached(
         "SELECT person.id, person.first_name, person.last_name, person.birth_date, patient.id \
          FROM person LEFT JOIN patient ON patient.person_id = person.id \
          WHERE person.record_state = ?4 \
@@ -1677,15 +1864,15 @@ pub fn person_contact_points(
         },
     )?;
     Ok(db.in_transaction(|db| {
-        let active: bool = db.conn().query_row(
+        let mut active_stmt = db.conn().prepare_cached(
             "SELECT EXISTS (SELECT 1 FROM person WHERE id = ?1 AND record_state = ?2)",
-            params![person_id, ACTIVE_STATE],
-            |row| row.get(0),
         )?;
+        let active: bool =
+            active_stmt.query_row(params![person_id, ACTIVE_STATE], |row| row.get(0))?;
         if !active {
             return Ok(Vec::new());
         }
-        let mut statement = db.conn().prepare(
+        let mut statement = db.conn().prepare_cached(
             "SELECT id, person_id, kind, value, use, rank, effective_from, effective_to \
              FROM contact_point \
              WHERE person_id = ?1 \

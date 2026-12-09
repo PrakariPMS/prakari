@@ -5,6 +5,7 @@ use axum::http::{Extensions, StatusCode};
 use axum::response::{IntoResponse, Response};
 use prakari::commands::{CommandError, CommandRequest, Reader};
 use prakari::dates::parse_date;
+use prakari::documents;
 use prakari::forms::{self, FormError, FormFiling, HipaaRefusal};
 
 use super::documents::{document_refusal, stored_file_response, with_document_security_headers};
@@ -40,14 +41,22 @@ pub(super) async fn read_unfiled_form_files(
     Path(patient_id): Path<String>,
     caller: Authenticated,
 ) -> Result<Json<Vec<String>>, ApiError> {
-    let files = app
+    let pending = app
         .store
         .call(move |db| {
             let reader = Reader {
                 user_id: &caller.user_id,
             };
-            forms::unfiled_form_files(db, &reader, &patient_id).map_err(form_failure)
+            documents::prepare_unfiled_form_files(db, &reader, &patient_id).map_err(form_failure)
         })
+        .await
+        .map_err(ApiError::internal)??;
+    let scanned = tokio::task::spawn_blocking(move || pending.scan_disk())
+        .await
+        .map_err(ApiError::internal)?;
+    let files = app
+        .store
+        .call(move |db| scanned.finish(db).map_err(form_failure))
         .await
         .map_err(ApiError::internal)??;
     Ok(Json(files))
@@ -73,15 +82,23 @@ async fn signed_form_file_response(
     caller: Result<Authenticated, ApiError>,
 ) -> Result<Response, ApiError> {
     let caller = caller?;
-    let file = app
+    let pending = app
         .store
         .call(move |db| {
             let reader = Reader {
                 user_id: &caller.user_id,
             };
-            forms::signed_form_file(db, &reader, &patient_id, &form_signature_id)
+            documents::prepare_signed_form_file(db, &reader, &patient_id, &form_signature_id)
                 .map_err(form_failure)
         })
+        .await
+        .map_err(ApiError::internal)??;
+    let loaded = tokio::task::spawn_blocking(move || pending.read_from_disk())
+        .await
+        .map_err(ApiError::internal)?;
+    let file = app
+        .store
+        .call(move |db| loaded.finish(db).map_err(form_failure))
         .await
         .map_err(ApiError::internal)??;
     stored_file_response(file)

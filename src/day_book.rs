@@ -346,14 +346,13 @@ pub(crate) fn visit_for_chart(
 ) -> Result<Option<ChartVisit>, CommandError> {
     let chart_exists: Option<String> = db
         .conn()
-        .query_row("SELECT id FROM chart WHERE id = ?1", [chart_id], |row| {
-            row.get(0)
-        })
+        .prepare_cached("SELECT id FROM chart WHERE id = ?1")?
+        .query_row([chart_id], |row| row.get(0))
         .optional()?;
     if chart_exists.is_none() {
         return Err(CommandError::Clinical(ClinicalError::UnknownChart));
     }
-    let mut statement = db.conn().prepare(
+    let mut statement = db.conn().prepare_cached(
         "SELECT appointment.id, appointment.office_id, appointment.starts_local, appointment.status, appointment.flow, appointment.ends_local \
          FROM appointment \
          WHERE appointment.chart_id = ?1 \
@@ -377,12 +376,22 @@ pub(crate) fn visit_for_chart(
             },
         )?
         .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut zone_cache: BTreeMap<String, (Tz, NaiveDate, NaiveDateTime)> = BTreeMap::new();
     let mut ranked = Vec::new();
     for (appointment_id, office_id, starts_local, status, flow, ends_local) in candidates {
         if !held.contains(&office_id) {
             continue;
         }
-        let today = local_time::local_today(db, &office_id)?;
+        let (_, today, now) = if let Some(&cached) = zone_cache.get(&office_id) {
+            cached
+        } else {
+            let zone = local_time::building_zone(db, &office_id)?;
+            let now_utc = db.now_utc();
+            let now_local = zone.from_utc_datetime(&now_utc).naive_local();
+            let entry = (zone, now_local.date(), now_local);
+            zone_cache.entry(office_id.clone()).or_insert(entry);
+            entry
+        };
         let start = parse_local_datetime(&starts_local).ok_or_else(|| {
             rusqlite::Error::InvalidColumnType(2, "starts_local".into(), Type::Text)
         })?;
@@ -392,7 +401,6 @@ pub(crate) fn visit_for_chart(
         if !covers_day(start, end, today) {
             continue;
         }
-        let now = local_time::local_now(db, &office_id)?;
         let seconds = start.and_utc().timestamp();
         let overran_an_earlier_day = start.date() < today && end <= now;
         let rank = (
@@ -408,7 +416,10 @@ pub(crate) fn visit_for_chart(
     if let Some((_, appointment_id, office_id, starts_local, status, today)) =
         ranked.into_iter().next()
     {
-        let zone = local_time::building_zone(db, &office_id)?;
+        let zone = zone_cache
+            .get(&office_id)
+            .map(|(zone, _, _)| *zone)
+            .unwrap_or(local_time::building_zone(db, &office_id)?);
         let day = Day {
             db,
             office_id: &office_id,
@@ -419,15 +430,17 @@ pub(crate) fn visit_for_chart(
         };
         let no_show = status == AppointmentStatus::NoShow.as_str();
         let provider_segments = provider_segments(&day, &appointment_id, no_show)?;
-        let (ends_local, flow, appointment_type): (String, String, Option<String>) =
-            db.conn().query_row(
+        let (ends_local, flow, appointment_type): (String, String, Option<String>) = db
+            .conn()
+            .prepare_cached(
                 "SELECT appointment.ends_local, appointment.flow, appointment_type.name \
                  FROM appointment \
                  LEFT JOIN appointment_type ON appointment_type.id = appointment.appointment_type_id \
                  WHERE appointment.id = ?1",
-                [&appointment_id],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-            )?;
+            )?
+            .query_row([&appointment_id], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })?;
         return Ok(Some(ChartVisit {
             operatory: placed_operatory_name(db, &appointment_id, no_show)?,
             procedure_codes: procedure_codes(db, &appointment_id)?,
@@ -567,11 +580,10 @@ fn read_day(
         today: local_time::today_for_zone(db, zone),
         reader_id,
     };
-    let (office_name, goal_cents): (String, Option<i64>) = db.conn().query_row(
-        "SELECT name, daily_production_goal_cents FROM office WHERE id = ?1",
-        params![office_id],
-        |row| Ok((row.get(0)?, row.get(1)?)),
-    )?;
+    let (office_name, goal_cents): (String, Option<i64>) = db
+        .conn()
+        .prepare_cached("SELECT name, daily_production_goal_cents FROM office WHERE id = ?1")?
+        .query_row(params![office_id], |row| Ok((row.get(0)?, row.get(1)?)))?;
     let nearby = nearby_reservations(&day)?;
     let on_date: Vec<&StoredReservation> = nearby
         .iter()
@@ -730,22 +742,24 @@ fn cancelled_production_cents(day: &Day) -> Result<i64, CommandError> {
         .checked_add_days(Days::new(2))
         .unwrap_or(day.date)
         .and_time(NaiveTime::MIN);
-    let mut statement = day.db.conn().prepare(
+    let mut statement = day.db.conn().prepare_cached(
         "SELECT appointment.id, live_cancel.occurred_at \
-         FROM appointment \
-         JOIN appointment_event live_cancel ON live_cancel.id = ( \
-             SELECT candidate.id FROM appointment_event candidate \
-             WHERE candidate.appointment_id = appointment.id \
-               AND candidate.type = ?3 \
-               AND NOT EXISTS ( \
-                   SELECT 1 FROM appointment_event undone \
-                   WHERE undone.undoes_event_id = candidate.id \
-                     AND undone.type = ?4) \
-             ORDER BY candidate.position DESC LIMIT 1) \
-         WHERE appointment.office_id = ?1 \
-           AND appointment.status = ?2 \
+         FROM appointment_event live_cancel \
+         JOIN appointment ON appointment.id = live_cancel.appointment_id \
+         WHERE live_cancel.type = ?3 \
            AND live_cancel.occurred_at >= ?5 \
            AND live_cancel.occurred_at < ?6 \
+           AND appointment.office_id = ?1 \
+           AND appointment.status = ?2 \
+           AND live_cancel.id = ( \
+               SELECT candidate.id FROM appointment_event candidate \
+               WHERE candidate.appointment_id = appointment.id \
+                 AND candidate.type = ?3 \
+                 AND NOT EXISTS ( \
+                     SELECT 1 FROM appointment_event undone \
+                     WHERE undone.undoes_event_id = candidate.id \
+                       AND undone.type = ?4) \
+               ORDER BY candidate.position DESC LIMIT 1) \
            AND NOT EXISTS ( \
                SELECT 1 FROM appointment replacement \
                WHERE replacement.replaces_appointment_id = appointment.id)",
@@ -767,6 +781,9 @@ fn cancelled_production_cents(day: &Day) -> Result<i64, CommandError> {
         if day.falls_on_date(occurred_at) {
             ids.push(id);
         }
+    }
+    if ids.is_empty() {
+        return Ok(0);
     }
     let items = items_by_appointment(day, &ids, &BTreeMap::new(), false)?;
     Ok(items
@@ -1103,14 +1120,35 @@ fn items_by_appointment(
     providers_by_appointment: &BTreeMap<String, String>,
     sees_patient: bool,
 ) -> Result<BTreeMap<String, Vec<VisitItem>>, CommandError> {
+    if appointment_ids.is_empty() {
+        return Ok(BTreeMap::new());
+    }
     let rows = chart_events::plan::appointment_item_rows(day.db, appointment_ids)?;
+    if rows.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let plan_item_ids = distinct_ids(rows.iter().filter_map(|row| row.plan_item_id.clone()));
+    let completed_by_plan_item = if sees_patient {
+        chart_events::plan::completion_procedures_by_plan_item(day.db, &plan_item_ids)?
+    } else {
+        BTreeMap::new()
+    };
+    let mut fee_dates_by_plan_item: BTreeMap<String, NaiveDate> = BTreeMap::new();
     let mut grouped: BTreeMap<String, Vec<(chart_events::plan::AppointmentItemRow, NaiveDate)>> =
         BTreeMap::new();
     for row in rows {
         let fee_date = match row.plan_item_id.as_deref() {
             Some(plan_item_id) => {
-                let recorded_at = chart_events::plan::item_recorded_at(day.db, plan_item_id)?;
-                day.local(recorded_at.0).date()
+                if let Some(&cached) = fee_dates_by_plan_item.get(plan_item_id) {
+                    cached
+                } else {
+                    let recorded_at = chart_events::plan::item_recorded_at(day.db, plan_item_id)?;
+                    let local_date = day.local(recorded_at.0).date();
+                    fee_dates_by_plan_item
+                        .entry(plan_item_id.to_string())
+                        .or_insert(local_date);
+                    local_date
+                }
             }
             None => day.date,
         };
@@ -1122,6 +1160,15 @@ fn items_by_appointment(
     let mut estimates_by_key: BTreeMap<(String, String), ChartEstimates> = BTreeMap::new();
     if sees_patient {
         for (appointment_id, entries) in &grouped {
+            let needs_plan_estimate = entries.iter().any(|(row, _)| {
+                row.procedure_id.is_none()
+                    && row.plan_item_id.as_deref().is_some_and(|plan_item_id| {
+                        !completed_by_plan_item.contains_key(plan_item_id)
+                    })
+            });
+            if !needs_plan_estimate {
+                continue;
+            }
             let chart_id = entries[0].0.chart_id.as_str();
             let provider_id = providers_by_appointment
                 .get(appointment_id)
@@ -1135,6 +1182,7 @@ fn items_by_appointment(
         }
     }
     let mut descriptions: BTreeMap<String, String> = BTreeMap::new();
+    let mut fee_cache: BTreeMap<(String, String, String, NaiveDate), Option<i64>> = BTreeMap::new();
     let mut items = BTreeMap::new();
     for (appointment_id, entries) in grouped {
         let provider_id = providers_by_appointment
@@ -1153,17 +1201,35 @@ fn items_by_appointment(
                     .or_insert(loaded)
                     .clone()
             };
-            let fee_cents = fee_catalog::plan_item_fee_cents_for(
-                day.db,
-                &row.chart_id,
-                provider_id,
-                &row.procedure_code_id,
-                day.office_id,
-                day.date,
+            let fee_key = (
+                row.chart_id.clone(),
+                provider_id.to_string(),
+                row.procedure_code_id.clone(),
                 fee_date,
-            )?;
+            );
+            let fee_cents = if let Some(&cached) = fee_cache.get(&fee_key) {
+                cached
+            } else {
+                let loaded = fee_catalog::plan_item_fee_cents_for(
+                    day.db,
+                    &row.chart_id,
+                    provider_id,
+                    &row.procedure_code_id,
+                    day.office_id,
+                    day.date,
+                    fee_date,
+                )?;
+                fee_cache.entry(fee_key).or_insert(loaded);
+                loaded
+            };
             let (patient_cents, estimate_basis) = if sees_patient {
-                let (amounts, basis) = item_figure(day, &row, provider_id, &estimates_by_key)?;
+                let (amounts, basis) = item_figure(
+                    day,
+                    &row,
+                    provider_id,
+                    &completed_by_plan_item,
+                    &estimates_by_key,
+                )?;
                 (amounts.map(|amounts| amounts.patient_cents), Some(basis))
             } else {
                 (None, None)
@@ -1191,17 +1257,16 @@ fn item_figure(
     day: &Day,
     row: &chart_events::plan::AppointmentItemRow,
     provider_id: &str,
+    completed_by_plan_item: &BTreeMap<String, String>,
     estimates_by_key: &BTreeMap<(String, String), ChartEstimates>,
 ) -> Result<(Option<coverage::PayerAmounts>, Basis), CommandError> {
     let completed_procedure_id = match (&row.procedure_id, &row.plan_item_id) {
-        (Some(procedure_id), _) => Some(procedure_id.clone()),
-        (None, Some(plan_item_id)) => {
-            chart_events::plan::completion_procedure_id(day.db, plan_item_id)?
-        }
+        (Some(procedure_id), _) => Some(procedure_id.as_str()),
+        (None, Some(plan_item_id)) => completed_by_plan_item.get(plan_item_id).map(String::as_str),
         (None, None) => None,
     };
     if let Some(procedure_id) = completed_procedure_id {
-        return chart_summary::completed_procedure_figure(day.db, &row.chart_id, &procedure_id);
+        return chart_summary::completed_procedure_figure(day.db, &row.chart_id, procedure_id);
     }
     let key = (row.chart_id.clone(), provider_id.to_string());
     let computed = row
@@ -1357,7 +1422,9 @@ fn labs_by_appointment(
 fn case_short_items(db: &Db, lab_case_id: &str) -> rusqlite::Result<String> {
     let item_ids: Vec<String> = db
         .conn()
-        .prepare("SELECT plan_item_id FROM lab_case_item WHERE lab_case_id = ?1 ORDER BY position")?
+        .prepare_cached(
+            "SELECT plan_item_id FROM lab_case_item WHERE lab_case_id = ?1 ORDER BY position",
+        )?
         .query_map([lab_case_id], |row| row.get(0))?
         .collect::<rusqlite::Result<_>>()?;
     let mut parts = Vec::with_capacity(item_ids.len());
@@ -1376,11 +1443,9 @@ fn case_short_items(db: &Db, lab_case_id: &str) -> rusqlite::Result<String> {
             None => {
                 let code_id = chart_events::plan::item_procedure_code_id(db, plan_item_id)?
                     .ok_or(rusqlite::Error::QueryReturnedNoRows)?;
-                db.conn().query_row(
-                    "SELECT code FROM procedurecode WHERE id = ?1",
-                    [code_id],
-                    |row| row.get(0),
-                )?
+                db.conn()
+                    .prepare_cached("SELECT code FROM procedurecode WHERE id = ?1")?
+                    .query_row([code_id], |row| row.get(0))?
             }
         };
         parts.push(label);
@@ -1524,7 +1589,7 @@ fn bands(
 }
 
 fn operatories(day: &Day) -> rusqlite::Result<Vec<StoredOperatory>> {
-    let mut statement = day.db.conn().prepare(
+    let mut statement = day.db.conn().prepare_cached(
         "SELECT id, name, kind, terminated_on FROM operatory WHERE office_id = ?1 \
              ORDER BY name, id",
     )?;
@@ -1574,7 +1639,7 @@ fn providers_on_date(
 }
 
 fn office_providers(day: &Day, table: &str) -> rusqlite::Result<Vec<NamedProvider>> {
-    let mut statement = day.db.conn().prepare(&format!(
+    let mut statement = day.db.conn().prepare_cached(&format!(
         "SELECT provider.id, provider.name FROM provider \
          WHERE provider.id IN (SELECT provider_id FROM {table} WHERE office_id = ?1) \
          ORDER BY provider.name, provider.id"
@@ -1594,18 +1659,16 @@ fn resource_name(db: &Db, resource: &Resource) -> rusqlite::Result<String> {
         Resource::Operatory(id) => ("operatory", id),
         Resource::Provider(id) => ("provider", id),
     };
-    db.conn().query_row(
-        &format!("SELECT name FROM {table} WHERE id = ?1"),
-        params![id],
-        |row| row.get(0),
-    )
+    db.conn()
+        .prepare_cached(&format!("SELECT name FROM {table} WHERE id = ?1"))?
+        .query_row(params![id], |row| row.get(0))
 }
 
 fn nearby_reservations(day: &Day) -> rusqlite::Result<Vec<StoredReservation>> {
     let midnight = day.date.and_time(NaiveTime::MIN);
     let from = midnight.checked_sub_days(Days::new(1)).unwrap_or(midnight);
     let until = midnight.checked_add_days(Days::new(2)).unwrap_or(midnight);
-    let mut statement = day.db.conn().prepare(
+    let mut statement = day.db.conn().prepare_cached(
         "SELECT appointment_id, operatory_id, provider_id, patient_id, starts_at, ends_at \
          FROM resource_reservation \
          WHERE office_id = ?1 AND released_at IS NULL AND starts_at >= ?2 AND starts_at < ?3 \
@@ -1631,9 +1694,12 @@ fn nearby_reservations(day: &Day) -> rusqlite::Result<Vec<StoredReservation>> {
 }
 
 fn no_show_ids(day: &Day) -> rusqlite::Result<Vec<String>> {
-    let mut statement = day.db.conn().prepare(
+    let day_start = local_datetime_text(day.date.and_time(NaiveTime::MIN));
+    let next_day = day.date.checked_add_days(Days::new(1)).unwrap_or(day.date);
+    let day_end = local_datetime_text(next_day.and_time(NaiveTime::MIN));
+    let mut statement = day.db.conn().prepare_cached(
         "SELECT id FROM appointment \
-         WHERE office_id = ?1 AND status = ?2 AND substr(starts_local, 1, 10) = ?3 \
+         WHERE office_id = ?1 AND status = ?2 AND starts_local >= ?3 AND starts_local < ?4 \
            AND NOT EXISTS (SELECT 1 FROM appointment replacement \
                            WHERE replacement.replaces_appointment_id = appointment.id) \
          ORDER BY starts_local, id",
@@ -1643,7 +1709,8 @@ fn no_show_ids(day: &Day) -> rusqlite::Result<Vec<String>> {
             params![
                 day.office_id,
                 AppointmentStatus::NoShow.as_str(),
-                date_text(day.date)
+                day_start,
+                day_end,
             ],
             |row| row.get(0),
         )?
@@ -1741,7 +1808,12 @@ fn appointment_cards(
         .iter()
         .map(|(card, _)| card.appointment_id.clone())
         .collect();
+    let chart_ids = distinct_ids(raw_cards.iter().map(|(card, _)| card.chart_id.clone()));
     let arrived_map = arrived_at_by_appointment(day.db, &found_ids)?;
+    let procedure_codes_map =
+        chart_events::plan::appointment_procedure_codes_by_appointment(day.db, &found_ids)?;
+    let medical_alerts_map = medical_alerts_by_chart(day.db, &chart_ids)?;
+    let deposit_ids = appointments_with_deposits(day.db, &found_ids)?;
     let active_ids: Vec<String> = raw_cards
         .iter()
         .filter(|(card, _)| card.status != AppointmentStatus::NoShow.as_str())
@@ -1749,24 +1821,20 @@ fn appointment_cards(
         .collect();
     let active_operatories = active_operatories_by_appointment(day.db, &active_ids)?;
     let active_segments = active_provider_segments_by_appointment(day, &active_ids)?;
-    let mut alert_cache: BTreeMap<String, bool> = BTreeMap::new();
     let mut cards = Vec::with_capacity(raw_cards.len());
     for (mut card, type_procedure_code) in raw_cards.drain(..) {
         let appointment_id = card.appointment_id.clone();
         let no_show = card.status == AppointmentStatus::NoShow.as_str();
-        card.procedure_codes = procedure_codes(day.db, &appointment_id)?;
+        card.procedure_codes = procedure_codes_map
+            .get(&appointment_id)
+            .cloned()
+            .unwrap_or_default();
         if card.procedure_codes.is_empty()
             && let Some(code) = type_procedure_code
         {
             card.procedure_codes.push(code);
         }
-        card.medical_alert = if let Some(&cached) = alert_cache.get(&card.chart_id) {
-            cached
-        } else {
-            let value = medical_alert(day.db, &card.chart_id)?;
-            alert_cache.entry(card.chart_id.clone()).or_insert(value);
-            value
-        };
+        card.medical_alert = medical_alerts_map.contains(&card.chart_id);
         if no_show {
             card.operatory_id = placed_operatory(day.db, &appointment_id, true)?;
             card.provider_segments = provider_segments(day, &appointment_id, true)?;
@@ -1778,7 +1846,11 @@ fn appointment_cards(
                 .unwrap_or_default();
         }
         card.arrived_at = arrived_map.get(&appointment_id).copied();
-        card.deposit = waitlist_policy::deposit_for_appointment(day.db, &appointment_id)?;
+        card.deposit = if deposit_ids.contains(&appointment_id) {
+            waitlist_policy::deposit_for_appointment(day.db, &appointment_id)?
+        } else {
+            None
+        };
         let deposit_pending = card
             .deposit
             .as_ref()
@@ -1802,6 +1874,69 @@ fn appointment_cards(
         cards.push(card);
     }
     Ok(cards)
+}
+
+fn medical_alerts_by_chart(db: &Db, chart_ids: &[String]) -> rusqlite::Result<BTreeSet<String>> {
+    if chart_ids.is_empty() {
+        return Ok(BTreeSet::new());
+    }
+    let ids_json = crate::db::to_json(chart_ids)?;
+    let direct = db.query_cached_all(
+        "SELECT DISTINCT chart_id FROM allergy \
+         WHERE chart_id IN (SELECT value FROM json_each(?1)) AND status = ?2 \
+         UNION \
+         SELECT DISTINCT chart_id FROM risk_flag \
+         WHERE chart_id IN (SELECT value FROM json_each(?1)) AND status = ?2 \
+           AND flag NOT IN ('tobacco', 'diabetes')",
+        params![ids_json, history::ACTIVE_STATUS],
+        |row| row.get::<_, String>(0),
+    )?;
+    let mut alerts: BTreeSet<String> = direct.into_iter().collect();
+    let remaining: Vec<String> = chart_ids
+        .iter()
+        .filter(|id| !alerts.contains(*id))
+        .cloned()
+        .collect();
+    if !remaining.is_empty() {
+        let rem_json = crate::db::to_json(&remaining)?;
+        let with_merged = db.query_cached_all(
+            "SELECT DISTINCT owner.id \
+             FROM chart owner \
+             JOIN chart merged ON merged.patient_id = owner.patient_id \
+               AND merged.role = 'merged' AND merged.record_state = ?2 \
+             WHERE owner.id IN (SELECT value FROM json_each(?1)) \
+               AND owner.role = 'office'",
+            params![rem_json, history::ACTIVE_STATUS],
+            |row| row.get::<_, String>(0),
+        )?;
+        for chart_id in with_merged {
+            if matches!(
+                history::current_allergy_status(db, &chart_id)?,
+                AllergyStatus::HasAllergies { .. }
+            ) || history::has_active_risk_flag(db, &chart_id)?
+            {
+                alerts.extend([chart_id]);
+            }
+        }
+    }
+    Ok(alerts)
+}
+
+fn appointments_with_deposits(
+    db: &Db,
+    appointment_ids: &[String],
+) -> rusqlite::Result<BTreeSet<String>> {
+    if appointment_ids.is_empty() {
+        return Ok(BTreeSet::new());
+    }
+    let ids_json = crate::db::to_json(appointment_ids)?;
+    let rows = db.query_cached_all(
+        "SELECT appointment_id FROM appointment_deposit \
+         WHERE appointment_id IN (SELECT value FROM json_each(?1))",
+        [ids_json],
+        |row| row.get::<_, String>(0),
+    )?;
+    Ok(rows.into_iter().collect())
 }
 
 fn arrived_at_by_appointment(
@@ -1906,13 +2041,6 @@ fn procedure_codes(db: &Db, appointment_id: &str) -> rusqlite::Result<Vec<String
     chart_events::plan::appointment_procedure_codes(db, appointment_id)
 }
 
-fn medical_alert(db: &Db, chart_id: &str) -> rusqlite::Result<bool> {
-    Ok(matches!(
-        history::current_allergy_status(db, chart_id)?,
-        AllergyStatus::HasAllergies { .. }
-    ) || history::has_active_risk_flag(db, chart_id)?)
-}
-
 fn held_clause(no_show: bool, released: &str, command: &str) -> String {
     if no_show {
         format!(
@@ -1936,15 +2064,12 @@ fn placed_operatory(
 ) -> rusqlite::Result<Option<String>> {
     let held = held_clause(no_show, "released_at", "released_command_id");
     db.conn()
-        .query_row(
-            &format!(
-                "SELECT operatory_id FROM resource_reservation \
-                 WHERE appointment_id = ?1 AND operatory_id IS NOT NULL AND {held} \
-                 ORDER BY id LIMIT 1"
-            ),
-            params![appointment_id],
-            |row| row.get(0),
-        )
+        .prepare_cached(&format!(
+            "SELECT operatory_id FROM resource_reservation \
+             WHERE appointment_id = ?1 AND operatory_id IS NOT NULL AND {held} \
+             ORDER BY id LIMIT 1"
+        ))?
+        .query_row(params![appointment_id], |row| row.get(0))
         .optional()
 }
 
@@ -1957,11 +2082,8 @@ fn placed_operatory_name(
         return Ok(None);
     };
     db.conn()
-        .query_row(
-            "SELECT name FROM operatory WHERE id = ?1",
-            [operatory_id],
-            |row| row.get(0),
-        )
+        .prepare_cached("SELECT name FROM operatory WHERE id = ?1")?
+        .query_row([operatory_id], |row| row.get(0))
         .optional()
 }
 
@@ -1975,7 +2097,7 @@ fn provider_segments(
         "reservation.released_at",
         "reservation.released_command_id",
     );
-    let mut statement = day.db.conn().prepare(&format!(
+    let mut statement = day.db.conn().prepare_cached(&format!(
         "SELECT reservation.role, reservation.provider_id, provider.name, \
                 reservation.starts_at, reservation.ends_at \
          FROM resource_reservation reservation \
@@ -2027,11 +2149,11 @@ fn zone_bands(
                 if let Some(cached) = type_names.get(&window.appointment_type_id) {
                     cached.clone()
                 } else {
-                    let loaded: String = day.db.conn().query_row(
-                        "SELECT name FROM appointment_type WHERE id = ?1",
-                        params![window.appointment_type_id],
-                        |row| row.get(0),
-                    )?;
+                    let loaded: String = day
+                        .db
+                        .conn()
+                        .prepare_cached("SELECT name FROM appointment_type WHERE id = ?1")?
+                        .query_row(params![window.appointment_type_id], |row| row.get(0))?;
                     type_names
                         .entry(window.appointment_type_id.clone())
                         .or_insert(loaded)
@@ -2214,7 +2336,7 @@ fn stored_clinician_reservations(
     released: bool,
 ) -> rusqlite::Result<Vec<(ReservationRole, String)>> {
     let held = held_clause(released, "released_at", "released_command_id");
-    let mut statement = db.conn().prepare(&format!(
+    let mut statement = db.conn().prepare_cached(&format!(
         "SELECT role, provider_id FROM resource_reservation \
          WHERE appointment_id = ?1 AND provider_id IS NOT NULL AND {held} \
          ORDER BY id"
@@ -2247,6 +2369,7 @@ fn provider_free_for_segment(
         db,
         &Resource::Provider(provider_id.to_string()),
         except_appointment_id,
+        preference_zones::segment_window(segment),
     )?;
     Ok(busy.iter().all(|taken| !segments_overlap(*taken, segment)))
 }
@@ -2256,6 +2379,29 @@ struct GapPlacement {
     exam_dentist_id: Option<String>,
 }
 
+fn cached_qualifying_provider_ids(
+    db: &Db,
+    office_id: &str,
+    date: NaiveDate,
+    required_role: Option<ProviderRole>,
+    cache: &mut BTreeMap<Option<u8>, Vec<String>>,
+) -> Result<Vec<String>, CommandError> {
+    let key = required_role.map(|role| match role {
+        ProviderRole::Dentist => 0,
+        ProviderRole::Hygienist => 1,
+    });
+    if let Some(cached) = cache.get(&key) {
+        return Ok(cached.clone());
+    }
+    let loaded: Vec<String> = schedule::qualifying_providers(db, office_id, date, required_role)?
+        .into_iter()
+        .map(|provider| provider.id)
+        .collect();
+    cache.entry(key).or_insert(loaded.clone());
+    Ok(loaded)
+}
+
+#[allow(clippy::too_many_arguments)]
 fn resolve_gap_placement(
     db: &Db,
     office_id: &str,
@@ -2264,9 +2410,11 @@ fn resolve_gap_placement(
     source: GapCandidateSource,
     visit_segment: Segment,
     visit_minutes: i64,
+    qualifying_cache: &mut BTreeMap<Option<u8>, Vec<String>>,
 ) -> Result<GapPlacement, CommandError> {
     let required_role = row.provider_role.as_deref().and_then(ProviderRole::parse);
-    let qualifying = schedule::qualifying_providers(db, office_id, date, required_role)?;
+    let qualifying =
+        cached_qualifying_provider_ids(db, office_id, date, required_role, qualifying_cache)?;
     let reservations = stored_clinician_reservations(
         db,
         &row.appointment_id,
@@ -2285,31 +2433,35 @@ fn resolve_gap_placement(
 
     let mut chosen_provider: Option<String> = None;
     if let Some(prior_id) = prior_primary
-        && qualifying.iter().any(|provider| provider.id == prior_id)
+        && qualifying.iter().any(|provider_id| provider_id == prior_id)
         && provider_free_for_segment(db, office_id, date, prior_id, visit_segment, except_id)?
     {
         chosen_provider = Some(prior_id.to_string());
     }
     if chosen_provider.is_none() {
-        for provider in &qualifying {
+        for provider_id in &qualifying {
             if provider_free_for_segment(
                 db,
                 office_id,
                 date,
-                &provider.id,
+                provider_id,
                 visit_segment,
                 except_id,
             )? {
-                chosen_provider = Some(provider.id.clone());
+                chosen_provider = Some(provider_id.clone());
                 break;
             }
         }
     }
     if chosen_provider.is_none() {
         chosen_provider = prior_primary
-            .filter(|prior_id| qualifying.iter().any(|provider| provider.id == *prior_id))
+            .filter(|prior_id| {
+                qualifying
+                    .iter()
+                    .any(|provider_id| provider_id == *prior_id)
+            })
             .map(ToOwned::to_owned)
-            .or_else(|| qualifying.first().map(|provider| provider.id.clone()));
+            .or_else(|| qualifying.first().cloned());
     }
 
     let exam_dentist_id = resolve_gap_exam_dentist(
@@ -2322,6 +2474,7 @@ fn resolve_gap_placement(
         visit_segment,
         visit_minutes,
         except_id,
+        qualifying_cache,
     )?;
 
     Ok(GapPlacement {
@@ -2341,6 +2494,7 @@ fn resolve_gap_exam_dentist(
     visit_segment: Segment,
     visit_minutes: i64,
     except_id: Option<&str>,
+    qualifying_cache: &mut BTreeMap<Option<u8>, Vec<String>>,
 ) -> Result<Option<String>, CommandError> {
     let Some(exam_minutes) = row.exam_minutes else {
         return Ok(None);
@@ -2358,24 +2512,29 @@ fn resolve_gap_exam_dentist(
     if prior_exam.is_none() {
         return Ok(None);
     }
-    let dentists =
-        schedule::qualifying_providers(db, office_id, date, Some(ProviderRole::Dentist))?;
+    let dentists = cached_qualifying_provider_ids(
+        db,
+        office_id,
+        date,
+        Some(ProviderRole::Dentist),
+        qualifying_cache,
+    )?;
     let exam_segment = Segment {
         starts_at: visit_segment.ends_at - Duration::minutes(exam_minutes),
         ends_at: visit_segment.ends_at,
     };
     if let Some(prior_id) = prior_exam
         && prior_id != primary_id
-        && dentists.iter().any(|dentist| dentist.id == prior_id)
+        && dentists.iter().any(|dentist_id| dentist_id == prior_id)
         && provider_free_for_segment(db, office_id, date, prior_id, exam_segment, except_id)?
     {
         return Ok(Some(prior_id.to_string()));
     }
-    for dentist in &dentists {
-        if dentist.id != primary_id
-            && provider_free_for_segment(db, office_id, date, &dentist.id, exam_segment, except_id)?
+    for dentist_id in &dentists {
+        if dentist_id != primary_id
+            && provider_free_for_segment(db, office_id, date, dentist_id, exam_segment, except_id)?
         {
-            return Ok(Some(dentist.id.clone()));
+            return Ok(Some(dentist_id.clone()));
         }
     }
     Ok(None)
@@ -2393,12 +2552,12 @@ fn read_gap_candidates(
     if duration_minutes <= 0 {
         return Err(CommandError::Booking(BookingError::InvalidSearch));
     }
-    let _zone = local_time::building_zone(db, office_id)?;
-    let operatory_exists: bool = db.conn().query_row(
-        "SELECT EXISTS (SELECT 1 FROM operatory WHERE id = ?1 AND office_id = ?2)",
-        params![operatory_id, office_id],
-        |row| row.get(0),
-    )?;
+    let zone = local_time::building_zone(db, office_id)?;
+    let today = local_time::today_for_zone(db, zone);
+    let operatory_exists: bool = db
+        .conn()
+        .prepare_cached("SELECT EXISTS (SELECT 1 FROM operatory WHERE id = ?1 AND office_id = ?2)")?
+        .query_row(params![operatory_id, office_id], |row| row.get(0))?;
     if !operatory_exists {
         return Err(CommandError::Booking(BookingError::OperatoryNotAtOffice));
     }
@@ -2433,7 +2592,7 @@ fn read_gap_candidates(
         &Resource::Operatory(operatory_id.to_string()),
         date,
     )?;
-    let mut statement = db.conn().prepare(&format!(
+    let mut statement = db.conn().prepare_cached(&format!(
         "SELECT appointment.id, chart.patient_id, {PATIENT_DISPLAY_NAME}, \
                 appointment.status, appointment.confirmation, appointment.flow, \
                 appointment.starts_local, appointment.ends_local, \
@@ -2493,6 +2652,9 @@ fn read_gap_candidates(
         )?
         .collect::<rusqlite::Result<Vec<_>>>()?;
 
+    let mut capable_cache: BTreeMap<String, bool> = BTreeMap::new();
+    let mut qualifying_cache: BTreeMap<Option<u8>, Vec<String>> = BTreeMap::new();
+    let mut provider_zones_cache: BTreeMap<String, Vec<ZoneWindow>> = BTreeMap::new();
     let mut candidates = Vec::new();
     for row in rows {
         let Some(visit_minutes) =
@@ -2503,8 +2665,17 @@ fn read_gap_candidates(
         if visit_minutes <= 0 || visit_minutes > duration_minutes {
             continue;
         }
-        let capable = schedule::capable_operatories(db, &row.appointment_type_id)?;
-        if !capable.is_empty() && !capable.iter().any(|(id, _)| id == operatory_id) {
+        let operatory_capable = if let Some(&cached) = capable_cache.get(&row.appointment_type_id) {
+            cached
+        } else {
+            let capable = schedule::capable_operatories(db, &row.appointment_type_id)?;
+            let allowed = capable.is_empty() || capable.iter().any(|(id, _)| id == operatory_id);
+            capable_cache
+                .entry(row.appointment_type_id.clone())
+                .or_insert(allowed);
+            allowed
+        };
+        if !operatory_capable {
             continue;
         }
         let source = if row.status == AppointmentStatus::Scheduled.as_str() {
@@ -2517,7 +2688,12 @@ fn read_gap_candidates(
             ends_at: gap_start + Duration::minutes(visit_minutes),
         };
         let except_id = (source == GapCandidateSource::Asap).then_some(row.appointment_id.as_str());
-        let patient_busy = preference_zones::patient_busy_segments(db, &row.patient_id, except_id)?;
+        let patient_busy = preference_zones::patient_busy_segments(
+            db,
+            &row.patient_id,
+            except_id,
+            preference_zones::segment_window(visit_segment),
+        )?;
         if patient_busy
             .iter()
             .any(|taken| segments_overlap(*taken, visit_segment))
@@ -2532,16 +2708,26 @@ fn read_gap_candidates(
             source,
             visit_segment,
             visit_minutes,
+            &mut qualifying_cache,
         )?;
         let provider_zone_match = match placement.provider_id.as_deref() {
             Some(provider_id) => {
-                let provider_zones = preference_zones::zone_windows_on(
-                    db,
-                    office_id,
-                    &Resource::Provider(provider_id.to_string()),
-                    date,
-                )?;
-                has_matching_zone(&provider_zones, &row.appointment_type_id, gap_segment)
+                if !provider_zones_cache.contains_key(provider_id) {
+                    let loaded = preference_zones::zone_windows_on(
+                        db,
+                        office_id,
+                        &Resource::Provider(provider_id.to_string()),
+                        date,
+                    )?;
+                    provider_zones_cache
+                        .entry(provider_id.to_string())
+                        .or_insert(loaded);
+                }
+                let provider_zones = provider_zones_cache
+                    .get(provider_id)
+                    .map(Vec::as_slice)
+                    .unwrap_or(&[]);
+                has_matching_zone(provider_zones, &row.appointment_type_id, gap_segment)
             }
             None => false,
         };
@@ -2549,9 +2735,16 @@ fn read_gap_candidates(
             has_matching_zone(&operatory_zones, &row.appointment_type_id, gap_segment)
                 || provider_zone_match;
         let visit_state = schedule::stored_visit(&row.status, &row.confirmation, &row.flow)?;
-        let ctx = VisitCtx {
-            is_today: schedule::visit_is_today(db, office_id, &row.starts_local, &row.ends_local)
+        let is_today = match (
+            parse_local_datetime(&row.starts_local),
+            parse_local_datetime(&row.ends_local),
+        ) {
+            (Some(start), Some(end)) => covers_day(start, end, today),
+            _ => schedule::visit_is_today(db, office_id, &row.starts_local, &row.ends_local)
                 .map_err(CommandError::Booking)?,
+        };
+        let ctx = VisitCtx {
+            is_today,
             completed_by_import: false,
             existing: true,
             already_replaced: false,
@@ -2612,7 +2805,7 @@ fn read_month_open_slot_counts(
     let zone = local_time::building_zone(db, office_id)?;
     let today = local_time::today_for_zone(db, zone);
     let chairs: Vec<(String, Option<NaiveDate>)> = {
-        let mut statement = db.conn().prepare(
+        let mut statement = db.conn().prepare_cached(
             "SELECT id, terminated_on FROM operatory \
              WHERE office_id = ?1 AND kind = 'chair' ORDER BY id",
         )?;
@@ -2634,28 +2827,35 @@ fn read_month_open_slot_counts(
         .unwrap_or(next_month)
         .and_time(NaiveTime::MIN);
     let mut busy_by_chair: BTreeMap<String, Vec<Segment>> = BTreeMap::new();
-    {
-        let mut statement = db.conn().prepare(
-            "SELECT operatory_id, starts_at, ends_at FROM resource_reservation \
-             WHERE office_id = ?1 AND released_at IS NULL \
-               AND operatory_id IS NOT NULL \
-               AND ends_at > ?2 AND starts_at < ?3",
+    if !chairs.is_empty() {
+        let mut statement = db.conn().prepare_cached(
+            "SELECT starts_at, ends_at FROM resource_reservation \
+             WHERE operatory_id = ?1 AND office_id = ?2 AND released_at IS NULL \
+               AND ends_at > ?3 AND starts_at < ?4",
         )?;
-        let rows = statement.query_map(
-            params![office_id, SqlInstant(window_start), SqlInstant(window_end)],
-            |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    Segment {
-                        starts_at: row.get::<_, SqlInstant>(1)?.0,
-                        ends_at: row.get::<_, SqlInstant>(2)?.0,
+        for (chair_id, _) in &chairs {
+            let segments = statement
+                .query_map(
+                    params![
+                        chair_id,
+                        office_id,
+                        SqlInstant(window_start),
+                        SqlInstant(window_end)
+                    ],
+                    |row| {
+                        Ok(Segment {
+                            starts_at: row.get::<_, SqlInstant>(0)?.0,
+                            ends_at: row.get::<_, SqlInstant>(1)?.0,
+                        })
                     },
-                ))
-            },
-        )?;
-        for row in rows {
-            let (operatory_id, segment) = row?;
-            busy_by_chair.entry(operatory_id).or_default().push(segment);
+                )?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            if !segments.is_empty() {
+                busy_by_chair
+                    .entry(chair_id.clone())
+                    .or_default()
+                    .extend(preference_zones::merged(segments));
+            }
         }
     }
     let preloaded_availability =

@@ -240,6 +240,8 @@ CREATE TABLE audit_event (
 CREATE INDEX audit_event_read_once ON audit_event (user_id, action, patient_id, occurred_at) WHERE command_id IS NULL AND patient_id IS NOT NULL;
 CREATE INDEX audit_event_patient ON audit_event (patient_id) WHERE patient_id IS NOT NULL;
 CREATE INDEX audit_event_command ON audit_event (command_id) WHERE command_id IS NOT NULL;
+CREATE INDEX audit_event_denied_occurred ON audit_event (occurred_at) WHERE outcome = 'denied' AND permission IS NOT NULL;
+CREATE INDEX audit_event_user_occurred ON audit_event (user_id, occurred_at, outcome, action);
 
 CREATE TRIGGER audit_event_no_update
 BEFORE UPDATE ON audit_event
@@ -565,6 +567,13 @@ CREATE TABLE person (
   CHECK (interpreter_needed = 0 OR language IS NOT NULL),
   CHECK (deceased_on IS NULL OR birth_date IS NULL OR deceased_on >= birth_date)
 ) STRICT, WITHOUT ROWID;
+CREATE INDEX person_record_last_first
+  ON person (record_state, last_name COLLATE NOCASE, first_name COLLATE NOCASE, id);
+CREATE INDEX person_record_first_last
+  ON person (record_state, first_name COLLATE NOCASE, last_name COLLATE NOCASE, id);
+CREATE INDEX person_active_preferred_name
+  ON person (preferred_name COLLATE NOCASE, id)
+  WHERE record_state = 'active' AND preferred_name IS NOT NULL;
 
 CREATE TABLE contact_point (
   id              TEXT PRIMARY KEY,
@@ -948,6 +957,10 @@ CREATE TABLE appointment (
 CREATE INDEX appointment_chart ON appointment (chart_id);
 CREATE INDEX appointment_office ON appointment (office_id);
 CREATE INDEX appointment_office_status ON appointment (office_id, status);
+CREATE INDEX appointment_office_status_starts
+  ON appointment (office_id, status, starts_local, id);
+CREATE INDEX appointment_asap_status_starts
+  ON appointment (status, starts_local, id) WHERE asap = 1;
 CREATE INDEX appointment_replaces
   ON appointment (replaces_appointment_id) WHERE replaces_appointment_id IS NOT NULL;
 
@@ -977,11 +990,22 @@ CREATE TABLE resource_reservation (
 CREATE INDEX resource_reservation_appointment ON resource_reservation (appointment_id)
   WHERE appointment_id IS NOT NULL;
 CREATE INDEX resource_reservation_office ON resource_reservation (office_id);
+CREATE INDEX resource_reservation_active_office
+  ON resource_reservation (office_id, starts_at, id) WHERE released_at IS NULL;
 CREATE INDEX resource_reservation_active_operatory ON resource_reservation (operatory_id, starts_at)
+  WHERE released_at IS NULL AND operatory_id IS NOT NULL;
+CREATE INDEX resource_reservation_active_operatory_ends
+  ON resource_reservation (operatory_id, ends_at, starts_at)
   WHERE released_at IS NULL AND operatory_id IS NOT NULL;
 CREATE INDEX resource_reservation_active_provider ON resource_reservation (provider_id, starts_at)
   WHERE released_at IS NULL AND provider_id IS NOT NULL;
+CREATE INDEX resource_reservation_active_provider_ends
+  ON resource_reservation (provider_id, ends_at, starts_at)
+  WHERE released_at IS NULL AND provider_id IS NOT NULL;
 CREATE INDEX resource_reservation_active_patient ON resource_reservation (patient_id, starts_at)
+  WHERE released_at IS NULL AND patient_id IS NOT NULL;
+CREATE INDEX resource_reservation_active_patient_ends
+  ON resource_reservation (patient_id, ends_at, starts_at)
   WHERE released_at IS NULL AND patient_id IS NOT NULL;
 CREATE INDEX resource_reservation_created_command ON resource_reservation (created_command_id);
 CREATE INDEX resource_reservation_released_command ON resource_reservation (released_command_id)
@@ -1117,6 +1141,8 @@ CREATE TABLE appointment_event (
 CREATE INDEX appointment_event_appointment ON appointment_event (appointment_id);
 CREATE INDEX appointment_event_appointment_type_position
   ON appointment_event (appointment_id, type, position);
+CREATE INDEX appointment_event_type_occurred
+  ON appointment_event (type, occurred_at, appointment_id);
 CREATE INDEX appointment_event_user ON appointment_event (user_id);
 CREATE INDEX appointment_event_command ON appointment_event (command_id);
 CREATE UNIQUE INDEX appointment_event_undoes
@@ -1222,6 +1248,8 @@ CREATE TABLE chart_event (
   CHECK ((stream_seq = 1) = (prev_hash IS NULL))
 ) STRICT, WITHOUT ROWID;
 CREATE INDEX chart_event_chart ON chart_event (chart_id);
+CREATE INDEX chart_event_chart_stream_type
+  ON chart_event (chart_id, stream_type, type, stream_id, position);
 CREATE INDEX chart_event_user ON chart_event (user_id);
 CREATE INDEX chart_event_command ON chart_event (command_id);
 
@@ -1357,6 +1385,7 @@ CREATE TABLE journal_entry (
   command_id   TEXT NOT NULL REFERENCES command (id)
 ) STRICT, WITHOUT ROWID;
 CREATE INDEX journal_entry_practice ON journal_entry (practice_id);
+CREATE INDEX journal_entry_practice_occurred ON journal_entry (practice_id, occurred_on, id);
 CREATE INDEX journal_entry_command ON journal_entry (command_id);
 
 CREATE TABLE journal_line (
@@ -1383,6 +1412,9 @@ CREATE INDEX journal_line_provider ON journal_line (provider_id) WHERE provider_
 CREATE INDEX journal_line_claim ON journal_line (claim_id) WHERE claim_id IS NOT NULL;
 CREATE INDEX journal_line_responsible_person
   ON journal_line (responsible_person_id) WHERE responsible_person_id IS NOT NULL;
+CREATE INDEX journal_line_responsible_account_chart
+  ON journal_line (responsible_person_id, account_id, chart_id)
+  WHERE responsible_person_id IS NOT NULL;
 
 CREATE TRIGGER journal_entry_no_update
 BEFORE UPDATE ON journal_entry
@@ -1869,6 +1901,7 @@ CREATE TABLE note (
 CREATE INDEX note_chart ON note (chart_id);
 CREATE INDEX note_revision_event ON note (revision_event_id);
 CREATE INDEX note_signed_event ON note (signed_event_id) WHERE signed_event_id IS NOT NULL;
+CREATE INDEX note_unsigned_chart ON note (chart_id) WHERE signed_event_id IS NULL;
 CREATE INDEX note_signed_revision_event
   ON note (signed_revision_event_id) WHERE signed_revision_event_id IS NOT NULL;
 CREATE INDEX note_last_event ON note (last_event_id);
@@ -2548,6 +2581,7 @@ CREATE UNIQUE INDEX claim_replaces ON claim (replaces_claim_id)
   WHERE replaces_claim_id IS NOT NULL;
 CREATE INDEX claim_next_coverage ON claim (next_coverage_id) WHERE next_coverage_id IS NOT NULL;
 CREATE INDEX claim_refusal ON claim (payer_refusal) WHERE payer_refusal IS NOT NULL;
+CREATE INDEX claim_status_submitted ON claim (status, submitted_at, id);
 
 CREATE TABLE claim_line (
   id                 INTEGER PRIMARY KEY,
@@ -2815,6 +2849,7 @@ CREATE INDEX lab_case_appointment ON lab_case (appointment_id);
 CREATE INDEX lab_case_try_in_appointment ON lab_case (try_in_appointment_id)
   WHERE try_in_appointment_id IS NOT NULL;
 CREATE INDEX lab_case_last_event ON lab_case (last_event_id);
+CREATE INDEX lab_case_stage_due ON lab_case (stage, due_on, id);
 
 CREATE TABLE lab_case_item (
   plan_item_id  TEXT PRIMARY KEY REFERENCES treatment_plan_item (id),
@@ -2899,6 +2934,8 @@ CREATE TABLE external_identifier (
   UNIQUE (source, entity_type, raw_value)
 ) STRICT;
 CREATE INDEX external_identifier_target ON external_identifier (target_id, entity_type);
+CREATE INDEX external_identifier_chart_number
+  ON external_identifier (raw_value COLLATE NOCASE, target_id) WHERE entity_type = 'chart_number';
 
 CREATE TABLE perio_exam (
   id               TEXT PRIMARY KEY,
@@ -3818,6 +3855,7 @@ CREATE INDEX workflow_rule_practice ON workflow_rule (practice_id);
 CREATE INDEX workflow_rule_office ON workflow_rule (office_id);
 CREATE INDEX workflow_rule_created_by ON workflow_rule (created_by);
 CREATE INDEX workflow_rule_command ON workflow_rule (command_id);
+CREATE INDEX workflow_rule_status ON workflow_rule (status, id);
 
 CREATE TRIGGER workflow_rule_no_delete
 BEFORE DELETE ON workflow_rule

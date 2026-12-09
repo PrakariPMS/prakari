@@ -77,6 +77,16 @@ const API_EXPORT_READS: [&str; 4] = [
     "reconcile_bundle",
     "collect_diagnostics",
 ];
+const API_DOCUMENT_READS: [&str; 8] = [
+    "prepare_document_file",
+    "prepare_chart_document_file",
+    "prepare_signed_form_file",
+    "prepare_coverage_card_file",
+    "prepare_unregistered_files",
+    "prepare_unfiled_form_files",
+    "prepare_unfiled_card_files",
+    "prepare_v1_image_ingest",
+];
 const API_SOURCES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/api/src");
 const COMMAND_RUNNER_SOURCE: &str = "commands.rs";
 const SOURCES_OUTSIDE_THE_DOMAIN: &[&str] =
@@ -2878,6 +2888,7 @@ fn the_api_calls_exactly_the_allow_listed_internal_reads() {
                 &API_POST_COMMAND_PERIO_READS,
                 &API_REPORT_READS,
                 &API_EXPORT_READS,
+                &API_DOCUMENT_READS,
             ]
             .iter()
             .any(|group| group.contains(name))
@@ -2889,7 +2900,8 @@ fn the_api_calls_exactly_the_allow_listed_internal_reads() {
         + API_POST_COMMAND_UNDOABLE_READS.len()
         + API_POST_COMMAND_PERIO_READS.len()
         + API_REPORT_READS.len()
-        + API_EXPORT_READS.len();
+        + API_EXPORT_READS.len()
+        + API_DOCUMENT_READS.len();
     assert_eq!(expected.len(), allowed);
     assert_eq!(called, expected);
 }
