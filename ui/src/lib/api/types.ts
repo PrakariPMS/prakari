@@ -46,6 +46,18 @@ export type UndoAppointmentEventRequest = { event_id: string, };
 
 export type CancelReasonPayload = "schedule_conflict" | "illness" | "cost" | "office_cancelled" | "other";
 
+export type ChangeInitiatorPayload = "patient" | "office";
+
+export type ReliabilityExcuseRequest = { idempotency_key: string, excused: boolean, reason: string, };
+
+export type ReliabilityExcusePayload = { excuse_id: string, excused: boolean, };
+
+export type ReliabilityIncidentKindPayload = "no_show" | "late_cancel" | "on_time_cancel" | "office_cancelled";
+
+export type ReliabilityIncidentPayload = { event_id: string, appointment_id: string, office_id: string, local_date: string, kind: ReliabilityIncidentKindPayload, reason: string | null, initiator: string | null, excused: boolean, excuse_reason: string | null, rebooked: boolean, };
+
+export type PatientReliabilityPayload = { patient_id: string, window_months: number, late_cancel_hours: number, no_show_count: number, late_cancel_count: number, on_time_cancel_count: number, office_cancel_count: number, excused_count: number, family_collapsed_count: number, counted_incidents: number, household_raw_miss_events: number, household_counted_incidents: number, consecutive_kept_visits: number, effective_misses: number, household_effective_misses: number, imported_excluded_count: number, incidents: Array<ReliabilityIncidentPayload>, };
+
 export type CancelAppointmentRequest = { reason?: CancelReasonPayload | null, };
 
 export type ShortNoticeItemPayload = { plan_item_id: string | null, procedure_id: string | null, };
@@ -290,7 +302,7 @@ export type MonthOpeningsPayload = { office_id: string, month: string, days: Arr
 
 export type BookAppointmentRequest = { idempotency_key: string, patient_id: string, office_id: string, appointment_type_id: string, starts_local: string, minutes: number, operatory_id: string, provider_id: string, exam_dentist_id: string | null, double_booking_override?: string | null, plan_item_ids?: Array<string>, predetermination_override_reason?: string | null, };
 
-export type RescheduleAppointmentRequest = { idempotency_key: string, starts_local: string, minutes: number, operatory_id: string, provider_id: string, exam_dentist_id: string | null, double_booking_override?: string | null, };
+export type RescheduleAppointmentRequest = { idempotency_key: string, starts_local: string, minutes: number, operatory_id: string, provider_id: string, exam_dentist_id: string | null, double_booking_override?: string | null, reason?: CancelReasonPayload | null, initiator?: ChangeInitiatorPayload | null, };
 
 export type MoveCheckPayload = { free: boolean, };
 

@@ -46,6 +46,7 @@ mod recall;
 mod referrals;
 mod registration;
 mod rehearsal;
+mod reliability;
 mod reports;
 mod router_source;
 mod saved_worklists;

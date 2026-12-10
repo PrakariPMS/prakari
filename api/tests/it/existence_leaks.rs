@@ -155,6 +155,14 @@ fn waive_fee_body(key: &str) -> Value {
     json!({ "idempotency_key": key, "reason": "Manager waiver" })
 }
 
+fn reliability_excuse_body(key: &str) -> Value {
+    json!({
+        "idempotency_key": key,
+        "excused": true,
+        "reason": "Medical emergency",
+    })
+}
+
 fn collect_deposit_body(key: &str) -> Value {
     json!({ "idempotency_key": key, "amount_cents": 20000, "method": "card" })
 }
@@ -1052,6 +1060,18 @@ static ROUTES: &[Route] = &[
         "/appointments/{appointment_id}/shift",
         ["schedule.book"],
         Some(shift_body)
+    ),
+    route!(
+        "POST",
+        "/appointments/{appointment_id}/events/{event_id}/reliability-excuse",
+        ["schedule.book"],
+        Some(reliability_excuse_body)
+    ),
+    route!(
+        "GET",
+        "/patients/{patient_id}/reliability",
+        ["schedule.view"],
+        None
     ),
     route!(
         "GET",
@@ -1985,6 +2005,11 @@ impl World {
         ids.insert(
             "appointment_id".to_string(),
             self.first_id("SELECT id FROM appointment LIMIT 1").await,
+        );
+        ids.insert(
+            "event_id".to_string(),
+            self.first_id("SELECT id FROM appointment_event LIMIT 1")
+                .await,
         );
         ids.insert(
             "lab_case_id".to_string(),

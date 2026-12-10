@@ -77,6 +77,7 @@ pub mod record_bundle;
 pub mod referral_sources;
 pub mod referrals;
 pub mod registration;
+pub mod reliability;
 pub mod remittance;
 pub mod remittance_import;
 pub mod reports;

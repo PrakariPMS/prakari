@@ -657,8 +657,8 @@ pub fn import_bundle_appointments(
                 db.conn().execute(
                 "INSERT INTO appointment \
                  (id, chart_id, office_id, starts_local, ends_local, tz_id, tzdata_version, \
-                  start_utc_offset, end_utc_offset, status, confirmation, flow, appointment_type_id) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                  start_utc_offset, end_utc_offset, status, confirmation, flow, appointment_type_id, source) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
                 params![
                     appointment_id,
                     chart_id,
@@ -673,6 +673,7 @@ pub fn import_bundle_appointments(
                     folded.confirmation.as_str(),
                     flow_column(folded.flow),
                     appointment_type_id,
+                    organization.source_system,
                 ],
             )?;
                 for event in &row.events {

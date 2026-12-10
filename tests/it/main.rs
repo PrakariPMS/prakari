@@ -79,6 +79,7 @@ mod recoupment;
 mod redaction;
 mod referral_sources;
 mod referrals;
+mod reliability;
 mod remittance;
 mod remittance_import;
 mod reports_aged_unbilled;

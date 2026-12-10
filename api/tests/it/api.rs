@@ -2044,6 +2044,10 @@ fn query_routes(ids: &DemoIds) -> Vec<(&'static str, String)> {
             format!("/api/patients/{patient}/tasks?status=open"),
         ),
         (
+            "PatientReliabilityQuery",
+            format!("/api/patients/{patient}/reliability?{office}"),
+        ),
+        (
             "DayBookQuery",
             format!("/api/day-book?{office}&date={today}"),
         ),

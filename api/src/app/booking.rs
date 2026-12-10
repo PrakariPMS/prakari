@@ -20,9 +20,10 @@ use super::{
 };
 use crate::payload::{
     BookAppointmentRequest, BookedAppointmentPayload, BookingAppointmentTypePayload,
-    BookingOpeningsPayload, BookingProvidersPayload, DayBookPayload, GapCandidatePayload,
-    MonthOpeningsPayload, MoveCheckPayload, RebookAppointmentRequest, RescheduleAppointmentRequest,
-    ReservationConflictPayload, ShiftProviderDayRequest, ShiftedDayPayload,
+    BookingOpeningsPayload, BookingProvidersPayload, CancelReasonPayload, ChangeInitiatorPayload,
+    DayBookPayload, GapCandidatePayload, MonthOpeningsPayload, MoveCheckPayload,
+    RebookAppointmentRequest, RescheduleAppointmentRequest, ReservationConflictPayload,
+    ShiftProviderDayRequest, ShiftedDayPayload,
 };
 
 const RECALL_FROM: &str = "recall";
@@ -791,6 +792,10 @@ struct CanonicalReschedule<'a> {
     provider_id: &'a str,
     exam_dentist_id: Option<&'a str>,
     double_booking_override: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<CancelReasonPayload>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    initiator: Option<ChangeInitiatorPayload>,
 }
 
 fn reschedule_request_hash(
@@ -805,6 +810,8 @@ fn reschedule_request_hash(
         provider_id: &body.provider_id,
         exam_dentist_id: body.exam_dentist_id.as_deref(),
         double_booking_override: body.double_booking_override.as_deref(),
+        reason: body.reason,
+        initiator: body.initiator,
     };
     let text = serde_json::to_string(&canonical).map_err(ApiError::internal)?;
     Ok(sha256_hex(text.as_bytes()))
@@ -839,9 +846,16 @@ pub(super) async fn post_reschedule(
                 exam_dentist_id: body.exam_dentist_id.as_deref(),
                 double_booking_override: body.double_booking_override.as_deref(),
             };
-            schedule::reschedule_typed_appointment(db, &request, &appointment_id, &move_to)
-                .map(BookedAppointmentPayload::from)
-                .map_err(|failure| booking_failure(db, &reader, failure))
+            schedule::reschedule_typed_with_reason(
+                db,
+                &request,
+                &appointment_id,
+                &move_to,
+                body.reason.map(Into::into),
+                body.initiator.map(Into::into),
+            )
+            .map(BookedAppointmentPayload::from)
+            .map_err(|failure| booking_failure(db, &reader, failure))
         })
         .await
         .map_err(ApiError::internal)??;
@@ -894,6 +908,8 @@ fn rebook_request_hash(
         provider_id: &body.provider_id,
         exam_dentist_id: body.exam_dentist_id.as_deref(),
         double_booking_override: body.double_booking_override.as_deref(),
+        reason: None,
+        initiator: None,
     };
     let text = serde_json::to_string(&canonical).map_err(ApiError::internal)?;
     Ok(sha256_hex(format!("rebook\n{text}").as_bytes()))

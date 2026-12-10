@@ -47,6 +47,7 @@ use crate::receipts::ReceiptError;
 use crate::record_bundle::RecordBundleError;
 use crate::referrals::ReferralError;
 use crate::registration::RegistrationError;
+use crate::reliability::ReliabilityError;
 use crate::reports::DepositError;
 use crate::saved_worklists::SavedWorklistError;
 use crate::schedule::BookingError;
@@ -264,6 +265,7 @@ pub enum CommandError {
     PracticePreference(PracticePreferenceError),
     WebStaging(WebStagingError),
     RecallType(RecallTypeError),
+    Reliability(ReliabilityError),
     Task(TaskError),
     Exception(ExceptionError),
     SavedWorklist(SavedWorklistError),
@@ -1211,6 +1213,7 @@ fn audit_failure(
         | CommandError::Adjustment(_)
         | CommandError::WebStaging(_)
         | CommandError::RecallType(_)
+        | CommandError::Reliability(_)
         | CommandError::PatientMerge(_)
         | CommandError::Task(_)
         | CommandError::Exception(_)

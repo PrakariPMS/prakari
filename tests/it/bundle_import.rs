@@ -1087,6 +1087,19 @@ fn full_bundle_imports_every_stream_and_preserves_w19_04_invariants() {
         .unwrap();
     assert_eq!(op3_term.as_deref(), Some("2026-10-15"));
 
+    let null_source_appointments: i64 = db
+        .conn()
+        .query_row(
+            "SELECT COUNT(*) FROM appointment WHERE source IS NULL",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        null_source_appointments, 0,
+        "every imported appointment must record source_system"
+    );
+
     // W19-04: every imported procedure has fee_cents = NULL and creates 2014 revision
     let fee_count: i64 = db
         .conn()

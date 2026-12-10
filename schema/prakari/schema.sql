@@ -952,7 +952,8 @@ CREATE TABLE appointment (
                            CHECK (flow IN ('none', 'arrived', 'seated', 'checked out')),
   asap                     INTEGER NOT NULL DEFAULT 0 CHECK (asap IN (0, 1)),
   replaces_appointment_id  TEXT REFERENCES appointment (id),
-  appointment_type_id      TEXT REFERENCES appointment_type (id)
+  appointment_type_id      TEXT REFERENCES appointment_type (id),
+  source                   TEXT CHECK (source IS NULL OR source <> '')
 ) STRICT, WITHOUT ROWID;
 CREATE INDEX appointment_chart ON appointment (chart_id);
 CREATE INDEX appointment_office ON appointment (office_id);
@@ -1089,6 +1090,7 @@ CREATE TABLE appointment_event (
   occurred_at            TEXT NOT NULL,
   user_id                TEXT NOT NULL REFERENCES user (id),
   reason                 TEXT,
+  initiator              TEXT CHECK (initiator IS NULL OR initiator IN ('patient', 'office')),
   command_id             TEXT NOT NULL REFERENCES command (id),
   prev_starts_local      TEXT,
   prev_ends_local        TEXT,
@@ -1158,6 +1160,36 @@ CREATE TRIGGER appointment_event_no_delete
 BEFORE DELETE ON appointment_event
 BEGIN
   SELECT RAISE(ABORT, 'appointment event is immutable');
+END;
+
+CREATE TABLE appointment_reliability_excuse (
+  id              TEXT PRIMARY KEY,
+  position        INTEGER NOT NULL UNIQUE CHECK (position >= 1),
+  appointment_id  TEXT NOT NULL REFERENCES appointment (id),
+  target_event_id TEXT NOT NULL REFERENCES appointment_event (id),
+  excused         INTEGER NOT NULL CHECK (excused IN (0, 1)),
+  reason          TEXT NOT NULL CHECK (length(trim(reason)) > 0),
+  user_id         TEXT NOT NULL REFERENCES user (id),
+  command_id      TEXT NOT NULL REFERENCES command (id),
+  occurred_at     TEXT NOT NULL
+) STRICT, WITHOUT ROWID;
+CREATE INDEX appointment_reliability_excuse_target
+  ON appointment_reliability_excuse (target_event_id, position DESC);
+CREATE INDEX appointment_reliability_excuse_appointment
+  ON appointment_reliability_excuse (appointment_id);
+CREATE INDEX appointment_reliability_excuse_command
+  ON appointment_reliability_excuse (command_id);
+
+CREATE TRIGGER appointment_reliability_excuse_no_update
+BEFORE UPDATE ON appointment_reliability_excuse
+BEGIN
+  SELECT RAISE(ABORT, 'reliability excuse is immutable');
+END;
+
+CREATE TRIGGER appointment_reliability_excuse_no_delete
+BEFORE DELETE ON appointment_reliability_excuse
+BEGIN
+  SELECT RAISE(ABORT, 'reliability excuse is immutable');
 END;
 
 CREATE TABLE procedurecode (

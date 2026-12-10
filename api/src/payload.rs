@@ -138,12 +138,13 @@ use prakari::registration::{
     CoverageOrdinal, CoverageView, DuplicateCandidate, PlanKind, PlanListing, Registered,
     RegistrationView, ResponsibleView, ScannedCoverageCard, SubscriberRelationship,
 };
+use prakari::reliability::{PatientReliability, ReliabilityIncident, ReliabilityIncidentKind};
 use prakari::reports::DepositKind;
 use prakari::reports::model::{Cell, Column, ColumnKind, Report, ReportDef, Row};
 use prakari::schedule::{
     BookedAppointment, BookingOpenings, BookingProviders, BookingSlot, CancelReason,
-    CancelledVisit, ListedAppointmentType, ListedProvider, NamedProvider, RecallOpenings,
-    ReservationRole, ShiftedDay, VisitAction, VisitFlow,
+    CancelledVisit, ChangeInitiator, ListedAppointmentType, ListedProvider, NamedProvider,
+    RecallOpenings, ReservationRole, ShiftedDay, VisitAction, VisitFlow,
 };
 use prakari::staging_evidence::{LostTooth, StagingEvidence};
 use prakari::users::User;
@@ -1269,6 +1270,12 @@ pub struct RescheduleAppointmentRequest {
     #[serde(default)]
     #[ts(optional = nullable)]
     pub double_booking_override: Option<String>,
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub reason: Option<CancelReasonPayload>,
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub initiator: Option<ChangeInitiatorPayload>,
 }
 
 #[derive(Debug, Clone, Serialize, TS)]
@@ -1539,7 +1546,133 @@ impl From<CancelledVisit> for CancelledVisitPayload {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, TS)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum ChangeInitiatorPayload {
+    Patient,
+    Office,
+}
+
+impl From<ChangeInitiatorPayload> for ChangeInitiator {
+    fn from(initiator: ChangeInitiatorPayload) -> Self {
+        match initiator {
+            ChangeInitiatorPayload::Patient => ChangeInitiator::Patient,
+            ChangeInitiatorPayload::Office => ChangeInitiator::Office,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct ReliabilityExcuseRequest {
+    pub idempotency_key: String,
+    pub excused: bool,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+pub struct ReliabilityExcusePayload {
+    pub excuse_id: String,
+    pub excused: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum ReliabilityIncidentKindPayload {
+    NoShow,
+    LateCancel,
+    OnTimeCancel,
+    OfficeCancelled,
+}
+
+impl From<ReliabilityIncidentKind> for ReliabilityIncidentKindPayload {
+    fn from(kind: ReliabilityIncidentKind) -> Self {
+        match kind {
+            ReliabilityIncidentKind::NoShow => Self::NoShow,
+            ReliabilityIncidentKind::LateCancel => Self::LateCancel,
+            ReliabilityIncidentKind::OnTimeCancel => Self::OnTimeCancel,
+            ReliabilityIncidentKind::OfficeCancelled => Self::OfficeCancelled,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+pub struct ReliabilityIncidentPayload {
+    pub event_id: String,
+    pub appointment_id: String,
+    pub office_id: String,
+    pub local_date: String,
+    pub kind: ReliabilityIncidentKindPayload,
+    pub reason: Option<String>,
+    pub initiator: Option<String>,
+    pub excused: bool,
+    pub excuse_reason: Option<String>,
+    pub rebooked: bool,
+}
+
+impl From<ReliabilityIncident> for ReliabilityIncidentPayload {
+    fn from(item: ReliabilityIncident) -> Self {
+        Self {
+            event_id: item.event_id,
+            appointment_id: item.appointment_id,
+            office_id: item.office_id,
+            local_date: item.local_date,
+            kind: item.kind.into(),
+            reason: item.reason,
+            initiator: item.initiator,
+            excused: item.excused,
+            excuse_reason: item.excuse_reason,
+            rebooked: item.rebooked,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+pub struct PatientReliabilityPayload {
+    pub patient_id: String,
+    pub window_months: u32,
+    pub late_cancel_hours: i64,
+    pub no_show_count: i64,
+    pub late_cancel_count: i64,
+    pub on_time_cancel_count: i64,
+    pub office_cancel_count: i64,
+    pub excused_count: i64,
+    pub family_collapsed_count: i64,
+    pub counted_incidents: i64,
+    pub household_raw_miss_events: i64,
+    pub household_counted_incidents: i64,
+    pub consecutive_kept_visits: i64,
+    pub effective_misses: i64,
+    pub household_effective_misses: i64,
+    pub imported_excluded_count: i64,
+    pub incidents: Vec<ReliabilityIncidentPayload>,
+}
+
+impl From<PatientReliability> for PatientReliabilityPayload {
+    fn from(rel: PatientReliability) -> Self {
+        Self {
+            patient_id: rel.patient_id,
+            window_months: rel.window_months,
+            late_cancel_hours: rel.late_cancel_hours,
+            no_show_count: rel.no_show_count,
+            late_cancel_count: rel.late_cancel_count,
+            on_time_cancel_count: rel.on_time_cancel_count,
+            office_cancel_count: rel.office_cancel_count,
+            excused_count: rel.excused_count,
+            family_collapsed_count: rel.family_collapsed_count,
+            counted_incidents: rel.counted_incidents,
+            household_raw_miss_events: rel.household_raw_miss_events,
+            household_counted_incidents: rel.household_counted_incidents,
+            consecutive_kept_visits: rel.consecutive_kept_visits,
+            effective_misses: rel.effective_misses,
+            household_effective_misses: rel.household_effective_misses,
+            imported_excluded_count: rel.imported_excluded_count,
+            incidents: rel.incidents.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum CancelReasonPayload {
     ScheduleConflict,

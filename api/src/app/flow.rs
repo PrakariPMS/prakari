@@ -7,12 +7,39 @@ use prakari::commands::{CommandError, CommandRequest, Reader};
 use prakari::day_book::{self};
 use prakari::db::Db;
 use prakari::ids::new_ulid;
+use prakari::reliability::{self, ReliabilityError};
 use prakari::schedule::{self};
 use prakari::sha256::sha256_hex;
+use serde::Deserialize;
 
 use super::booking::booking_refusal;
-use super::{ApiError, AppState, Authenticated, chart_read_failure};
-use crate::payload::{self, FlowEventPayload, UndoAppointmentEventRequest};
+use super::{ApiError, AppState, Authenticated, chart_read_failure, payload_hash, refusal};
+use crate::payload::{
+    self, FlowEventPayload, PatientReliabilityPayload, ReliabilityExcusePayload,
+    ReliabilityExcuseRequest, UndoAppointmentEventRequest,
+};
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct PatientReliabilityQuery {
+    #[serde(default)]
+    office_id: Option<String>,
+}
+
+fn reliability_failure(err: ReliabilityError) -> ApiError {
+    match err {
+        ReliabilityError::UnknownEvent | ReliabilityError::UnknownPatient => ApiError::NotFound,
+        ReliabilityError::EventNotExcusable => refusal(
+            "event_not_excusable",
+            "Only live cancelled or no-show events can be excused.",
+        ),
+        ReliabilityError::BlankReason => refusal(
+            "reason_required",
+            "Enter a reason to excuse or un-excuse an event.",
+        ),
+        other => ApiError::internal(other),
+    }
+}
 
 fn flow_failure(db: &Db, reader: &Reader, failure: CommandError) -> ApiError {
     match failure {
@@ -26,6 +53,7 @@ fn flow_failure(db: &Db, reader: &Reader, failure: CommandError) -> ApiError {
             limit_ms,
         } => ApiError::offline_clock_skew_exceeded(office_pc_id, skew_ms, limit_ms),
         CommandError::Booking(failure) => booking_refusal(db, reader, failure),
+        CommandError::Reliability(failure) => reliability_failure(failure),
         other => ApiError::internal(other),
     }
 }
@@ -256,4 +284,62 @@ pub(super) async fn read_todays_visit(
         .await
         .map_err(ApiError::internal)??;
     Ok(Json(visit.map(payload::ChartVisitPayload::from)))
+}
+
+pub(super) async fn post_reliability_excuse(
+    State(app): State<AppState>,
+    caller: Authenticated,
+    Path((appointment_id, event_id)): Path<(String, String)>,
+    body: Result<Json<ReliabilityExcuseRequest>, JsonRejection>,
+) -> Result<Json<ReliabilityExcusePayload>, ApiError> {
+    let Json(body) = body.map_err(|_| ApiError::MalformedBody)?;
+    if body.idempotency_key.is_empty() {
+        return Err(ApiError::EmptyIdempotencyKey);
+    }
+    let user_id = caller.user_id;
+    let excused = body.excused;
+    let excuse_id = app
+        .store
+        .call(move |db| {
+            let reader = Reader { user_id: &user_id };
+            let request_hash =
+                payload_hash(&(&appointment_id, &event_id, body.excused, &body.reason))?;
+            let request = CommandRequest {
+                user_id: &user_id,
+                idempotency_key: &body.idempotency_key,
+                request_hash: &request_hash,
+            };
+            reliability::set_reliability_event_excuse(
+                db,
+                &request,
+                &event_id,
+                Some(&appointment_id),
+                body.excused,
+                &body.reason,
+            )
+            .map_err(|failure| flow_failure(db, &reader, failure))
+        })
+        .await
+        .map_err(ApiError::internal)??;
+    Ok(Json(ReliabilityExcusePayload { excuse_id, excused }))
+}
+
+pub(super) async fn read_patient_reliability(
+    State(app): State<AppState>,
+    caller: Authenticated,
+    Path(patient_id): Path<String>,
+    super::Params(query): super::Params<PatientReliabilityQuery>,
+) -> Result<Json<PatientReliabilityPayload>, ApiError> {
+    let user_id = caller.user_id;
+    let report = app
+        .store
+        .call(move |db| {
+            let reader = Reader { user_id: &user_id };
+            reliability::patient_reliability(db, &reader, &patient_id, query.office_id.as_deref())
+                .map(PatientReliabilityPayload::from)
+                .map_err(|failure| flow_failure(db, &reader, failure))
+        })
+        .await
+        .map_err(ApiError::internal)??;
+    Ok(Json(report))
 }

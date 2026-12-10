@@ -1529,6 +1529,10 @@ fn read_calls() -> Vec<(&'static str, ReadCall)> {
         ("cancelled_list", |books, reader| {
             schedule::cancelled_list(&books.db, reader).map(drop)
         }),
+        ("patient_reliability", |books, reader| {
+            prakari::reliability::patient_reliability(&books.db, reader, &books.patient_id, None)
+                .map(drop)
+        }),
         ("cancelled_visits", |books, reader| {
             schedule::cancelled_visits(&books.db, reader).map(drop)
         }),

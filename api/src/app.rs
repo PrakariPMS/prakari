@@ -113,7 +113,8 @@ use self::fees::{
 };
 use self::flow::{
     cancel_appointment, check_out, confirm_appointment, leave_message, mark_arrived, mark_no_show,
-    read_todays_visit, seat_patient, undo_appointment_event,
+    post_reliability_excuse, read_patient_reliability, read_todays_visit, seat_patient,
+    undo_appointment_event,
 };
 use self::forms::{
     post_hipaa_refusal, post_signed_form, read_patient_forms, read_signed_form_file,
@@ -635,6 +636,10 @@ pub fn router(state: AppState, ui_directory: Option<PathBuf>) -> Router {
             post(undo_appointment_event),
         )
         .route(
+            "/appointments/{appointment_id}/events/{event_id}/reliability-excuse",
+            post(post_reliability_excuse),
+        )
+        .route(
             "/appointments/{appointment_id}/deposit",
             post(post_collect_deposit),
         )
@@ -656,6 +661,10 @@ pub fn router(state: AppState, ui_directory: Option<PathBuf>) -> Router {
         .route("/tasks/{task_id}/complete", post(post_complete_staff_task))
         .route("/tasks/{task_id}/cancel", post(post_cancel_staff_task))
         .route("/patients/{patient_id}/tasks", get(read_patient_tasks))
+        .route(
+            "/patients/{patient_id}/reliability",
+            get(read_patient_reliability),
+        )
         .route(
             "/workflows/rules",
             get(read_workflow_rules).post(post_create_workflow_rule),
@@ -874,7 +883,7 @@ pub fn router(state: AppState, ui_directory: Option<PathBuf>) -> Router {
     with_compression(app)
 }
 
-const ROUTES_WITH_QUERY_STRUCT: [&str; 43] = [
+const ROUTES_WITH_QUERY_STRUCT: [&str; 44] = [
     "/api/permissions",
     "/api/people",
     "/api/persons",
@@ -882,6 +891,7 @@ const ROUTES_WITH_QUERY_STRUCT: [&str; 43] = [
     "/api/patients/{patient_id}/coverage-order-suggestion",
     "/api/patients/{patient_id}/record-bundle",
     "/api/patients/{patient_id}/tasks",
+    "/api/patients/{patient_id}/reliability",
     "/api/outreach/campaign-recipients",
     "/api/patients/{patient_id}/family-statement",
     "/api/day-sheet",
