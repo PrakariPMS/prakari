@@ -1006,6 +1006,7 @@ fn the_catalog_is_exactly_these_reports_with_their_keys_groups_and_permissions()
         ("patient_retention", '0', "schedule", Permission::ReportProduction),
         ("inquiry_conversion", 'A', "schedule", Permission::ReportProduction),
         ("clinical_quality", 'B', "clinical", Permission::ChartView),
+        ("accounting_summary", 'C', "money", Permission::ReportFinancial),
     ];
     assert_eq!(catalog, expected);
 }

@@ -1164,6 +1164,22 @@ export type PerioThresholdsPayload = { perio_warn_mm: number, perio_alert_mm: nu
 
 export type SetPerioThresholdsRequest = { idempotency_key?: string, perio_warn_mm: number, perio_alert_mm: number, };
 
+export type AnalyticsGoalsPayload = { monthly_production_goal_cents: number | null, collection_rate_target_pct: number | null, case_acceptance_target_pct: number | null, hygiene_reappointment_target_pct: number | null, schedule_utilization_target_pct: number | null, no_show_rate_max_pct: number | null, };
+
+export type SetAnalyticsGoalsRequest = { idempotency_key?: string, monthly_production_goal_cents?: number | null, collection_rate_target_pct?: number | null, case_acceptance_target_pct?: number | null, hygiene_reappointment_target_pct?: number | null, schedule_utilization_target_pct?: number | null, no_show_rate_max_pct?: number | null, };
+
+export type HuddleYesterdayPayload = { date: string, completed_count: number, cancelled_count: number, no_show_count: number, completed_production_cents: number, };
+
+export type HuddleProviderSummaryPayload = { provider_id: string, provider_name: string, appointment_count: number, booked_minutes: number, };
+
+export type HuddleVisitHighlightPayload = { appointment_id: string, patient_id: string, patient_name: string, starts_local: string, status: string, confirmation: string, balance_cents: number | null, missing_forms_count: number | null, effective_misses: number | null, flags: Array<string>, };
+
+export type MorningHuddlePayload = { office_id: string, office_name: string, timezone: string, date: string, scheduled_count: number, confirmed_count: number, unconfirmed_count: number, asap_count: number, medical_alert_count: number, verify_coverage_count: number, missing_forms_count: number, lab_ready_count: number, lab_overdue_count: number, low_reliability_count: number, total_patient_balance_cents: number, scheduled_production_cents: number | null, daily_production_goal_cents: number | null, cancelled_production_cents: number, booked_minutes: number, available_minutes: number, open_minutes: number, utilization_pct_bp: number, yesterday: HuddleYesterdayPayload, provider_summaries: Array<HuddleProviderSummaryPayload>, highlights: Array<HuddleVisitHighlightPayload>, };
+
+export type KpiComparisonPayload = { current: number | null, prior: number | null, delta: number | null, target: number | null, };
+
+export type PracticeScorecardPayload = { period: ReportPeriodPayload, prior_period: ReportPeriodPayload, office_id: string | null, includes_financial: boolean, goals: AnalyticsGoalsPayload, gross_production_cents: KpiComparisonPayload, net_production_cents: KpiComparisonPayload, net_collections_cents: KpiComparisonPayload, collection_rate_bp: KpiComparisonPayload, case_acceptance_rate_bp: KpiComparisonPayload, case_acceptance_presented_cents: KpiComparisonPayload, case_acceptance_accepted_cents: KpiComparisonPayload, hygiene_reappointment_bp: KpiComparisonPayload, hygiene_production_share_bp: KpiComparisonPayload, schedule_utilization_bp: KpiComparisonPayload, completed_utilization_bp: KpiComparisonPayload, no_show_rate_bp: KpiComparisonPayload, new_patients_count: KpiComparisonPayload, active_patient_retention_bp: KpiComparisonPayload, active_patients_count: KpiComparisonPayload, ar_total_cents: number | null, ar_over_90_cents: number | null, ar_over_90_pct_bp: number | null, };
+
 export type WebSubmissionKindPayload = "online_booking" | "intake_form";
 
 export type WebSubmissionOutcomePayload = "pending" | "matched_existing" | "created_new" | "booked" | "declined";

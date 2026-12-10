@@ -1,20 +1,22 @@
 use prakari::adjustments::{self, NewPatientAdjustment};
+use prakari::analytics::{self, ScorecardRequest};
 use prakari::api_clients::AuthenticatedApiClient;
 use prakari::chart_summary;
 use prakari::claims;
 use prakari::commands::{CommandError, CommandRequest, Reader};
 use prakari::dates::{SqlDate, parse_date};
+use prakari::day_book::DayBookError;
 use prakari::db::Db;
 use prakari::estimates;
 use prakari::exceptions::{self, DailyExceptionsFilter, ExceptionKind, ExceptionSeverity};
 use prakari::lists;
-use prakari::local_time::LocalRange;
+use prakari::local_time::{LocalRange, ZoneError};
 use prakari::messaging::{self, MessagingChannel, MessagingPurpose, NewPatientMessage};
 use prakari::outreach::{self, ContactOutcome, ContactPurpose};
 use prakari::patients;
 use prakari::permissions::Permission;
 use prakari::reports::catalog;
-use prakari::reports::model::{Cell, ReportError, ReportRequest};
+use prakari::reports::model::{Cell, PeriodName, ReportError, ReportRequest};
 use prakari::schedule::{
     self, BookingError, BookingOpeningsQuery, ExamDentistChoice, NewAppointment, ProviderChoice,
     ResourceSegment,
@@ -29,6 +31,7 @@ use crate::mcp::protocol::{
     CODE_CONFLICT, CODE_DOMAIN_REFUSAL, CODE_FORBIDDEN, CODE_INTERNAL_ERROR, CODE_INVALID_PARAMS,
     JsonRpcResponse, McpToolAnnotations, McpToolSpec,
 };
+use crate::payload::{MorningHuddlePayload, PracticeScorecardPayload};
 
 pub struct RegisteredTool {
     pub spec: McpToolSpec,
@@ -216,6 +219,42 @@ pub fn registered_tools() -> Vec<RegisteredTool> {
                 annotations: read_annotations(),
             },
             required: &[Permission::ScheduleView],
+            writes: false,
+        },
+        RegisteredTool {
+            spec: McpToolSpec {
+                name: "get_morning_huddle",
+                description: "Read the daily morning huddle summary for an office including scheduled production, utilization, yesterday's outcomes, and visit highlights.",
+                input_schema: json!({
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                        "office_id": { "type": "string" },
+                        "date": { "type": "string" }
+                    }
+                }),
+                annotations: read_annotations(),
+            },
+            required: &[Permission::ScheduleView],
+            writes: false,
+        },
+        RegisteredTool {
+            spec: McpToolSpec {
+                name: "get_practice_scorecard",
+                description: "Read the practice KPI scorecard comparing the selected period against the equal-length prior period and practice targets.",
+                input_schema: json!({
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                        "period": { "type": "string" },
+                        "from": { "type": "string" },
+                        "to": { "type": "string" },
+                        "office_id": { "type": "string" }
+                    }
+                }),
+                annotations: read_annotations(),
+            },
+            required: &[Permission::ReportProduction],
             writes: false,
         },
         RegisteredTool {
@@ -439,6 +478,28 @@ struct ListDailyExceptionsArgs {
     kind: Option<String>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GetMorningHuddleArgs {
+    #[serde(default)]
+    office_id: Option<String>,
+    #[serde(default)]
+    date: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GetPracticeScorecardArgs {
+    #[serde(default)]
+    period: Option<String>,
+    #[serde(default)]
+    from: Option<String>,
+    #[serde(default)]
+    to: Option<String>,
+    #[serde(default)]
+    office_id: Option<String>,
+}
+
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct ReserveAppointmentArgs {
@@ -538,6 +599,8 @@ pub fn execute_tool(
         "calculate_treatment_estimate" => run_calculate_treatment_estimate(db, client, args_value),
         "find_openings" => run_find_openings(db, client, args_value),
         "list_daily_exceptions" => run_list_daily_exceptions(db, client, args_value),
+        "get_morning_huddle" => run_get_morning_huddle(db, client, args_value),
+        "get_practice_scorecard" => run_get_practice_scorecard(db, client, args_value),
         "reserve_appointment" => run_reserve_appointment(db, client, args_value),
         "queue_patient_message" => run_queue_patient_message(db, client, args_value),
         "create_staff_task" => run_create_staff_task(db, client, args_value),
@@ -1020,6 +1083,122 @@ fn run_list_daily_exceptions(
         },
         "items": items,
     }))
+}
+
+fn run_get_morning_huddle(
+    db: &Db,
+    client: &AuthenticatedApiClient,
+    args_value: Value,
+) -> Result<Value, ToolCallError> {
+    let args: GetMorningHuddleArgs = parse_args("get_morning_huddle", args_value)?;
+    let Some(office_id) = args
+        .office_id
+        .as_deref()
+        .filter(|value| !value.trim().is_empty())
+        .or(client.office_id.as_deref())
+    else {
+        return Err(ToolCallError::InvalidParams(
+            "office_id is required when client is not scoped to an office.".to_string(),
+        ));
+    };
+    require_gate(
+        db,
+        client,
+        &[Permission::ScheduleView],
+        Some(office_id),
+        false,
+    )?;
+    let date = match args.date.as_deref() {
+        None => None,
+        Some(raw) => Some(
+            parse_date(raw)
+                .ok_or_else(|| ToolCallError::InvalidParams(format!("Invalid date '{raw}'.")))?,
+        ),
+    };
+    let reader = Reader {
+        user_id: &client.acting_user_id,
+    };
+    let huddle =
+        analytics::morning_huddle(db, &reader, office_id, date).map_err(|err| match err {
+            DayBookError::Command(cmd) => map_command_error(cmd),
+            DayBookError::Zone(ZoneError::UnknownOffice) => ToolCallError::DomainRefusal {
+                code: "unknown_office",
+                message: format!("Unknown office '{office_id}'."),
+            },
+            other => ToolCallError::DomainRefusal {
+                code: "huddle_refused",
+                message: format!("{other:?}"),
+            },
+        })?;
+    serde_json::to_value(MorningHuddlePayload::from(huddle))
+        .map_err(|err| ToolCallError::Internal(err.to_string()))
+}
+
+fn run_get_practice_scorecard(
+    db: &Db,
+    client: &AuthenticatedApiClient,
+    args_value: Value,
+) -> Result<Value, ToolCallError> {
+    let args: GetPracticeScorecardArgs = parse_args("get_practice_scorecard", args_value)?;
+    let target_office = args
+        .office_id
+        .as_deref()
+        .filter(|value| !value.trim().is_empty())
+        .or(client.office_id.as_deref());
+    require_gate(
+        db,
+        client,
+        &[Permission::ReportProduction],
+        target_office,
+        false,
+    )?;
+    let period = match args.period.as_deref() {
+        None => None,
+        Some(raw) => Some(
+            PeriodName::parse(raw)
+                .ok_or_else(|| ToolCallError::InvalidParams(format!("Invalid period '{raw}'.")))?,
+        ),
+    };
+    let from =
+        match args.from.as_deref() {
+            None => None,
+            Some(raw) => Some(parse_date(raw).ok_or_else(|| {
+                ToolCallError::InvalidParams(format!("Invalid from date '{raw}'."))
+            })?),
+        };
+    let to = match args.to.as_deref() {
+        None => None,
+        Some(raw) => Some(
+            parse_date(raw)
+                .ok_or_else(|| ToolCallError::InvalidParams(format!("Invalid to date '{raw}'.")))?,
+        ),
+    };
+    let reader = Reader {
+        user_id: &client.acting_user_id,
+    };
+    let scorecard = analytics::practice_scorecard(
+        db,
+        &reader,
+        &ScorecardRequest {
+            period,
+            from,
+            to,
+            office_id: target_office.map(str::to_string),
+        },
+    )
+    .map_err(|err| match err {
+        ReportError::Command(cmd) => map_command_error(cmd),
+        ReportError::InvalidDate => ToolCallError::InvalidParams("Invalid date range.".to_string()),
+        ReportError::MissingDate(name) => ToolCallError::InvalidParams(format!(
+            "Explicit dates require both from and to (missing {name})."
+        )),
+        other => ToolCallError::DomainRefusal {
+            code: "scorecard_refused",
+            message: format!("{other:?}"),
+        },
+    })?;
+    serde_json::to_value(PracticeScorecardPayload::from(scorecard))
+        .map_err(|err| ToolCallError::Internal(err.to_string()))
 }
 
 fn run_reserve_appointment(

@@ -1,3 +1,4 @@
+mod analytics;
 mod claims;
 mod exceptions;
 mod good_faith;
@@ -23,6 +24,7 @@ mod web_staging;
 mod workflows;
 mod worklist_batch;
 
+pub use analytics::*;
 pub use claims::*;
 pub use exceptions::*;
 pub use good_faith::*;

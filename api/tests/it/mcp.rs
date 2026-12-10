@@ -293,10 +293,11 @@ async fn mcp_enforces_scopes_acting_user_permissions_unknown_fields_rate_limit_a
         .unwrap()
         .clone();
     let tool_names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
-    assert_eq!(tool_names.len(), 3);
+    assert_eq!(tool_names.len(), 4);
     assert!(tool_names.contains(&"find_recall_candidates"));
     assert!(tool_names.contains(&"find_openings"));
     assert!(tool_names.contains(&"list_daily_exceptions"));
+    assert!(tool_names.contains(&"get_morning_huddle"));
 
     let unknown_envelope = send(
         &app,

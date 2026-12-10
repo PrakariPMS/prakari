@@ -2101,6 +2101,11 @@ fn query_routes(ids: &DemoIds) -> Vec<(&'static str, String)> {
             "ReportQuery",
             format!("/api/reports/production?from={today}&to={today}&group_by=month"),
         ),
+        ("HuddleQuery", format!("/api/huddle?{office}&date={today}")),
+        (
+            "ScorecardQuery",
+            format!("/api/scorecard?from={today}&to={today}&{office}"),
+        ),
         (
             "SavedWorklistRunQuery",
             format!("/api/worklists/saved/{saved_worklist}/run?format=csv"),

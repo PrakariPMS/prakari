@@ -131,6 +131,12 @@ use crate::payload::{
     WritePrescriptionRequest,
 };
 use crate::payload::{
+    AnalyticsGoalsPayload, HuddleProviderSummaryPayload, HuddleVisitHighlightPayload,
+    HuddleYesterdayPayload, KpiComparisonPayload, MenuOverlayPayload, MorningHuddlePayload,
+    PerioThresholdsPayload, PracticeScorecardPayload, SetAnalyticsGoalsRequest,
+    SetMenuOverlayRequest, SetPerioThresholdsRequest,
+};
+use crate::payload::{
     ApiClientActionRequest, ApiClientLogPayload, ApiClientPayload, ApiClientRevokedPayload,
     CreateApiClientRequest, CreatedApiClientPayload, IntegrationActionPayload,
     IntegrationActionRequest, IntegrationAlertPayload, IntegrationPayload, IntegrationRerunPayload,
@@ -235,9 +241,6 @@ use crate::payload::{
 };
 use crate::payload::{
     LostToothPayload, StagingEvidencePayload, ToothLossPayload, WorstAttachmentPayload,
-};
-use crate::payload::{
-    MenuOverlayPayload, PerioThresholdsPayload, SetMenuOverlayRequest, SetPerioThresholdsRequest,
 };
 use crate::payload::{
     OfficeBillingConfigPayload, PlanOfficeFeeSchedulePayload, SetOfficeBillingConfigRequest,
@@ -859,6 +862,14 @@ pub fn render() -> String {
         SetMenuOverlayRequest::decl(&config),
         PerioThresholdsPayload::decl(&config),
         SetPerioThresholdsRequest::decl(&config),
+        AnalyticsGoalsPayload::decl(&config),
+        SetAnalyticsGoalsRequest::decl(&config),
+        HuddleYesterdayPayload::decl(&config),
+        HuddleProviderSummaryPayload::decl(&config),
+        HuddleVisitHighlightPayload::decl(&config),
+        MorningHuddlePayload::decl(&config),
+        KpiComparisonPayload::decl(&config),
+        PracticeScorecardPayload::decl(&config),
         WebSubmissionKindPayload::decl(&config),
         WebSubmissionOutcomePayload::decl(&config),
         WebSubmissionActionPayload::decl(&config),

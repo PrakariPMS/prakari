@@ -143,6 +143,8 @@ export const PERIODS: readonly SelectOption[] = [
   { id: 'last_quarter', label: 'Last quarter', key: 'u', glyph: 'calendar' },
   { id: 'this_year', label: 'This year', key: 'y', glyph: 'calendar' },
   { id: 'last_year', label: 'Last year', key: 'a', glyph: 'calendar' },
+  { id: 'trailing_90_days', label: 'Trailing 90 days', key: '9', glyph: 'calendar' },
+  { id: 'last_12_months', label: 'Last 12 months', key: '2', glyph: 'calendar' },
   { id: CHOOSE_DATES, label: 'Choose dates', key: 'c', glyph: 'calendar' },
 ];
 

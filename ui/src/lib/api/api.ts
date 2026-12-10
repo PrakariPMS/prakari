@@ -6,6 +6,7 @@ import type {
 import type {
   AccumulatorCorrectionPayload,
   ActiveSessionPayload,
+  AnalyticsGoalsPayload,
   AddCoverageRequest,
   AssignStaffTaskRequest,
   CancelStaffTaskRequest,
@@ -78,10 +79,13 @@ import type {
   DeclinedWaitlistOfferPayload,
   DepositAppliedPayload,
   LateCancelFeePayload,
+  MorningHuddlePayload,
   PracticeExportPayload,
   PracticeExportRequest,
   MenuOverlayPayload,
   PerioThresholdsPayload,
+  PracticeScorecardPayload,
+  SetAnalyticsGoalsRequest,
   SetMenuOverlayRequest,
   SetPerioThresholdsRequest,
   PracticePoliciesPayload,
@@ -2665,4 +2669,45 @@ export function setReliabilityPolicy(
     method: 'POST',
     body: JSON.stringify(body),
   });
+}
+
+export function readAnalyticsGoals(): Promise<AnalyticsGoalsPayload> {
+  return request<AnalyticsGoalsPayload>('/api/practice/analytics-goals');
+}
+
+export function setAnalyticsGoals(
+  body: SetAnalyticsGoalsRequest,
+): Promise<AnalyticsGoalsPayload> {
+  return request<AnalyticsGoalsPayload>('/api/practice/analytics-goals', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  });
+}
+
+export function readMorningHuddle(
+  officeId: string,
+  date?: string,
+): Promise<MorningHuddlePayload> {
+  const query = new URLSearchParams({ office_id: officeId });
+  if (date) query.set('date', date);
+  return request<MorningHuddlePayload>(`/api/huddle?${query.toString()}`);
+}
+
+export type ScorecardQueryOptions = {
+  period?: string;
+  from?: string;
+  to?: string;
+  office_id?: string;
+};
+
+export function readPracticeScorecard(
+  options: ScorecardQueryOptions = {},
+): Promise<PracticeScorecardPayload> {
+  const query = new URLSearchParams();
+  if (options.period) query.set('period', options.period);
+  if (options.from) query.set('from', options.from);
+  if (options.to) query.set('to', options.to);
+  if (options.office_id) query.set('office_id', options.office_id);
+  const suffix = query.toString() ? `?${query.toString()}` : '';
+  return request<PracticeScorecardPayload>(`/api/scorecard${suffix}`);
 }

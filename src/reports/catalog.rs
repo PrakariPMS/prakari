@@ -7,6 +7,7 @@ use crate::local_time;
 use crate::permissions::{self, Access, Permission};
 
 use super::PRACTICE_TABLE;
+use super::accounting_summary;
 use super::aged_unbilled;
 use super::ar_aging;
 use super::case_acceptance;
@@ -91,6 +92,7 @@ pub const REPORTS: &[&ReportDef] = &[
     &patient_retention::DEF,
     &inquiry_conversion::DEF,
     &clinical_quality::DEF,
+    &accounting_summary::DEF,
 ];
 
 pub const DAY_END_REPORTS: &[&ReportDef] = &[&close_history::DEF, &month_close::DEF];

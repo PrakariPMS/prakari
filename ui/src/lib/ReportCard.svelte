@@ -46,6 +46,62 @@
 
   const table = $derived(reportTable(report));
   const subtitle = $derived(reportSubtitle(report));
+
+  type BarEntry = {
+    key: string;
+    label: string;
+    display: string;
+    pct: number;
+  };
+
+  type BarSummary = {
+    metricLabel: string;
+    entries: BarEntry[];
+  };
+
+  const barSummary = $derived.by((): BarSummary | null => {
+    if (
+      report.drilled ||
+      report.rows.length < 2 ||
+      report.rows.length > 24 ||
+      table.rows.length !== report.rows.length
+    ) {
+      return null;
+    }
+    const numericColIndex = report.columns.findIndex((col, idx) => {
+      if (idx === 0) return false;
+      if (col.kind !== 'money' && col.kind !== 'count' && col.kind !== 'percent') return false;
+      let positives = 0;
+      for (const row of report.rows) {
+        const cell = row.cells[idx] ?? null;
+        if (typeof cell === 'number' && Number.isFinite(cell) && cell > 0) {
+          positives += 1;
+        }
+      }
+      return positives >= 2;
+    });
+    if (numericColIndex < 0) return null;
+    const rawValues = report.rows.map((row) => {
+      const cell = row.cells[numericColIndex] ?? null;
+      return typeof cell === 'number' && Number.isFinite(cell) ? Math.max(0, cell) : 0;
+    });
+    const maxVal = Math.max(...rawValues);
+    if (maxVal <= 0) return null;
+    const entries: BarEntry[] = report.rows.map((row, index) => {
+      const value = rawValues[index] ?? 0;
+      const formatted = table.rows[index];
+      return {
+        key: row.key,
+        label: formatted?.cells[0] ?? row.key,
+        display: formatted?.cells[numericColIndex] ?? '',
+        pct: Math.round((value / maxVal) * 100),
+      };
+    });
+    return {
+      metricLabel: report.columns[numericColIndex]?.label ?? '',
+      entries,
+    };
+  });
   let panel = $state<HTMLDivElement | null>(null);
   let saveOpen = $state(false);
   let draftName = $state('');
@@ -236,6 +292,23 @@
       <p class="muted" data-testid="report-subtitle">{subtitle}</p>
     {/if}
     <p class="muted" data-testid="report-generated">{generatedLine(report, timeZone)}</p>
+    {#if barSummary !== null}
+      <div class="bar-strip" data-testid="report-bar-strip" aria-label={barSummary.metricLabel}>
+        <div class="bar-strip-head muted">{barSummary.metricLabel}</div>
+        <div class="bar-strip-rows">
+          {#each barSummary.entries as entry (entry.key)}
+            <div class="bar-row">
+              <span class="bar-label">{entry.label}</span>
+              <svg class="bar-track" viewBox="0 0 100 6" preserveAspectRatio="none" aria-hidden="true">
+                <rect class="bar-bg" x="0" y="0" width="100" height="6" rx="1" />
+                <rect class="bar-fill" x="0" y="0" width={entry.pct} height="6" rx="1" />
+              </svg>
+              <span class="bar-value right">{entry.display}</span>
+            </div>
+          {/each}
+        </div>
+      </div>
+    {/if}
     <table data-testid="report-table">
       <thead>
         <tr>
@@ -453,6 +526,56 @@
 
   .muted {
     color: var(--secondary);
+  }
+
+  .bar-strip {
+    margin-top: 12px;
+    padding: 8px 10px;
+    border: 1px solid var(--hairline);
+    border-radius: var(--radius-control);
+    background: var(--surface);
+  }
+
+  .bar-strip-head {
+    margin-bottom: 6px;
+    font-weight: 600;
+  }
+
+  .bar-strip-rows {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .bar-row {
+    display: grid;
+    grid-template-columns: minmax(90px, 160px) 1fr minmax(60px, 110px);
+    align-items: center;
+    gap: 8px;
+  }
+
+  .bar-label {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .bar-track {
+    width: 100%;
+    height: 6px;
+    display: block;
+  }
+
+  .bar-bg {
+    fill: var(--hairline);
+  }
+
+  .bar-fill {
+    fill: var(--ink);
+  }
+
+  .bar-value {
+    font-variant-numeric: tabular-nums;
   }
 
   table {

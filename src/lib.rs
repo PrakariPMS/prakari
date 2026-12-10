@@ -1,6 +1,7 @@
 pub mod access;
 pub mod access_review;
 pub mod adjustments;
+pub mod analytics;
 pub mod api_clients;
 pub mod availability;
 pub mod backup;

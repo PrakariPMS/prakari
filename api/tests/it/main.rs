@@ -1,5 +1,6 @@
 mod admin_channel;
 mod admin_setup;
+mod analytics;
 mod api;
 mod backup;
 mod booking;

@@ -37,6 +37,7 @@ use crate::session::{self, PendingChallenges, PendingEnrollments, SessionStatus,
 use crate::store::Store;
 use crate::test_peer::PeerOverride;
 use crate::tls::{self, TlsRuntime};
+mod analytics;
 mod booking;
 mod breakglass;
 mod chart_commands;
@@ -77,6 +78,7 @@ mod v1;
 mod waitlist_policy;
 mod web_staging;
 mod workflows;
+use self::analytics::{read_morning_huddle, read_practice_scorecard};
 use self::booking::{
     list_appointment_types, post_appointment, post_rebook, post_reschedule, post_shift,
     read_booking_openings, read_booking_providers, read_day_book, read_gap_candidates,
@@ -159,8 +161,8 @@ use self::perio::{
 };
 use self::practice_export::post_practice_export;
 use self::practice_preferences::{
-    post_menu_overlay, post_perio_thresholds, post_reliability_policy, read_menu_overlay,
-    read_perio_thresholds, read_reliability_policy,
+    post_analytics_goals, post_menu_overlay, post_perio_thresholds, post_reliability_policy,
+    read_analytics_goals, read_menu_overlay, read_perio_thresholds, read_reliability_policy,
 };
 use self::prescriptions::{
     check_prescription_safety, post_prescription, post_prescription_annotation,
@@ -342,6 +344,10 @@ pub fn router(state: AppState, ui_directory: Option<PathBuf>) -> Router {
         .route(
             "/practice/perio-thresholds",
             get(read_perio_thresholds).post(post_perio_thresholds),
+        )
+        .route(
+            "/practice/analytics-goals",
+            get(read_analytics_goals).post(post_analytics_goals),
         )
         .route(
             "/practice/reliability-policy",
@@ -596,6 +602,8 @@ pub fn router(state: AppState, ui_directory: Option<PathBuf>) -> Router {
             get(read_closure_preview),
         )
         .route("/day-book", get(read_day_book))
+        .route("/huddle", get(read_morning_huddle))
+        .route("/scorecard", get(read_practice_scorecard))
         .route("/schedule/gap-candidates", get(read_gap_candidates))
         .route("/schedule/month-openings", get(read_month_openings))
         .route("/openings", get(read_openings))
@@ -889,7 +897,7 @@ pub fn router(state: AppState, ui_directory: Option<PathBuf>) -> Router {
     with_compression(app)
 }
 
-const ROUTES_WITH_QUERY_STRUCT: [&str; 44] = [
+const ROUTES_WITH_QUERY_STRUCT: [&str; 46] = [
     "/api/permissions",
     "/api/people",
     "/api/persons",
@@ -904,6 +912,8 @@ const ROUTES_WITH_QUERY_STRUCT: [&str; 44] = [
     "/api/reports/{name}",
     "/api/worklists/saved/{worklist_id}/run",
     "/api/day-book",
+    "/api/huddle",
+    "/api/scorecard",
     "/api/schedule/gap-candidates",
     "/api/schedule/month-openings",
     "/api/openings",
@@ -1131,6 +1141,7 @@ enum ApiError {
     InvalidPlan,
     InvalidMenuOverlay(String),
     InvalidPerioThresholds(String),
+    InvalidAnalyticsGoals(String),
     UnknownTender,
     NotFound,
     UnknownResource(&'static str),
@@ -1209,6 +1220,9 @@ impl ApiError {
             ApiError::InvalidMenuOverlay(_) => (StatusCode::BAD_REQUEST, "invalid_menu_overlay"),
             ApiError::InvalidPerioThresholds(_) => {
                 (StatusCode::BAD_REQUEST, "invalid_perio_thresholds")
+            }
+            ApiError::InvalidAnalyticsGoals(_) => {
+                (StatusCode::BAD_REQUEST, "invalid_analytics_goals")
             }
             ApiError::UnknownTender => (StatusCode::BAD_REQUEST, "unknown_tender"),
             ApiError::NotFound => (StatusCode::NOT_FOUND, "not_found"),
@@ -1399,7 +1413,8 @@ impl IntoResponse for ApiError {
             },
             ApiError::InvalidQueryParameter(message)
             | ApiError::InvalidMenuOverlay(message)
-            | ApiError::InvalidPerioThresholds(message) => {
+            | ApiError::InvalidPerioThresholds(message)
+            | ApiError::InvalidAnalyticsGoals(message) => {
                 let payload = ErrorPayload {
                     error: code.to_string(),
                     message: Some(message),

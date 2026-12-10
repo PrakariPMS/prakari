@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use chrono::{Datelike, Months, NaiveDate, NaiveDateTime};
+use chrono::{Datelike, Days, Months, NaiveDate, NaiveDateTime};
 
 use crate::commands::{CommandError, Reader};
 use crate::dates::month_day_text;
@@ -48,6 +48,23 @@ pub struct Period {
     pub label: String,
 }
 
+impl Period {
+    /// Equal-length contiguous prior period ending the day before `self.from`.
+    pub fn prior_period(&self) -> Option<Self> {
+        let span_days = (self.to - self.from).num_days();
+        if span_days < 0 {
+            return None;
+        }
+        let prior_to = self.from.pred_opt()?;
+        let prior_from = prior_to.checked_sub_days(Days::new(span_days as u64))?;
+        Some(Self {
+            from: prior_from,
+            to: prior_to,
+            label: period_label(prior_from, prior_to),
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppliedFilter {
     pub name: String,
@@ -85,6 +102,8 @@ pub enum PeriodName {
     LastQuarter,
     ThisYear,
     LastYear,
+    Trailing90Days,
+    Last12Months,
 }
 
 impl PeriodName {
@@ -96,6 +115,8 @@ impl PeriodName {
             "last_quarter" => Some(PeriodName::LastQuarter),
             "this_year" => Some(PeriodName::ThisYear),
             "last_year" => Some(PeriodName::LastYear),
+            "trailing_90_days" => Some(PeriodName::Trailing90Days),
+            "last_12_months" => Some(PeriodName::Last12Months),
             _ => None,
         }
     }
@@ -108,10 +129,25 @@ impl PeriodName {
             PeriodName::LastQuarter => "last_quarter",
             PeriodName::ThisYear => "this_year",
             PeriodName::LastYear => "last_year",
+            PeriodName::Trailing90Days => "trailing_90_days",
+            PeriodName::Last12Months => "last_12_months",
         }
     }
 
     fn span(self, today: NaiveDate) -> Option<(NaiveDate, NaiveDate)> {
+        match self {
+            PeriodName::Trailing90Days => {
+                let from = today.checked_sub_days(Days::new(89))?;
+                return Some((from, today));
+            }
+            PeriodName::Last12Months => {
+                let this_month = NaiveDate::from_ymd_opt(today.year(), today.month(), 1)?;
+                let from = this_month.checked_sub_months(Months::new(11))?;
+                let to = this_month.checked_add_months(Months::new(1))?.pred_opt()?;
+                return Some((from, to));
+            }
+            _ => {}
+        }
         let (months, back) = match self {
             PeriodName::ThisMonth => (1, 0),
             PeriodName::LastMonth => (1, 1),
@@ -119,6 +155,7 @@ impl PeriodName {
             PeriodName::LastQuarter => (3, 1),
             PeriodName::ThisYear => (12, 0),
             PeriodName::LastYear => (12, 1),
+            PeriodName::Trailing90Days | PeriodName::Last12Months => unreachable!(),
         };
         let block_start = (today.month() - 1) / months * months + 1;
         let from = NaiveDate::from_ymd_opt(today.year(), block_start, 1)?

@@ -3,6 +3,7 @@ mod common;
 
 mod access;
 mod access_review;
+mod analytics;
 mod backup;
 mod billing_role;
 mod bookable_plan_items;
@@ -82,6 +83,7 @@ mod referrals;
 mod reliability;
 mod remittance;
 mod remittance_import;
+mod reports_accounting_summary;
 mod reports_aged_unbilled;
 mod reports_ar_aging;
 mod reports_case_acceptance;

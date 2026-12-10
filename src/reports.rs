@@ -12,6 +12,7 @@ use crate::local_time;
 use crate::permissions::{Access, Permission};
 use crate::receipts::{self, ReceiptError};
 
+pub(crate) mod accounting_summary;
 pub(crate) mod aged_unbilled;
 mod ar_aging;
 mod case_acceptance;

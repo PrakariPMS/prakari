@@ -1432,6 +1432,28 @@ fn read_calls() -> Vec<(&'static str, ReadCall)> {
                 .map(drop)
                 .map_err(day_book_refusal)
         }),
+        ("morning_huddle", |books, reader| {
+            prakari::analytics::morning_huddle(
+                &books.db,
+                reader,
+                PRAKARI_OFFICE,
+                Some(service_date()),
+            )
+            .map(drop)
+            .map_err(day_book_refusal)
+        }),
+        ("practice_scorecard", |books, reader| {
+            prakari::analytics::practice_scorecard(
+                &books.db,
+                reader,
+                &prakari::analytics::ScorecardRequest::default(),
+            )
+            .map(drop)
+            .map_err(|failure| match failure {
+                prakari::reports::model::ReportError::Command(cmd) => cmd,
+                other => panic!("expected command refusal, got {other:?}"),
+            })
+        }),
         ("matching_gap_candidates", |books, reader| {
             day_book::matching_gap_candidates(
                 &books.db,
