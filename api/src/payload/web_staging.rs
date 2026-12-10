@@ -5,7 +5,10 @@ use prakari::web_staging::{
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use super::{RegisterPersonPayload, ZoneWarningPayload};
+use super::{
+    RegisterPersonPayload, ReliabilityOverrideRequest, ReliabilitySummaryPayload,
+    ReliabilityWarningPayload, ZoneWarningPayload,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, TS)]
 #[serde(rename_all = "snake_case")]
@@ -124,6 +127,7 @@ pub struct WebSubmissionPayload {
     pub matched_person_id: Option<String>,
     pub matched_patient_id: Option<String>,
     pub booked_appointment_id: Option<String>,
+    pub matched_patient_reliability: Option<ReliabilitySummaryPayload>,
 }
 
 impl From<WebSubmissionView> for WebSubmissionPayload {
@@ -142,6 +146,7 @@ impl From<WebSubmissionView> for WebSubmissionPayload {
             matched_person_id: view.matched_person_id,
             matched_patient_id: view.matched_patient_id,
             booked_appointment_id: view.booked_appointment_id,
+            matched_patient_reliability: view.matched_patient_reliability.map(Into::into),
         }
     }
 }
@@ -160,6 +165,9 @@ pub struct SubmissionBookingRequest {
     #[serde(default)]
     #[ts(optional)]
     pub double_booking_override: Option<String>,
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub reliability_override: Option<ReliabilityOverrideRequest>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, TS)]
@@ -213,6 +221,9 @@ pub struct ProcessedWebSubmissionPayload {
     pub chart_id: Option<String>,
     pub booked_appointment_id: Option<String>,
     pub warnings: Vec<ZoneWarningPayload>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub reliability_warning: Option<ReliabilityWarningPayload>,
 }
 
 impl From<ProcessedWebSubmission> for ProcessedWebSubmissionPayload {
@@ -225,6 +236,7 @@ impl From<ProcessedWebSubmission> for ProcessedWebSubmissionPayload {
             chart_id: processed.chart_id,
             booked_appointment_id: processed.booked_appointment_id,
             warnings: processed.warnings.into_iter().map(Into::into).collect(),
+            reliability_warning: processed.reliability_warning.map(Into::into),
         }
     }
 }

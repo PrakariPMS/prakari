@@ -37,6 +37,11 @@ fn reliability_failure(err: ReliabilityError) -> ApiError {
             "reason_required",
             "Enter a reason to excuse or un-excuse an event.",
         ),
+        ReliabilityError::BlankOverrideReason => refusal(
+            "reason_required",
+            "Enter a reason to override the reliability restriction.",
+        ),
+        ReliabilityError::InvalidPolicy(message) => refusal("invalid_reliability_policy", message),
         other => ApiError::internal(other),
     }
 }

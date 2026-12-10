@@ -4,10 +4,12 @@ use axum::extract::rejection::JsonRejection;
 use prakari::commands::{CommandError, CommandRequest, Reader};
 use prakari::ids::new_ulid;
 use prakari::practice_preferences::{self, PerioThresholds, PracticePreferenceError};
+use prakari::reliability::{self, ReliabilityError};
 
-use super::{ApiError, AppState, Authenticated, payload_hash};
+use super::{ApiError, AppState, Authenticated, payload_hash, refusal};
 use crate::payload::{
-    MenuOverlayPayload, PerioThresholdsPayload, SetMenuOverlayRequest, SetPerioThresholdsRequest,
+    MenuOverlayPayload, PerioThresholdsPayload, ReliabilityPolicyPayload, SetMenuOverlayRequest,
+    SetPerioThresholdsRequest, SetReliabilityPolicyRequest,
 };
 
 pub(super) async fn read_menu_overlay(
@@ -123,6 +125,73 @@ pub(super) async fn post_perio_thresholds(
         perio_warn_mm: stored.perio_warn_mm,
         perio_alert_mm: stored.perio_alert_mm,
     }))
+}
+
+pub(super) async fn read_reliability_policy(
+    State(app): State<AppState>,
+    caller: Authenticated,
+) -> Result<Json<ReliabilityPolicyPayload>, ApiError> {
+    let user_id = caller.user_id;
+    let stored = app
+        .store
+        .call(move |db| {
+            let reader = Reader { user_id: &user_id };
+            reliability::reliability_policy(db, &reader).map_err(reliability_policy_failure)
+        })
+        .await
+        .map_err(ApiError::internal)??;
+    Ok(Json(stored.into()))
+}
+
+pub(super) async fn post_reliability_policy(
+    State(app): State<AppState>,
+    caller: Authenticated,
+    body: Result<Json<SetReliabilityPolicyRequest>, JsonRejection>,
+) -> Result<Json<ReliabilityPolicyPayload>, ApiError> {
+    let Json(body) = body.map_err(|_| ApiError::MalformedBody)?;
+    if matches!(body.idempotency_key.as_deref(), Some("")) {
+        return Err(ApiError::EmptyIdempotencyKey);
+    }
+    let user_id = caller.user_id;
+    let stored = app
+        .store
+        .call(move |db| {
+            let request_hash = payload_hash(&body)?;
+            let idempotency_key = match body.idempotency_key.clone() {
+                Some(key) => key,
+                None => new_ulid(db).map_err(ApiError::internal)?,
+            };
+            let request = CommandRequest {
+                user_id: &user_id,
+                idempotency_key: &idempotency_key,
+                request_hash: &request_hash,
+            };
+            let policy = body.into_policy();
+            reliability::set_reliability_policy(db, &request, &policy)
+                .map_err(reliability_policy_failure)
+        })
+        .await
+        .map_err(ApiError::internal)??;
+    Ok(Json(stored.into()))
+}
+
+fn reliability_policy_failure(failure: CommandError) -> ApiError {
+    match failure {
+        CommandError::SystemUser | CommandError::UnknownUser | CommandError::Deactivated => {
+            ApiError::Unauthenticated
+        }
+        CommandError::Forbidden { .. } => ApiError::Forbidden,
+        CommandError::IdempotencyKeyReused { .. } => ApiError::Conflict("idempotency_key_reused"),
+        CommandError::OfflineClockSkewExceeded {
+            office_pc_id,
+            skew_ms,
+            limit_ms,
+        } => ApiError::offline_clock_skew_exceeded(office_pc_id, skew_ms, limit_ms),
+        CommandError::Reliability(ReliabilityError::InvalidPolicy(message)) => {
+            refusal("invalid_reliability_policy", message)
+        }
+        other => ApiError::internal(other),
+    }
 }
 
 fn overlay_payload(raw: Option<String>) -> Result<MenuOverlayPayload, ApiError> {

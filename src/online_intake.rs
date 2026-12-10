@@ -20,6 +20,7 @@ use crate::permissions::{Access, Permission};
 use crate::registration::{
     self, CoverageCardSide, CoverageOrdinal, NewCoverage, RegistrationError, SubscriberRelationship,
 };
+use crate::reliability::{self, ReliabilityError, ReliabilityOverride, ReliabilitySummary};
 use crate::schedule::{self, BookingError, TypedBooking};
 
 const SET_ONLINE_BOOKING_RULE: &str = "set_online_booking_rule";
@@ -208,6 +209,7 @@ pub struct WebIntakeRequestView {
     pub allowed_actions: Vec<String>,
     pub submitted_at: String,
     pub patient_id: Option<String>,
+    pub matched_patient_reliability: Option<ReliabilitySummary>,
     pub appointment_id: Option<String>,
     pub decided_at: Option<String>,
     pub decided_by: Option<String>,
@@ -222,6 +224,7 @@ pub struct AcceptWebIntakeRequest<'a> {
     pub provider_id: Option<&'a str>,
     pub exam_dentist_id: Option<&'a str>,
     pub double_booking_override: Option<&'a str>,
+    pub reliability_override: Option<ReliabilityOverride<'a>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -900,7 +903,7 @@ fn accept_request_tx(
             }
             None => None,
         };
-        let appointment_id = schedule::book_typed_in_command(
+        let appointment_id = schedule::book_typed_in_command_with_override(
             db,
             request,
             &TypedBooking {
@@ -914,6 +917,7 @@ fn accept_request_tx(
                 exam_dentist_id: input.exam_dentist_id,
                 double_booking_override: input.double_booking_override,
             },
+            input.reliability_override.as_ref(),
             command_id.id(),
         )?;
         for (maybe_bytes, side) in [
@@ -1928,11 +1932,57 @@ fn load_stored_request(db: &Db, request_id: &str) -> rusqlite::Result<Option<Sto
         .optional()
 }
 
+fn matching_patient_id_for_request(
+    db: &Db,
+    view: &WebIntakeRequestView,
+) -> Result<Option<String>, OnlineIntakeError> {
+    if let Some(pid) = view.patient_id.as_deref() {
+        return Ok(Some(pid.to_string()));
+    }
+    let practice_id = office_practice(db, &view.office_id)?;
+    let birth = date_text(view.birth_date);
+    db.conn()
+        .query_row(
+            "SELECT patient.id
+             FROM patient
+             JOIN person ON person.id = patient.person_id
+             WHERE patient.practice_id = ?1
+               AND LOWER(person.first_name) = LOWER(?2)
+               AND LOWER(person.last_name) = LOWER(?3)
+               AND person.birth_date = ?4
+             ORDER BY patient.id
+             LIMIT 1",
+            params![practice_id, view.first_name, view.last_name, birth],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(OnlineIntakeError::from)
+}
+
+fn attach_request_reliability(
+    db: &Db,
+    view: &mut WebIntakeRequestView,
+) -> Result<(), OnlineIntakeError> {
+    let Some(patient_id) = matching_patient_id_for_request(db, view)? else {
+        return Ok(());
+    };
+    view.matched_patient_reliability =
+        reliability::active_summary_for_office(db, &patient_id, &view.office_id).map_err(
+            |err| match err {
+                ReliabilityError::Database(database) => OnlineIntakeError::Database(database),
+                ReliabilityError::Zone(zone) => OnlineIntakeError::Zone(zone),
+                _ => OnlineIntakeError::UnknownRequest,
+            },
+        )?;
+    Ok(())
+}
+
 fn load_request_view_by_id(
     db: &Db,
     request_id: &str,
 ) -> Result<WebIntakeRequestView, OnlineIntakeError> {
-    db.conn()
+    let mut view = db
+        .conn()
         .query_row(
             "SELECT r.id, r.office_id, r.first_name, r.last_name, r.birth_date, \
                     r.mobile_phone, r.email, r.chief_concern, \
@@ -1952,7 +2002,9 @@ fn load_request_view_by_id(
             row_to_request_view,
         )
         .optional()?
-        .ok_or(OnlineIntakeError::UnknownRequest)
+        .ok_or(OnlineIntakeError::UnknownRequest)?;
+    attach_request_reliability(db, &mut view)?;
+    Ok(view)
 }
 
 fn load_request_views_for_office(
@@ -1981,8 +2033,11 @@ fn load_request_views_for_office(
         params![office_id, WebIntakeRequestState::Pending.as_str()],
         row_to_request_view,
     )?;
-    rows.collect::<rusqlite::Result<Vec<_>>>()
-        .map_err(OnlineIntakeError::from)
+    let mut views = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+    for view in &mut views {
+        attach_request_reliability(db, view)?;
+    }
+    Ok(views)
 }
 
 fn row_to_request_view(row: &rusqlite::Row<'_>) -> rusqlite::Result<WebIntakeRequestView> {
@@ -2029,6 +2084,7 @@ fn row_to_request_view(row: &rusqlite::Row<'_>) -> rusqlite::Result<WebIntakeReq
         allowed_actions,
         submitted_at: row.get(23)?,
         patient_id: row.get(24)?,
+        matched_patient_reliability: None,
         appointment_id: row.get(25)?,
         decided_at: row.get(26)?,
         decided_by: row.get(27)?,

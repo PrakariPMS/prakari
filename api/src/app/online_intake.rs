@@ -20,8 +20,8 @@ use super::{
 use crate::payload::{
     AcceptWebIntakeRequestBody, AcceptedWebIntakeRequestPayload, CreateOnlineBookingRequest,
     CreatedOnlineBookingPayload, DeclineWebIntakeRequestBody, OnlineBookingOpeningsPayload,
-    OnlineBookingRulePayload, OnlineBookingSlotPayload, SetOnlineBookingRuleRequest,
-    SubmitWebIntakeRequest, WebIntakeRequestPayload,
+    OnlineBookingRulePayload, OnlineBookingSlotPayload, ReliabilityOverrideRequest,
+    SetOnlineBookingRuleRequest, SubmitWebIntakeRequest, WebIntakeRequestPayload,
 };
 
 #[derive(Debug, Deserialize)]
@@ -276,6 +276,10 @@ pub(super) async fn post_accept_web_intake_request(
                 provider_id: nonempty(body.provider_id.as_deref()),
                 exam_dentist_id: nonempty(body.exam_dentist_id.as_deref()),
                 double_booking_override: nonempty(body.double_booking_override.as_deref()),
+                reliability_override: body
+                    .reliability_override
+                    .as_ref()
+                    .map(ReliabilityOverrideRequest::as_domain),
             };
             online_intake::accept_web_intake_request(db, &request, &input)
                 .map(AcceptedWebIntakeRequestPayload::from)

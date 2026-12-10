@@ -60,6 +60,18 @@ export type ReliabilitySummaryPayload = { effective_misses: number, window_month
 
 export type ReliabilityWarningPayload = { effective_misses: number, window_months: number, no_show_count: number, late_cancel_count: number, message: string, };
 
+export type PrimeTimeWindowPayload = { weekday: number, start_time: string, end_time: string, };
+
+export type ReliabilityPolicyPayload = { window_months: number, no_show_weight: number, late_cancel_weight: number, recovery_kept_visits: number, warn_threshold: number, restrict_threshold: number, prime_release_hours: number | null, prime_time_windows: Array<PrimeTimeWindowPayload>, deposit_cents: number, deposit_threshold: number, exempt_medicaid_from_deposit: boolean, deposit_exempt_plan_ids: Array<string>, deposit_self_pay_only: boolean, enforcement_enabled: boolean, };
+
+export type SetReliabilityPolicyRequest = { idempotency_key?: string, window_months: number, no_show_weight: number, late_cancel_weight: number, recovery_kept_visits: number, warn_threshold: number, restrict_threshold: number, prime_release_hours?: number | null, prime_time_windows: Array<PrimeTimeWindowPayload>, deposit_cents: number, deposit_threshold: number, exempt_medicaid_from_deposit: boolean, deposit_exempt_plan_ids: Array<string>, deposit_self_pay_only: boolean, enforcement_enabled: boolean, };
+
+export type ReliabilityOverrideKindPayload = "accommodation" | "clinical_urgency" | "staff_exception";
+
+export type ReliabilityOverrideRequest = { kind: ReliabilityOverrideKindPayload, reason: string, };
+
+export type ReliabilityRestrictedPayload = { error: string, message: string, effective_misses: number, restrict_threshold: number, window_months: number, release_hours: number | null, overridable: boolean, };
+
 export type PatientReliabilityPayload = { patient_id: string, window_months: number, late_cancel_hours: number, no_show_count: number, late_cancel_count: number, on_time_cancel_count: number, office_cancel_count: number, excused_count: number, family_collapsed_count: number, counted_incidents: number, household_raw_miss_events: number, household_counted_incidents: number, consecutive_kept_visits: number, effective_misses: number, household_effective_misses: number, imported_excluded_count: number, incidents: Array<ReliabilityIncidentPayload>, };
 
 export type CancelAppointmentRequest = { reason?: CancelReasonPayload | null, };
@@ -70,7 +82,7 @@ export type ShortNoticePayload = { appointment_id: string, chart_id: string, off
 
 export type CancelledVisitPayload = { appointment_id: string, chart_id: string, patient_id: string, patient_name: string, office_id: string, starts_local: string, ends_local: string, status: string, cancel_reason: string | null, appointment_type_id: string | null, allowed_actions: Array<VisitActionPayload>, };
 
-export type RebookAppointmentRequest = { idempotency_key: string, starts_local: string, minutes: number, operatory_id: string, provider_id: string, exam_dentist_id: string | null, double_booking_override?: string | null, };
+export type RebookAppointmentRequest = { idempotency_key: string, starts_local: string, minutes: number, operatory_id: string, provider_id: string, exam_dentist_id: string | null, double_booking_override?: string | null, reliability_override?: ReliabilityOverrideRequest | null, };
 
 export type ErrorPayload = { error: string, message: string | null, };
 
@@ -304,9 +316,9 @@ export type MonthDayOpeningsPayload = { date: string, closed: boolean, open_slot
 
 export type MonthOpeningsPayload = { office_id: string, month: string, days: Array<MonthDayOpeningsPayload>, };
 
-export type BookAppointmentRequest = { idempotency_key: string, patient_id: string, office_id: string, appointment_type_id: string, starts_local: string, minutes: number, operatory_id: string, provider_id: string, exam_dentist_id: string | null, double_booking_override?: string | null, plan_item_ids?: Array<string>, predetermination_override_reason?: string | null, };
+export type BookAppointmentRequest = { idempotency_key: string, patient_id: string, office_id: string, appointment_type_id: string, starts_local: string, minutes: number, operatory_id: string, provider_id: string, exam_dentist_id: string | null, double_booking_override?: string | null, plan_item_ids?: Array<string>, predetermination_override_reason?: string | null, reliability_override?: ReliabilityOverrideRequest | null, };
 
-export type RescheduleAppointmentRequest = { idempotency_key: string, starts_local: string, minutes: number, operatory_id: string, provider_id: string, exam_dentist_id: string | null, double_booking_override?: string | null, reason?: CancelReasonPayload | null, initiator?: ChangeInitiatorPayload | null, };
+export type RescheduleAppointmentRequest = { idempotency_key: string, starts_local: string, minutes: number, operatory_id: string, provider_id: string, exam_dentist_id: string | null, double_booking_override?: string | null, reason?: CancelReasonPayload | null, initiator?: ChangeInitiatorPayload | null, reliability_override?: ReliabilityOverrideRequest | null, };
 
 export type MoveCheckPayload = { free: boolean, };
 
@@ -1086,11 +1098,11 @@ export type OnlineBookingOpeningsPayload = { released_types: Array<OnlineBooking
 
 export type WebIntakeRequestStatusPayload = "pending" | "accepted" | "declined";
 
-export type WebIntakeRequestPayload = { id: string, office_id: string, first_name: string, last_name: string, birth_date: string, mobile_phone: string | null, email: string | null, chief_concern: string | null, requested_appointment_type_id: string, requested_appointment_type_name: string, default_minutes: number | null, requested_provider_id: string | null, requested_provider_name: string | null, requested_starts_local: string | null, insurance_plan_id: string | null, insurance_plan_name: string | null, member_id: string | null, group_number: string | null, has_card_front: boolean, has_card_back: boolean, pre_arrival_forms_completed: boolean, status: WebIntakeRequestStatusPayload, allowed_actions: Array<string>, submitted_at: string, patient_id: string | null, appointment_id: string | null, decided_at: string | null, decided_by: string | null, };
+export type WebIntakeRequestPayload = { id: string, office_id: string, first_name: string, last_name: string, birth_date: string, mobile_phone: string | null, email: string | null, chief_concern: string | null, requested_appointment_type_id: string, requested_appointment_type_name: string, default_minutes: number | null, requested_provider_id: string | null, requested_provider_name: string | null, requested_starts_local: string | null, insurance_plan_id: string | null, insurance_plan_name: string | null, member_id: string | null, group_number: string | null, has_card_front: boolean, has_card_back: boolean, pre_arrival_forms_completed: boolean, status: WebIntakeRequestStatusPayload, allowed_actions: Array<string>, submitted_at: string, patient_id: string | null, appointment_id: string | null, decided_at: string | null, decided_by: string | null, matched_patient_reliability: ReliabilitySummaryPayload | null, };
 
 export type SubmitWebIntakeRequest = { idempotency_key: string, office_id: string, first_name: string, last_name: string, birth_date: string, mobile_phone: string | null, email: string | null, chief_concern: string | null, requested_appointment_type_id: string, requested_provider_id: string | null, requested_starts_local: string | null, insurance_plan_id: string | null, member_id: string | null, group_number: string | null, card_front_base64: string | null, card_back_base64: string | null, pre_arrival_forms_completed: boolean, };
 
-export type AcceptWebIntakeRequestBody = { idempotency_key: string, starts_local: string, minutes: number, operatory_id: string, provider_id: string | null, exam_dentist_id: string | null, double_booking_override: string | null, };
+export type AcceptWebIntakeRequestBody = { idempotency_key: string, starts_local: string, minutes: number, operatory_id: string, provider_id: string | null, exam_dentist_id: string | null, double_booking_override: string | null, reliability_override?: ReliabilityOverrideRequest | null, };
 
 export type AcceptedWebIntakeRequestPayload = { request_id: string, patient_id: string, person_id: string, chart_id: string, appointment_id: string, coverage_id: string | null, card_document_ids: Array<string>, };
 
@@ -1162,15 +1174,15 @@ export type StageWebSubmissionRequest = { office_id: string, source: string, ext
 
 export type StagedSubmissionPayload = { id: string, deduplicated: boolean, };
 
-export type WebSubmissionPayload = { id: string, office_id: string, source: string, external_id: string, kind: WebSubmissionKindPayload, raw_json: string, received_at: string, processed_command_id: string | null, outcome: WebSubmissionOutcomePayload, allowed_actions: Array<WebSubmissionActionPayload>, matched_person_id: string | null, matched_patient_id: string | null, booked_appointment_id: string | null, };
+export type WebSubmissionPayload = { id: string, office_id: string, source: string, external_id: string, kind: WebSubmissionKindPayload, raw_json: string, received_at: string, processed_command_id: string | null, outcome: WebSubmissionOutcomePayload, allowed_actions: Array<WebSubmissionActionPayload>, matched_person_id: string | null, matched_patient_id: string | null, booked_appointment_id: string | null, matched_patient_reliability: ReliabilitySummaryPayload | null, };
 
-export type SubmissionBookingRequest = { appointment_type_id: string, starts_local: string, minutes: number, operatory_id: string, provider_id: string, exam_dentist_id?: string, double_booking_override?: string, };
+export type SubmissionBookingRequest = { appointment_type_id: string, starts_local: string, minutes: number, operatory_id: string, provider_id: string, exam_dentist_id?: string, double_booking_override?: string, reliability_override?: ReliabilityOverrideRequest | null, };
 
 export type ProcessWebSubmissionAction = { "action": "match_person", person_id: string, patient_id?: string, } | { "action": "create_patient", person: RegisterPersonPayload, responsible_person_id?: string, duplicate_override?: string, referral_source_id?: string, referral_note?: string, referring_provider_id?: string, incoming_referral_reason?: string, };
 
 export type ProcessWebSubmissionRequest = { idempotency_key: string, resolution: ProcessWebSubmissionAction, booking?: SubmissionBookingRequest, };
 
-export type ProcessedWebSubmissionPayload = { submission: WebSubmissionPayload, command_id: string, matched_person_id: string, matched_patient_id: string | null, chart_id: string | null, booked_appointment_id: string | null, warnings: Array<ZoneWarningPayload>, };
+export type ProcessedWebSubmissionPayload = { submission: WebSubmissionPayload, command_id: string, matched_person_id: string, matched_patient_id: string | null, chart_id: string | null, booked_appointment_id: string | null, warnings: Array<ZoneWarningPayload>, reliability_warning?: ReliabilityWarningPayload, };
 
 export type DeclineWebSubmissionRequest = { idempotency_key: string, reason: string, };
 

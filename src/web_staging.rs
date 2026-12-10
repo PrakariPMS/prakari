@@ -14,6 +14,9 @@ use crate::patients::NewPerson;
 use crate::permissions::{Access, Permission};
 use crate::preference_zones::{self, ZoneWarning};
 use crate::registration::{self, NewRegistration, Registrant, RegistrationError};
+use crate::reliability::{
+    self, ReliabilityError, ReliabilityOverride, ReliabilitySummary, ReliabilityWarning,
+};
 use crate::schedule::{self, BookingError, TypedBooking};
 use crate::sha256::sha256_hex;
 
@@ -84,6 +87,7 @@ pub struct WebSubmissionView {
     pub allowed_actions: Vec<WebSubmissionAction>,
     pub matched_person_id: Option<String>,
     pub matched_patient_id: Option<String>,
+    pub matched_patient_reliability: Option<ReliabilitySummary>,
     pub booked_appointment_id: Option<String>,
 }
 
@@ -96,6 +100,7 @@ pub struct SubmissionBooking<'a> {
     pub provider_id: &'a str,
     pub exam_dentist_id: Option<&'a str>,
     pub double_booking_override: Option<&'a str>,
+    pub reliability_override: Option<ReliabilityOverride<'a>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -128,6 +133,7 @@ pub struct ProcessedWebSubmission {
     pub chart_id: Option<String>,
     pub booked_appointment_id: Option<String>,
     pub warnings: Vec<ZoneWarning>,
+    pub reliability_warning: Option<ReliabilityWarning>,
 }
 
 #[derive(Debug)]
@@ -494,7 +500,7 @@ fn match_person_tx(
             let patient_id = matched_patient_id
                 .as_deref()
                 .ok_or(WebStagingError::PatientRequiredForBooking)?;
-            let appointment_id = schedule::book_typed_in_command(
+            let appointment_id = schedule::book_typed_in_command_with_override(
                 db,
                 request,
                 &TypedBooking {
@@ -508,6 +514,7 @@ fn match_person_tx(
                     exam_dentist_id: booking.exam_dentist_id,
                     double_booking_override: booking.double_booking_override,
                 },
+                booking.reliability_override.as_ref(),
                 command.id(),
             )?;
             Some(appointment_id)
@@ -576,7 +583,7 @@ fn create_patient_tx(
     let registered = registration::register_in_command(db, request, &registration, command.id())?;
     let booked_appointment_id = match input.booking {
         Some(booking) => {
-            let appointment_id = schedule::book_typed_in_command(
+            let appointment_id = schedule::book_typed_in_command_with_override(
                 db,
                 request,
                 &TypedBooking {
@@ -590,6 +597,7 @@ fn create_patient_tx(
                     exam_dentist_id: booking.exam_dentist_id,
                     double_booking_override: booking.double_booking_override,
                 },
+                booking.reliability_override.as_ref(),
                 command.id(),
             )?;
             Some(appointment_id)
@@ -767,11 +775,33 @@ fn load_stored_submission(
         .optional()
 }
 
+fn map_staging_reliability_error(err: ReliabilityError) -> WebStagingError {
+    match err {
+        ReliabilityError::Database(database) => WebStagingError::Database(database),
+        ReliabilityError::Zone(zone) => WebStagingError::Zone(zone),
+        ReliabilityError::UnknownPatient => WebStagingError::UnknownPatient,
+        _ => WebStagingError::InvalidRawJson,
+    }
+}
+
+fn attach_matched_reliability(
+    db: &Db,
+    view: &mut WebSubmissionView,
+) -> Result<(), WebStagingError> {
+    if let Some(patient_id) = view.matched_patient_id.as_deref() {
+        view.matched_patient_reliability =
+            reliability::active_summary_for_office(db, patient_id, &view.office_id)
+                .map_err(map_staging_reliability_error)?;
+    }
+    Ok(())
+}
+
 fn load_submission_view(
     db: &Db,
     submission_id: &str,
 ) -> Result<WebSubmissionView, WebStagingError> {
-    db.conn()
+    let mut view = db
+        .conn()
         .query_row(
             "SELECT id, office_id, source, external_id, kind, raw_json, received_at, \
                     processed_command_id, outcome, matched_person_id, matched_patient_id, \
@@ -781,7 +811,9 @@ fn load_submission_view(
             row_to_submission_view,
         )
         .optional()?
-        .ok_or(WebStagingError::UnknownSubmission)
+        .ok_or(WebStagingError::UnknownSubmission)?;
+    attach_matched_reliability(db, &mut view)?;
+    Ok(view)
 }
 
 fn load_submissions_for_office(
@@ -789,7 +821,7 @@ fn load_submissions_for_office(
     office_id: &str,
     outcome_filter: Option<WebSubmissionOutcome>,
 ) -> Result<Vec<WebSubmissionView>, WebStagingError> {
-    match outcome_filter {
+    let mut views = match outcome_filter {
         Some(outcome) => {
             let mut statement = db.conn().prepare(
                 "SELECT id, office_id, source, external_id, kind, raw_json, received_at, \
@@ -801,8 +833,7 @@ fn load_submissions_for_office(
             )?;
             let rows = statement
                 .query_map(params![office_id, outcome.as_str()], row_to_submission_view)?;
-            rows.collect::<rusqlite::Result<Vec<_>>>()
-                .map_err(WebStagingError::from)
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
         }
         None => {
             let mut statement = db.conn().prepare(
@@ -814,10 +845,13 @@ fn load_submissions_for_office(
                  ORDER BY received_at ASC, id ASC",
             )?;
             let rows = statement.query_map([office_id], row_to_submission_view)?;
-            rows.collect::<rusqlite::Result<Vec<_>>>()
-                .map_err(WebStagingError::from)
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
         }
+    };
+    for view in &mut views {
+        attach_matched_reliability(db, view)?;
     }
+    Ok(views)
 }
 
 fn row_to_submission_view(row: &rusqlite::Row<'_>) -> rusqlite::Result<WebSubmissionView> {
@@ -843,6 +877,7 @@ fn row_to_submission_view(row: &rusqlite::Row<'_>) -> rusqlite::Result<WebSubmis
         allowed_actions,
         matched_person_id: row.get(9)?,
         matched_patient_id: row.get(10)?,
+        matched_patient_reliability: None,
         booked_appointment_id: row.get(11)?,
     })
 }
@@ -870,6 +905,11 @@ fn load_processed_result(
         Some(appointment_id) => preference_zones::warnings(db, appointment_id)?,
         None => Vec::new(),
     };
+    let reliability_warning = match booked_appointment_id.as_deref() {
+        Some(appointment_id) => reliability::booking_warning_for_appointment(db, appointment_id)
+            .map_err(map_staging_reliability_error)?,
+        None => None,
+    };
     Ok(ProcessedWebSubmission {
         submission,
         command_id,
@@ -878,5 +918,6 @@ fn load_processed_result(
         chart_id,
         booked_appointment_id,
         warnings,
+        reliability_warning,
     })
 }

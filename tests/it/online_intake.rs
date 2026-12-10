@@ -414,6 +414,7 @@ fn accepting_a_web_intake_request_creates_patient_attaches_card_images_and_books
             provider_id: None,
             exam_dentist_id: None,
             double_booking_override: None,
+            reliability_override: None,
         },
     )
     .unwrap();
@@ -483,6 +484,7 @@ fn accepting_a_web_intake_request_creates_patient_attaches_card_images_and_books
             provider_id: None,
             exam_dentist_id: None,
             double_booking_override: None,
+            reliability_override: None,
         },
     );
     assert!(matches!(
@@ -530,6 +532,7 @@ fn accepting_a_web_intake_request_without_plan_still_attaches_card_images_to_cha
             provider_id: None,
             exam_dentist_id: None,
             double_booking_override: None,
+            reliability_override: None,
         },
     )
     .unwrap();
@@ -1074,6 +1077,7 @@ fn online_intake_permissions_and_office_scoping_are_checked_before_lookup_and_au
             provider_id: None,
             exam_dentist_id: None,
             double_booking_override: None,
+            reliability_override: None,
         },
     );
     assert!(matches!(
@@ -1094,6 +1098,7 @@ fn online_intake_permissions_and_office_scoping_are_checked_before_lookup_and_au
             provider_id: None,
             exam_dentist_id: None,
             double_booking_override: None,
+            reliability_override: None,
         },
     );
     assert!(matches!(
@@ -1123,6 +1128,7 @@ fn online_intake_permissions_and_office_scoping_are_checked_before_lookup_and_au
             provider_id: None,
             exam_dentist_id: None,
             double_booking_override: None,
+            reliability_override: None,
         },
     );
     assert!(matches!(
@@ -1152,6 +1158,7 @@ fn online_intake_permissions_and_office_scoping_are_checked_before_lookup_and_au
             provider_id: None,
             exam_dentist_id: None,
             double_booking_override: None,
+            reliability_override: None,
         },
     );
     assert!(matches!(

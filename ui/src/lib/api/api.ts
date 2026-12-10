@@ -161,6 +161,8 @@ import type {
   FiledFormPayload,
   PatientFormsPayload,
   PatientReliabilityPayload,
+  ReliabilityPolicyPayload,
+  SetReliabilityPolicyRequest,
   RecordHipaaRefusalRequest,
   RecordedHipaaRefusalPayload,
   SubscriberRelationshipPayload,
@@ -2650,4 +2652,17 @@ export function readPatientReliability(
   return request<PatientReliabilityPayload>(
     `/api/patients/${encodeURIComponent(patientId)}/reliability${suffix}`,
   );
+}
+
+export function readReliabilityPolicy(): Promise<ReliabilityPolicyPayload> {
+  return request<ReliabilityPolicyPayload>('/api/practice/reliability-policy');
+}
+
+export function setReliabilityPolicy(
+  body: SetReliabilityPolicyRequest,
+): Promise<ReliabilityPolicyPayload> {
+  return request<ReliabilityPolicyPayload>('/api/practice/reliability-policy', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  });
 }

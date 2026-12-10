@@ -31,6 +31,7 @@ use crate::payload::{
     CloseBlockerPayload, DuplicateCandidatePayload, DuplicatePatientPayload, EobDisplacesPayload,
     OfflineClockSkewExceededPayload, PerioSiteConflictPayload, PerioSitePayload,
     PredeterminationRequiredPayload, PregnancyRiskConflictPayload, PregnancyWarningPayload,
+    ReliabilityRestrictedPayload,
 };
 use crate::session::{self, PendingChallenges, PendingEnrollments, SessionStatus, Sessions};
 use crate::store::Store;
@@ -158,7 +159,8 @@ use self::perio::{
 };
 use self::practice_export::post_practice_export;
 use self::practice_preferences::{
-    post_menu_overlay, post_perio_thresholds, read_menu_overlay, read_perio_thresholds,
+    post_menu_overlay, post_perio_thresholds, post_reliability_policy, read_menu_overlay,
+    read_perio_thresholds, read_reliability_policy,
 };
 use self::prescriptions::{
     check_prescription_safety, post_prescription, post_prescription_annotation,
@@ -340,6 +342,10 @@ pub fn router(state: AppState, ui_directory: Option<PathBuf>) -> Router {
         .route(
             "/practice/perio-thresholds",
             get(read_perio_thresholds).post(post_perio_thresholds),
+        )
+        .route(
+            "/practice/reliability-policy",
+            get(read_reliability_policy).post(post_reliability_policy),
         )
         .route("/practice/export", post(post_practice_export))
         .route(
@@ -1085,6 +1091,14 @@ enum ApiError {
         threshold_cents: i64,
         overridable: bool,
     },
+    ReliabilityRestricted {
+        message: String,
+        effective_misses: i64,
+        restrict_threshold: i64,
+        window_months: u32,
+        release_hours: Option<i64>,
+        override_allowed: bool,
+    },
     CloseBlocked {
         blockers: Vec<CloseBlockerPayload>,
     },
@@ -1172,6 +1186,9 @@ impl ApiError {
             }
             ApiError::PredeterminationRequired { .. } => {
                 (StatusCode::CONFLICT, "predetermination_required")
+            }
+            ApiError::ReliabilityRestricted { .. } => {
+                (StatusCode::CONFLICT, "reliability_prime_time_restricted")
             }
             ApiError::CloseBlocked { .. } => (StatusCode::CONFLICT, "close_blocked"),
             ApiError::AllergyConflict { .. } => (StatusCode::CONFLICT, "allergy_conflict"),
@@ -1279,6 +1296,25 @@ impl IntoResponse for ApiError {
                     planned_total_cents,
                     threshold_cents,
                     overridable,
+                };
+                (status, Json(payload)).into_response()
+            }
+            ApiError::ReliabilityRestricted {
+                message,
+                effective_misses,
+                restrict_threshold,
+                window_months,
+                release_hours,
+                override_allowed,
+            } => {
+                let payload = ReliabilityRestrictedPayload {
+                    error: code.to_string(),
+                    message,
+                    effective_misses,
+                    restrict_threshold,
+                    window_months,
+                    release_hours,
+                    overridable: override_allowed,
                 };
                 (status, Json(payload)).into_response()
             }

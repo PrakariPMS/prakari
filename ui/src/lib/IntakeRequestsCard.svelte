@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { WebIntakeRequestPayload } from './api/types';
   import { phoneLabel } from './menu/register';
+  import { reliabilityBreakdownText, reliabilityPillText } from './reliability';
 
   type Props = {
     requests: readonly WebIntakeRequestPayload[];
@@ -76,7 +77,18 @@
               class:highlighted
               onclick={() => onhighlight(item.id)}
             >
-              <td data-field="patient">{item.first_name} {item.last_name}</td>
+              <td data-field="patient">
+                <div>{item.first_name} {item.last_name}</div>
+                {#if item.matched_patient_reliability !== null && item.matched_patient_reliability.effective_misses > 0}
+                  <div
+                    class="muted"
+                    data-testid="intake-request-reliability"
+                    title={reliabilityBreakdownText(item.matched_patient_reliability)}
+                  >
+                    {reliabilityPillText(item.matched_patient_reliability, false)}
+                  </div>
+                {/if}
+              </td>
               <td data-field="dob" class="mono">{item.birth_date}</td>
               <td data-field="contact">{contactText(item)}</td>
               <td data-field="concern">{item.chief_concern ?? '—'}</td>

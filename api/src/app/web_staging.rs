@@ -19,8 +19,9 @@ use super::{
 };
 use crate::payload::{
     DeclineWebSubmissionRequest, ProcessWebSubmissionAction, ProcessWebSubmissionRequest,
-    ProcessedWebSubmissionPayload, StageWebSubmissionRequest, StagedSubmissionPayload,
-    SubmissionBookingRequest, WebSubmissionOutcomePayload, WebSubmissionPayload,
+    ProcessedWebSubmissionPayload, ReliabilityOverrideRequest, StageWebSubmissionRequest,
+    StagedSubmissionPayload, SubmissionBookingRequest, WebSubmissionOutcomePayload,
+    WebSubmissionPayload,
 };
 
 #[derive(Debug, Deserialize)]
@@ -224,6 +225,10 @@ fn to_submission_booking(booking: &SubmissionBookingRequest) -> SubmissionBookin
         provider_id: &booking.provider_id,
         exam_dentist_id: nonempty(booking.exam_dentist_id.as_deref()),
         double_booking_override: nonempty(booking.double_booking_override.as_deref()),
+        reliability_override: booking
+            .reliability_override
+            .as_ref()
+            .map(ReliabilityOverrideRequest::as_domain),
     }
 }
 

@@ -139,7 +139,8 @@ use prakari::registration::{
     RegistrationView, ResponsibleView, ScannedCoverageCard, SubscriberRelationship,
 };
 use prakari::reliability::{
-    PatientReliability, ReliabilityIncident, ReliabilityIncidentKind, ReliabilitySummary,
+    PatientReliability, PrimeTimeWindow, ReliabilityIncident, ReliabilityIncidentKind,
+    ReliabilityOverride, ReliabilityOverrideKind, ReliabilityPolicy, ReliabilitySummary,
     ReliabilityWarning,
 };
 use prakari::reports::DepositKind;
@@ -1249,6 +1250,9 @@ pub struct BookAppointmentRequest {
     #[serde(default)]
     #[ts(optional = nullable)]
     pub predetermination_override_reason: Option<String>,
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub reliability_override: Option<ReliabilityOverrideRequest>,
 }
 
 #[derive(Debug, Clone, Serialize, TS)]
@@ -1279,6 +1283,9 @@ pub struct RescheduleAppointmentRequest {
     #[serde(default)]
     #[ts(optional = nullable)]
     pub initiator: Option<ChangeInitiatorPayload>,
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub reliability_override: Option<ReliabilityOverrideRequest>,
 }
 
 #[derive(Debug, Clone, Serialize, TS)]
@@ -1590,6 +1597,179 @@ impl From<ChangeInitiatorPayload> for ChangeInitiator {
     }
 }
 
+#[derive(Debug, Clone, Deserialize, Serialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct PrimeTimeWindowPayload {
+    pub weekday: u8,
+    pub start_time: String,
+    pub end_time: String,
+}
+
+impl From<PrimeTimeWindow> for PrimeTimeWindowPayload {
+    fn from(window: PrimeTimeWindow) -> Self {
+        Self {
+            weekday: window.weekday,
+            start_time: window.start_time,
+            end_time: window.end_time,
+        }
+    }
+}
+
+impl From<&PrimeTimeWindowPayload> for PrimeTimeWindow {
+    fn from(window: &PrimeTimeWindowPayload) -> Self {
+        Self {
+            weekday: window.weekday,
+            start_time: window.start_time.clone(),
+            end_time: window.end_time.clone(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+pub struct ReliabilityPolicyPayload {
+    pub window_months: u32,
+    pub no_show_weight: i64,
+    pub late_cancel_weight: i64,
+    pub recovery_kept_visits: i64,
+    pub warn_threshold: i64,
+    pub restrict_threshold: i64,
+    pub prime_release_hours: Option<i64>,
+    pub prime_time_windows: Vec<PrimeTimeWindowPayload>,
+    pub deposit_cents: i64,
+    pub deposit_threshold: i64,
+    pub exempt_medicaid_from_deposit: bool,
+    pub deposit_exempt_plan_ids: Vec<String>,
+    pub deposit_self_pay_only: bool,
+    pub enforcement_enabled: bool,
+}
+
+impl PartialEq for PrimeTimeWindowPayload {
+    fn eq(&self, other: &Self) -> bool {
+        self.weekday == other.weekday
+            && self.start_time == other.start_time
+            && self.end_time == other.end_time
+    }
+}
+
+impl Eq for PrimeTimeWindowPayload {}
+
+impl From<ReliabilityPolicy> for ReliabilityPolicyPayload {
+    fn from(policy: ReliabilityPolicy) -> Self {
+        Self {
+            window_months: policy.window_months,
+            no_show_weight: policy.no_show_weight,
+            late_cancel_weight: policy.late_cancel_weight,
+            recovery_kept_visits: policy.recovery_kept_visits,
+            warn_threshold: policy.warn_threshold,
+            restrict_threshold: policy.restrict_threshold,
+            prime_release_hours: policy.prime_release_hours,
+            prime_time_windows: policy
+                .prime_time_windows
+                .into_iter()
+                .map(Into::into)
+                .collect(),
+            deposit_cents: policy.deposit_cents,
+            deposit_threshold: policy.deposit_threshold,
+            exempt_medicaid_from_deposit: policy.exempt_medicaid_from_deposit,
+            deposit_exempt_plan_ids: policy.deposit_exempt_plan_ids,
+            deposit_self_pay_only: policy.deposit_self_pay_only,
+            enforcement_enabled: policy.enforcement_enabled,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct SetReliabilityPolicyRequest {
+    #[serde(default)]
+    #[ts(optional)]
+    pub idempotency_key: Option<String>,
+    pub window_months: u32,
+    pub no_show_weight: i64,
+    pub late_cancel_weight: i64,
+    pub recovery_kept_visits: i64,
+    pub warn_threshold: i64,
+    pub restrict_threshold: i64,
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub prime_release_hours: Option<i64>,
+    #[serde(default)]
+    pub prime_time_windows: Vec<PrimeTimeWindowPayload>,
+    pub deposit_cents: i64,
+    pub deposit_threshold: i64,
+    pub exempt_medicaid_from_deposit: bool,
+    #[serde(default)]
+    pub deposit_exempt_plan_ids: Vec<String>,
+    pub deposit_self_pay_only: bool,
+    pub enforcement_enabled: bool,
+}
+
+impl SetReliabilityPolicyRequest {
+    pub fn into_policy(&self) -> ReliabilityPolicy {
+        ReliabilityPolicy {
+            window_months: self.window_months,
+            no_show_weight: self.no_show_weight,
+            late_cancel_weight: self.late_cancel_weight,
+            recovery_kept_visits: self.recovery_kept_visits,
+            warn_threshold: self.warn_threshold,
+            restrict_threshold: self.restrict_threshold,
+            prime_release_hours: self.prime_release_hours,
+            prime_time_windows: self.prime_time_windows.iter().map(Into::into).collect(),
+            deposit_cents: self.deposit_cents,
+            deposit_threshold: self.deposit_threshold,
+            exempt_medicaid_from_deposit: self.exempt_medicaid_from_deposit,
+            deposit_exempt_plan_ids: self.deposit_exempt_plan_ids.clone(),
+            deposit_self_pay_only: self.deposit_self_pay_only,
+            enforcement_enabled: self.enforcement_enabled,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum ReliabilityOverrideKindPayload {
+    Accommodation,
+    ClinicalUrgency,
+    StaffException,
+}
+
+impl From<ReliabilityOverrideKindPayload> for ReliabilityOverrideKind {
+    fn from(kind: ReliabilityOverrideKindPayload) -> Self {
+        match kind {
+            ReliabilityOverrideKindPayload::Accommodation => Self::Accommodation,
+            ReliabilityOverrideKindPayload::ClinicalUrgency => Self::ClinicalUrgency,
+            ReliabilityOverrideKindPayload::StaffException => Self::StaffException,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct ReliabilityOverrideRequest {
+    pub kind: ReliabilityOverrideKindPayload,
+    pub reason: String,
+}
+
+impl ReliabilityOverrideRequest {
+    pub fn as_domain(&self) -> ReliabilityOverride<'_> {
+        ReliabilityOverride {
+            kind: self.kind.into(),
+            reason: &self.reason,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, TS)]
+pub struct ReliabilityRestrictedPayload {
+    pub error: String,
+    pub message: String,
+    pub effective_misses: i64,
+    pub restrict_threshold: i64,
+    pub window_months: u32,
+    pub release_hours: Option<i64>,
+    pub overridable: bool,
+}
+
 #[derive(Debug, Clone, Deserialize, TS)]
 #[serde(deny_unknown_fields)]
 pub struct ReliabilityExcuseRequest {
@@ -1743,6 +1923,9 @@ pub struct RebookAppointmentRequest {
     #[serde(default)]
     #[ts(optional = nullable)]
     pub double_booking_override: Option<String>,
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub reliability_override: Option<ReliabilityOverrideRequest>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
@@ -1931,7 +2114,7 @@ impl From<UpcomingCoverage> for UpcomingCoveragePayload {
     }
 }
 
-#[derive(Debug, Clone, Serialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
 pub struct ReliabilitySummaryPayload {
     pub effective_misses: i64,
     pub window_months: u32,

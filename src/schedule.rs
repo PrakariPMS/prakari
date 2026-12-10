@@ -267,6 +267,14 @@ pub enum BookingError {
     DepositRequired {
         required_cents: i64,
     },
+    ReliabilityPrimeTimeRestricted {
+        effective_misses: i64,
+        restrict_threshold: i64,
+        window_months: u32,
+        release_hours: Option<i64>,
+        overridable: bool,
+    },
+    ReliabilityOverrideReasonRequired,
     Database(rusqlite::Error),
 }
 
@@ -432,7 +440,46 @@ fn map_reliability_error(err: crate::reliability::ReliabilityError) -> BookingEr
         crate::reliability::ReliabilityError::Zone(zone) => {
             BookingError::LocalTime(LocalTimeError::Zone(zone))
         }
+        crate::reliability::ReliabilityError::BlankOverrideReason => {
+            BookingError::ReliabilityOverrideReasonRequired
+        }
         _ => BookingError::UnknownPatient,
+    }
+}
+
+fn check_reliability_guard(
+    db: &Db,
+    patient_id: &str,
+    office_id: &str,
+    appointment_type_id: Option<&str>,
+    prepared: &Prepared,
+    reliability_override: Option<&crate::reliability::ReliabilityOverride<'_>>,
+) -> Result<(), BookingError> {
+    match crate::reliability::check_booking_guard(
+        db,
+        patient_id,
+        office_id,
+        appointment_type_id,
+        prepared.visit.starts_at,
+        prepared.visit.ends_at,
+        reliability_override,
+    )
+    .map_err(map_reliability_error)?
+    {
+        crate::reliability::BookingGuardOutcome::RestrictPrimeTime {
+            effective_misses,
+            restrict_threshold,
+            window_months,
+            release_hours,
+        } => Err(BookingError::ReliabilityPrimeTimeRestricted {
+            effective_misses,
+            restrict_threshold,
+            window_months,
+            release_hours,
+            overridable: true,
+        }),
+        crate::reliability::BookingGuardOutcome::Allow
+        | crate::reliability::BookingGuardOutcome::Warn(_) => Ok(()),
     }
 }
 
@@ -1079,6 +1126,24 @@ pub(crate) fn book(
     double_booking_override: Option<&str>,
     command_id: &str,
 ) -> Result<String, BookingError> {
+    book_with_reliability(
+        db,
+        request,
+        booking,
+        double_booking_override,
+        None,
+        command_id,
+    )
+}
+
+fn book_with_reliability(
+    db: &Db,
+    request: &CommandRequest,
+    booking: &NewAppointment,
+    double_booking_override: Option<&str>,
+    reliability_override: Option<&crate::reliability::ReliabilityOverride<'_>>,
+    command_id: &str,
+) -> Result<String, BookingError> {
     let prepared = prepare(db, booking)?;
     let appointment_id = new_ulid(db)?;
     let double_booked = create_appointment(
@@ -1094,6 +1159,7 @@ pub(crate) fn book(
             replaces_appointment_id: None,
         },
         double_booking_override,
+        reliability_override,
     )?;
     commands::audit_success(
         db,
@@ -1137,6 +1203,7 @@ fn audit_double_booking(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn create_appointment(
     db: &Db,
     request: &CommandRequest,
@@ -1144,16 +1211,28 @@ fn create_appointment(
     prepared: &Prepared,
     row: &NewRow,
     double_booking_override: Option<&str>,
+    reliability_override: Option<&crate::reliability::ReliabilityOverride<'_>>,
 ) -> Result<bool, BookingError> {
-    crate::reliability::check_booking_guard(
+    check_reliability_guard(
         db,
         row.patient_id,
         row.office_id,
-        prepared.visit.starts_at,
-        prepared.visit.ends_at,
-    )
-    .map_err(map_reliability_error)?;
+        prepared.appointment_type_id,
+        prepared,
+        reliability_override,
+    )?;
     insert_appointment(db, row, prepared)?;
+    if let Some(ov) = reliability_override {
+        crate::reliability::record_booking_override(
+            db,
+            request,
+            row.appointment_id,
+            row.patient_id,
+            ov,
+            command_id,
+        )
+        .map_err(map_reliability_error)?;
+    }
     let double_booked = reserve_all(
         db,
         row.appointment_id,
@@ -1179,6 +1258,17 @@ fn create_appointment(
         prepared.local_text.1,
         command_id,
     )?;
+    crate::reliability::maybe_require_reliability_deposit(
+        db,
+        row.appointment_id,
+        row.patient_id,
+        row.office_id,
+        prepared.appointment_type_id,
+        prepared.visit.starts_at,
+        reliability_override,
+        command_id,
+    )
+    .map_err(map_reliability_error)?;
     let operatory_id = prepared.reservations.iter().find_map(|res| match res.held {
         Held::Operatory(id) => Some(id),
         _ => None,
@@ -1248,6 +1338,7 @@ fn reschedule(
         double_booking_override,
         None,
         None,
+        None,
         command_id,
     )
 }
@@ -1261,6 +1352,7 @@ fn reschedule_with_reason(
     double_booking_override: Option<&str>,
     reason: Option<CancelReason>,
     initiator: Option<ChangeInitiator>,
+    reliability_override: Option<&crate::reliability::ReliabilityOverride<'_>>,
     command_id: &str,
 ) -> Result<String, BookingError> {
     let stored = stored_appointment(db, appointment_id)?.ok_or(BookingError::UnknownAppointment)?;
@@ -1270,14 +1362,25 @@ fn reschedule_with_reason(
     };
     transition(stored.visit, VisitAction::Reschedule, ctx)?;
     let prepared = prepare(db, &stored.placed(placement))?;
-    crate::reliability::check_booking_guard(
+    check_reliability_guard(
         db,
         &stored.patient_id,
         &stored.office_id,
-        prepared.visit.starts_at,
-        prepared.visit.ends_at,
-    )
-    .map_err(map_reliability_error)?;
+        stored.appointment_type_id.as_deref(),
+        &prepared,
+        reliability_override,
+    )?;
+    if let Some(ov) = reliability_override {
+        crate::reliability::record_booking_override(
+            db,
+            request,
+            appointment_id,
+            &stored.patient_id,
+            ov,
+            command_id,
+        )
+        .map_err(map_reliability_error)?;
+    }
     release_reservations(db, appointment_id, command_id)?;
     let double_booked = reserve_all(
         db,
@@ -1331,6 +1434,26 @@ fn rebook(
     double_booking_override: Option<&str>,
     command_id: &str,
 ) -> Result<String, BookingError> {
+    rebook_with_override(
+        db,
+        request,
+        old_appointment_id,
+        placement,
+        double_booking_override,
+        None,
+        command_id,
+    )
+}
+
+fn rebook_with_override(
+    db: &Db,
+    request: &CommandRequest,
+    old_appointment_id: &str,
+    placement: &Placement,
+    double_booking_override: Option<&str>,
+    reliability_override: Option<&crate::reliability::ReliabilityOverride<'_>>,
+    command_id: &str,
+) -> Result<String, BookingError> {
     let stored =
         stored_appointment(db, old_appointment_id)?.ok_or(BookingError::UnknownAppointment)?;
     let ctx = VisitCtx {
@@ -1374,6 +1497,7 @@ fn rebook(
             replaces_appointment_id: Some(old_appointment_id),
         },
         double_booking_override,
+        reliability_override,
     )?;
     carry_plan_items(db, old_appointment_id, &new_appointment_id)?;
     commands::audit_success(
@@ -2944,7 +3068,16 @@ pub fn reschedule_typed_appointment(
         &command_offices(db, stored.as_ref())?,
         stored.as_ref().map(|stored| stored.patient_id.as_str()),
         |db, command_id| {
-            reschedule_typed(db, request, appointment_id, move_to, None, None, command_id)
+            reschedule_typed(
+                db,
+                request,
+                appointment_id,
+                move_to,
+                None,
+                None,
+                None,
+                command_id,
+            )
         },
     )?;
     booked_result(
@@ -2964,6 +3097,26 @@ pub fn reschedule_typed_with_reason(
     reason: Option<CancelReason>,
     initiator: Option<ChangeInitiator>,
 ) -> Result<BookedAppointment, CommandError> {
+    reschedule_typed_with_options(
+        db,
+        request,
+        appointment_id,
+        move_to,
+        reason,
+        initiator,
+        None,
+    )
+}
+
+pub fn reschedule_typed_with_options(
+    db: &Db,
+    request: &CommandRequest,
+    appointment_id: &str,
+    move_to: &TypedMove,
+    reason: Option<CancelReason>,
+    initiator: Option<ChangeInitiator>,
+    reliability_override: Option<&crate::reliability::ReliabilityOverride<'_>>,
+) -> Result<BookedAppointment, CommandError> {
     let stored = stored_appointment(db, appointment_id)?;
     let moved_id = commands::run_refusable_at_offices(
         db,
@@ -2980,6 +3133,7 @@ pub fn reschedule_typed_with_reason(
                 move_to,
                 reason,
                 initiator,
+                reliability_override,
                 command_id,
             )
         },
@@ -2993,6 +3147,7 @@ pub fn reschedule_typed_with_reason(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn reschedule_typed(
     db: &Db,
     request: &CommandRequest,
@@ -3000,6 +3155,7 @@ fn reschedule_typed(
     move_to: &TypedMove,
     reason: Option<CancelReason>,
     initiator: Option<ChangeInitiator>,
+    reliability_override: Option<&crate::reliability::ReliabilityOverride<'_>>,
     command_id: &str,
 ) -> Result<String, BookingError> {
     let stored = stored_appointment(db, appointment_id)?.ok_or(BookingError::UnknownAppointment)?;
@@ -3013,6 +3169,7 @@ fn reschedule_typed(
         move_to.double_booking_override,
         reason,
         initiator,
+        reliability_override,
         command_id,
     )
 }
@@ -3048,6 +3205,16 @@ pub fn rebook_typed_appointment(
     appointment_id: &str,
     move_to: &TypedMove,
 ) -> Result<BookedAppointment, CommandError> {
+    rebook_typed_with_override(db, request, appointment_id, move_to, None)
+}
+
+pub fn rebook_typed_with_override(
+    db: &Db,
+    request: &CommandRequest,
+    appointment_id: &str,
+    move_to: &TypedMove,
+    reliability_override: Option<&crate::reliability::ReliabilityOverride<'_>>,
+) -> Result<BookedAppointment, CommandError> {
     let stored = stored_appointment(db, appointment_id)?;
     let office_ids = command_offices(db, stored.as_ref())?;
     let new_id = commands::run_refusable_at_offices(
@@ -3057,7 +3224,16 @@ pub fn rebook_typed_appointment(
         Permission::ScheduleBook,
         &office_ids,
         stored.as_ref().map(|stored| stored.patient_id.as_str()),
-        |db, command_id| rebook_typed(db, request, appointment_id, move_to, command_id),
+        |db, command_id| {
+            rebook_typed(
+                db,
+                request,
+                appointment_id,
+                move_to,
+                reliability_override,
+                command_id,
+            )
+        },
     )?;
     booked_result(db, request, REBOOK_APPOINTMENT, new_id, BOOKED_EVENT)
 }
@@ -3081,17 +3257,19 @@ fn rebook_typed(
     request: &CommandRequest,
     appointment_id: &str,
     move_to: &TypedMove,
+    reliability_override: Option<&crate::reliability::ReliabilityOverride<'_>>,
     command_id: &str,
 ) -> Result<String, BookingError> {
     let stored = stored_appointment(db, appointment_id)?.ok_or(BookingError::UnknownAppointment)?;
     require_transition(db, &stored, VisitAction::Rebook)?;
     let assembled = assemble_move(db, &stored, move_to)?;
-    rebook(
+    rebook_with_override(
         db,
         request,
         appointment_id,
         &assembled.placement(),
         move_to.double_booking_override,
+        reliability_override,
         command_id,
     )
 }
@@ -3247,6 +3425,24 @@ pub fn book_typed_with_plan_items_override(
     plan_item_ids: &[String],
     predetermination_override_reason: Option<&str>,
 ) -> Result<BookedAppointment, CommandError> {
+    book_typed_with_overrides(
+        db,
+        request,
+        booking,
+        plan_item_ids,
+        predetermination_override_reason,
+        None,
+    )
+}
+
+pub fn book_typed_with_overrides(
+    db: &Db,
+    request: &CommandRequest,
+    booking: &TypedBooking,
+    plan_item_ids: &[String],
+    predetermination_override_reason: Option<&str>,
+    reliability_override: Option<&crate::reliability::ReliabilityOverride<'_>>,
+) -> Result<BookedAppointment, CommandError> {
     let book_access = Access {
         permission: Permission::ScheduleBook,
         office_id: Some(booking.office_id),
@@ -3272,6 +3468,7 @@ pub fn book_typed_with_plan_items_override(
                 booking,
                 plan_item_ids,
                 predetermination_override_reason,
+                reliability_override,
                 command_id,
             )
         },
@@ -3649,6 +3846,7 @@ fn book_typed(
     booking: &TypedBooking,
     plan_item_ids: &[String],
     predetermination_override_reason: Option<&str>,
+    reliability_override: Option<&crate::reliability::ReliabilityOverride<'_>>,
     command_id: &str,
 ) -> Result<String, BookingError> {
     let assembled = assemble_typed(db, booking)?;
@@ -3659,11 +3857,12 @@ fn book_typed(
         plan_item_ids,
         predetermination_override_reason,
     )?;
-    let appointment_id = book(
+    let appointment_id = book_with_reliability(
         db,
         request,
         &assembled.appointment(),
         booking.double_booking_override,
+        reliability_override,
         command_id,
     )?;
     attach_booked_plan_items(db, request, &appointment_id, plan_item_ids, command_id)?;
@@ -4311,6 +4510,7 @@ pub(crate) fn book_from_waitlist(
             replaces_appointment_id: None,
         },
         None,
+        None,
     )?;
     Ok(appointment_id)
 }
@@ -4349,6 +4549,16 @@ pub(crate) fn book_typed_in_command(
     booking: &TypedBooking,
     command_id: &str,
 ) -> Result<String, BookingError> {
+    book_typed_in_command_with_override(db, request, booking, None, command_id)
+}
+
+pub(crate) fn book_typed_in_command_with_override(
+    db: &Db,
+    request: &CommandRequest,
+    booking: &TypedBooking,
+    reliability_override: Option<&crate::reliability::ReliabilityOverride<'_>>,
+    command_id: &str,
+) -> Result<String, BookingError> {
     let assembled = assemble_typed(db, booking)?;
     let prepared = prepare(db, &assembled.appointment())?;
     let appointment_id = new_ulid(db)?;
@@ -4365,6 +4575,7 @@ pub(crate) fn book_typed_in_command(
             replaces_appointment_id: None,
         },
         booking.double_booking_override,
+        reliability_override,
     )?;
     audit_double_booking(
         db,

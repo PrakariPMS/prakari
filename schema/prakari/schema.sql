@@ -1192,6 +1192,35 @@ BEGIN
   SELECT RAISE(ABORT, 'reliability excuse is immutable');
 END;
 
+CREATE TABLE appointment_reliability_override (
+  id              TEXT PRIMARY KEY,
+  appointment_id  TEXT NOT NULL REFERENCES appointment (id),
+  override_kind   TEXT NOT NULL
+                  CHECK (override_kind IN ('accommodation', 'clinical_urgency', 'staff_exception')),
+  reason          TEXT NOT NULL CHECK (trim(reason) <> ''),
+  user_id         TEXT NOT NULL REFERENCES user (id),
+  command_id      TEXT NOT NULL REFERENCES command (id),
+  occurred_at     TEXT NOT NULL CHECK (occurred_at <> '')
+) STRICT, WITHOUT ROWID;
+CREATE INDEX appointment_reliability_override_appointment
+  ON appointment_reliability_override (appointment_id);
+CREATE INDEX appointment_reliability_override_user
+  ON appointment_reliability_override (user_id);
+CREATE INDEX appointment_reliability_override_command
+  ON appointment_reliability_override (command_id);
+
+CREATE TRIGGER appointment_reliability_override_no_update
+BEFORE UPDATE ON appointment_reliability_override
+BEGIN
+  SELECT RAISE(ABORT, 'appointment reliability override is immutable');
+END;
+
+CREATE TRIGGER appointment_reliability_override_no_delete
+BEFORE DELETE ON appointment_reliability_override
+BEGIN
+  SELECT RAISE(ABORT, 'appointment reliability override is immutable');
+END;
+
 CREATE TABLE procedurecode (
   id           TEXT PRIMARY KEY,
   practice_id  TEXT NOT NULL REFERENCES practice (id),

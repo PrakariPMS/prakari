@@ -6,7 +6,7 @@ use prakari::online_intake::{
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use super::FormTypePayload;
+use super::{FormTypePayload, ReliabilityOverrideRequest, ReliabilitySummaryPayload};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
 pub struct OnlineBookingRulePayload {
@@ -152,6 +152,7 @@ pub struct WebIntakeRequestPayload {
     pub appointment_id: Option<String>,
     pub decided_at: Option<String>,
     pub decided_by: Option<String>,
+    pub matched_patient_reliability: Option<ReliabilitySummaryPayload>,
 }
 
 impl From<WebIntakeRequestView> for WebIntakeRequestPayload {
@@ -185,6 +186,7 @@ impl From<WebIntakeRequestView> for WebIntakeRequestPayload {
             appointment_id: view.appointment_id,
             decided_at: view.decided_at,
             decided_by: view.decided_by,
+            matched_patient_reliability: view.matched_patient_reliability.map(Into::into),
         }
     }
 }
@@ -235,6 +237,9 @@ pub struct AcceptWebIntakeRequestBody {
     pub exam_dentist_id: Option<String>,
     #[serde(default)]
     pub double_booking_override: Option<String>,
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub reliability_override: Option<ReliabilityOverrideRequest>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]

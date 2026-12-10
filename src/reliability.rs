@@ -1,12 +1,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use chrono::{DateTime, Duration, Months, NaiveDate, NaiveDateTime};
+use chrono::{DateTime, Datelike, Duration, Months, NaiveDate, NaiveDateTime};
+use chrono_tz::Tz;
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
+use crate::availability;
 use crate::commands::{self, CommandError, CommandRequest, ReadTarget, Reader};
-use crate::dates::{self, SqlInstant};
+use crate::dates::{self, SqlInstant, instant_text};
 use crate::db::Db;
 use crate::ids::new_ulid;
 use crate::local_time::{self, ZoneError};
@@ -17,8 +19,12 @@ use crate::visit_state::AppointmentStatus;
 
 const PATIENT_RELIABILITY: &str = "patient_reliability";
 const SET_RELIABILITY_EVENT_EXCUSE: &str = "set_reliability_event_excuse";
+const SET_RELIABILITY_POLICY: &str = "set_reliability_policy";
+const RELIABILITY_BOOKING_OVERRIDE: &str = "reliability_booking_override";
 const PATIENT_TABLE: &str = "patient";
+const PRACTICE_PREFERENCE_TABLE: &str = "practice_preference";
 const EXCUSE_TABLE: &str = "appointment_reliability_excuse";
+const OVERRIDE_TABLE: &str = "appointment_reliability_override";
 const PREFERENCE_KEY: &str = "patient_reliability";
 const DEFAULT_LATE_CANCEL_HOURS: i64 = 24;
 const UNDONE_EVENT: &str = "undone";
@@ -28,6 +34,8 @@ pub enum ReliabilityError {
     UnknownEvent,
     EventNotExcusable,
     BlankReason,
+    BlankOverrideReason,
+    InvalidPolicy(&'static str),
     UnknownPatient,
     Database(rusqlite::Error),
     Zone(ZoneError),
@@ -42,6 +50,12 @@ impl fmt::Display for ReliabilityError {
             }
             ReliabilityError::BlankReason => {
                 f.write_str("a reason is required to excuse or un-excuse an event")
+            }
+            ReliabilityError::BlankOverrideReason => {
+                f.write_str("a reason is required to override a prime-time reliability restriction")
+            }
+            ReliabilityError::InvalidPolicy(field) => {
+                write!(f, "invalid reliability policy field: {field}")
             }
             ReliabilityError::UnknownPatient => f.write_str("patient not found"),
             ReliabilityError::Database(err) => write!(f, "{err}"),
@@ -76,6 +90,47 @@ impl From<ReliabilityError> for CommandError {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PrimeTimeWindow {
+    pub weekday: u8,
+    pub start_time: String,
+    pub end_time: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReliabilityOverrideKind {
+    Accommodation,
+    ClinicalUrgency,
+    StaffException,
+}
+
+impl ReliabilityOverrideKind {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Accommodation => "accommodation",
+            Self::ClinicalUrgency => "clinical_urgency",
+            Self::StaffException => "staff_exception",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            "accommodation" => Some(Self::Accommodation),
+            "clinical_urgency" => Some(Self::ClinicalUrgency),
+            "staff_exception" => Some(Self::StaffException),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReliabilityOverride<'a> {
+    pub kind: ReliabilityOverrideKind,
+    pub reason: &'a str,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ReliabilityPolicy {
     pub window_months: u32,
@@ -83,6 +138,14 @@ pub struct ReliabilityPolicy {
     pub late_cancel_weight: i64,
     pub recovery_kept_visits: i64,
     pub warn_threshold: i64,
+    pub restrict_threshold: i64,
+    pub prime_release_hours: Option<i64>,
+    pub prime_time_windows: Vec<PrimeTimeWindow>,
+    pub deposit_cents: i64,
+    pub deposit_threshold: i64,
+    pub exempt_medicaid_from_deposit: bool,
+    pub deposit_exempt_plan_ids: Vec<String>,
+    pub deposit_self_pay_only: bool,
     pub enforcement_enabled: bool,
 }
 
@@ -94,6 +157,14 @@ impl Default for ReliabilityPolicy {
             late_cancel_weight: 1,
             recovery_kept_visits: 3,
             warn_threshold: 2,
+            restrict_threshold: 3,
+            prime_release_hours: Some(24),
+            prime_time_windows: Vec::new(),
+            deposit_cents: 0,
+            deposit_threshold: 3,
+            exempt_medicaid_from_deposit: true,
+            deposit_exempt_plan_ids: Vec::new(),
+            deposit_self_pay_only: false,
             enforcement_enabled: false,
         }
     }
@@ -177,6 +248,12 @@ impl PatientReliability {
 pub enum BookingGuardOutcome {
     Allow,
     Warn(ReliabilityWarning),
+    RestrictPrimeTime {
+        effective_misses: i64,
+        restrict_threshold: i64,
+        window_months: u32,
+        release_hours: Option<i64>,
+    },
 }
 
 fn count_noun(count: i64, singular: &str, plural: &str) -> String {
@@ -215,22 +292,194 @@ fn format_warning_message(
     }
 }
 
+fn validate_policy(policy: &ReliabilityPolicy) -> Result<(), ReliabilityError> {
+    if policy.window_months == 0 || policy.window_months > 120 {
+        return Err(ReliabilityError::InvalidPolicy("window_months"));
+    }
+    if policy.no_show_weight < 0
+        || policy.late_cancel_weight < 0
+        || policy.recovery_kept_visits < 0
+        || policy.warn_threshold < 0
+        || policy.restrict_threshold <= 0
+        || policy.deposit_threshold <= 0
+        || policy.deposit_cents < 0
+    {
+        return Err(ReliabilityError::InvalidPolicy("thresholds"));
+    }
+    if policy.prime_release_hours.is_some_and(|h| h < 0) {
+        return Err(ReliabilityError::InvalidPolicy("prime_release_hours"));
+    }
+    for window in &policy.prime_time_windows {
+        if window.weekday > 6 {
+            return Err(ReliabilityError::InvalidPolicy("prime_time_windows"));
+        }
+        let Some(start) = dates::parse_time_of_day(&window.start_time) else {
+            return Err(ReliabilityError::InvalidPolicy("prime_time_windows"));
+        };
+        let Some(end) = dates::parse_time_of_day(&window.end_time) else {
+            return Err(ReliabilityError::InvalidPolicy("prime_time_windows"));
+        };
+        if start >= end {
+            return Err(ReliabilityError::InvalidPolicy("prime_time_windows"));
+        }
+    }
+    Ok(())
+}
+
+pub fn reliability_policy(db: &Db, reader: &Reader) -> Result<ReliabilityPolicy, CommandError> {
+    commands::sign_in(db, reader.user_id)?;
+    load_policy(db).map_err(CommandError::from)
+}
+
+pub fn set_reliability_policy(
+    db: &Db,
+    request: &CommandRequest,
+    policy: &ReliabilityPolicy,
+) -> Result<ReliabilityPolicy, CommandError> {
+    let stored = commands::run_refusable_practice_wide(
+        db,
+        SET_RELIABILITY_POLICY,
+        request,
+        Permission::SetupOffice,
+        None,
+        |db, command_id| {
+            validate_policy(policy)?;
+            let now = instant_text(db.now_utc());
+            let canonical = serde_json::to_string(policy)
+                .map_err(|_| ReliabilityError::InvalidPolicy("json"))?;
+            db.conn().execute(
+                "INSERT INTO practice_preference
+                 (key, value_json, updated_at, updated_by_user_id, command_id)
+                 VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT (key) DO UPDATE SET
+                   value_json = excluded.value_json,
+                   updated_at = excluded.updated_at,
+                   updated_by_user_id = excluded.updated_by_user_id,
+                   command_id = excluded.command_id",
+                params![
+                    PREFERENCE_KEY,
+                    canonical,
+                    now,
+                    request.user_id,
+                    command_id.id(),
+                ],
+            )?;
+            commands::audit_success(
+                db,
+                request,
+                SET_RELIABILITY_POLICY,
+                PRACTICE_PREFERENCE_TABLE,
+                PREFERENCE_KEY,
+                None,
+                command_id,
+            )?;
+            Ok::<String, ReliabilityError>(canonical)
+        },
+    )?;
+    Ok(serde_json::from_str::<ReliabilityPolicy>(&stored).unwrap_or_default())
+}
+
+fn is_emergency_appointment_type(
+    db: &Db,
+    appointment_type_id: Option<&str>,
+) -> rusqlite::Result<bool> {
+    let Some(type_id) = appointment_type_id else {
+        return Ok(false);
+    };
+    let flag: Option<i64> = db
+        .conn()
+        .query_row(
+            "SELECT is_emergency FROM appointment_type WHERE id = ?1",
+            [type_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(flag.unwrap_or(0) != 0)
+}
+
+fn overlaps_prime_time_window(
+    zone: Tz,
+    starts_at: NaiveDateTime,
+    ends_at: NaiveDateTime,
+    windows: &[PrimeTimeWindow],
+) -> bool {
+    let first = local_date_in_zone(zone, starts_at);
+    let last = local_date_in_zone(zone, ends_at);
+    for day in first.iter_days().take_while(|d| *d <= last) {
+        let weekday = day.weekday().num_days_from_sunday() as u8;
+        for window in windows.iter().filter(|w| w.weekday == weekday) {
+            let (Some(start_tod), Some(end_tod)) = (
+                dates::parse_time_of_day(&window.start_time),
+                dates::parse_time_of_day(&window.end_time),
+            ) else {
+                continue;
+            };
+            let (Some(w_start), Some(w_end)) = (
+                availability::instant_on(zone, day, start_tod),
+                availability::instant_on(zone, day, end_tod),
+            ) else {
+                continue;
+            };
+            if starts_at < w_end && ends_at > w_start {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn local_date_in_zone(zone: Tz, utc: NaiveDateTime) -> NaiveDate {
+    use chrono::TimeZone;
+    zone.from_utc_datetime(&utc).date_naive()
+}
+
+fn is_prime_time_released(
+    now_utc: NaiveDateTime,
+    starts_at: NaiveDateTime,
+    hours: Option<i64>,
+) -> bool {
+    hours.is_some_and(|h| now_utc >= starts_at - Duration::hours(h))
+}
+
 /// Single booking guard choke point invoked by `schedule::create_appointment`
-/// and `schedule::reschedule`. In Reliability v1 it emits read-only factual
-/// soft warnings without blocking any booking or hiding any openings.
+/// and `schedule::reschedule`. In Reliability v2, opt-in enforcement gates
+/// unreleased prime-time slots unless an explicit accommodation/urgency/exception
+/// override or emergency type applies, otherwise returning soft warnings or allow.
 pub(crate) fn check_booking_guard(
     db: &Db,
     patient_id: &str,
     office_id: &str,
-    _starts_at: NaiveDateTime,
-    _ends_at: NaiveDateTime,
+    appointment_type_id: Option<&str>,
+    starts_at: NaiveDateTime,
+    ends_at: NaiveDateTime,
+    override_req: Option<&ReliabilityOverride<'_>>,
 ) -> Result<BookingGuardOutcome, ReliabilityError> {
     let policy = load_policy(db)?;
-    if policy.warn_threshold <= 0 {
-        return Ok(BookingGuardOutcome::Allow);
+    if let Some(ov) = override_req
+        && ov.reason.trim().is_empty()
+    {
+        return Err(ReliabilityError::BlankOverrideReason);
     }
     let rel = evaluate_for_offices(db, patient_id, &[office_id.to_string()])?;
-    if rel.effective_misses < policy.warn_threshold {
+    if policy.enforcement_enabled
+        && rel.effective_misses >= policy.restrict_threshold
+        && !policy.prime_time_windows.is_empty()
+        && override_req.is_none()
+        && !is_emergency_appointment_type(db, appointment_type_id)?
+    {
+        let zone = local_time::building_zone(db, office_id)?;
+        if overlaps_prime_time_window(zone, starts_at, ends_at, &policy.prime_time_windows)
+            && !is_prime_time_released(db.now_utc(), starts_at, policy.prime_release_hours)
+        {
+            return Ok(BookingGuardOutcome::RestrictPrimeTime {
+                effective_misses: rel.effective_misses,
+                restrict_threshold: policy.restrict_threshold,
+                window_months: rel.window_months,
+                release_hours: policy.prime_release_hours,
+            });
+        }
+    }
+    if policy.warn_threshold <= 0 || rel.effective_misses < policy.warn_threshold {
         return Ok(BookingGuardOutcome::Allow);
     }
     Ok(BookingGuardOutcome::Warn(ReliabilityWarning {
@@ -247,31 +496,206 @@ pub(crate) fn check_booking_guard(
     }))
 }
 
+pub(crate) fn record_booking_override(
+    db: &Db,
+    request: &CommandRequest,
+    appointment_id: &str,
+    patient_id: &str,
+    override_req: &ReliabilityOverride<'_>,
+    command_id: &str,
+) -> Result<String, ReliabilityError> {
+    let trimmed = override_req.reason.trim();
+    if trimmed.is_empty() {
+        return Err(ReliabilityError::BlankOverrideReason);
+    }
+    let override_id = new_ulid(db)?;
+    db.conn().execute(
+        "INSERT INTO appointment_reliability_override
+         (id, appointment_id, override_kind, reason, user_id, command_id, occurred_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![
+            override_id,
+            appointment_id,
+            override_req.kind.as_str(),
+            trimmed,
+            request.user_id,
+            command_id,
+            instant_text(db.now_utc()),
+        ],
+    )?;
+    commands::audit_success(
+        db,
+        request,
+        RELIABILITY_BOOKING_OVERRIDE,
+        OVERRIDE_TABLE,
+        &override_id,
+        Some(patient_id),
+        command_id,
+    )?;
+    Ok(override_id)
+}
+
+fn format_deposit_notice(cents: i64, effective_misses: i64, window_months: u32) -> String {
+    let whole = cents / 100;
+    let frac = (cents % 100).abs();
+    let noun = count_noun(
+        effective_misses,
+        "missed appointment",
+        "missed appointments",
+    );
+    format!(
+        "Reliability deposit: ${whole}.{frac:02} required ({noun} in the last {window_months} months). Applied to visit charges or refunded on timely cancellation."
+    )
+}
+
+fn active_plans_on(
+    db: &Db,
+    patient_id: &str,
+    visit_date: NaiveDate,
+) -> rusqlite::Result<Vec<(String, bool)>> {
+    let date_str = dates::date_text(visit_date);
+    let mut stmt = db.conn().prepare(
+        "SELECT ip.id, ip.is_medicaid
+         FROM coverage cov
+         JOIN chart c ON c.id = cov.chart_id
+         JOIN insurance_plan ip ON ip.id = cov.insurance_plan_id
+         WHERE c.patient_id = ?1
+           AND cov.effective_from <= ?2
+           AND (cov.effective_to IS NULL OR cov.effective_to > ?2)
+         ORDER BY cov.ordinal, cov.id",
+    )?;
+    let rows = stmt.query_map(params![patient_id, date_str], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)? != 0))
+    })?;
+    let mut out = Vec::new();
+    for row in rows {
+        out.push(row?);
+    }
+    Ok(out)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn maybe_require_reliability_deposit(
+    db: &Db,
+    appointment_id: &str,
+    patient_id: &str,
+    office_id: &str,
+    appointment_type_id: Option<&str>,
+    starts_at: NaiveDateTime,
+    override_req: Option<&ReliabilityOverride<'_>>,
+    command_id: &str,
+) -> Result<(), ReliabilityError> {
+    let policy = load_policy(db)?;
+    if !policy.enforcement_enabled || policy.deposit_cents <= 0 {
+        return Ok(());
+    }
+    if matches!(
+        override_req.map(|o| o.kind),
+        Some(ReliabilityOverrideKind::Accommodation | ReliabilityOverrideKind::ClinicalUrgency)
+    ) || is_emergency_appointment_type(db, appointment_type_id)?
+    {
+        return Ok(());
+    }
+    let existing_deposit: Option<String> = db
+        .conn()
+        .query_row(
+            "SELECT id FROM appointment_deposit WHERE appointment_id = ?1",
+            [appointment_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if existing_deposit.is_some() {
+        return Ok(());
+    }
+    let rel = evaluate_for_offices(db, patient_id, &[office_id.to_string()])?;
+    if rel.effective_misses < policy.deposit_threshold {
+        return Ok(());
+    }
+    let visit_date = local_time::local_date_at(db, office_id, starts_at)?;
+    let active_plans = active_plans_on(db, patient_id, visit_date)?;
+    if policy.exempt_medicaid_from_deposit && active_plans.iter().any(|(_, medicaid)| *medicaid) {
+        return Ok(());
+    }
+    if active_plans
+        .iter()
+        .any(|(plan_id, _)| policy.deposit_exempt_plan_ids.contains(plan_id))
+    {
+        return Ok(());
+    }
+    if policy.deposit_self_pay_only && !active_plans.is_empty() {
+        return Ok(());
+    }
+    let deposit_id = new_ulid(db)?;
+    let notice = format_deposit_notice(
+        policy.deposit_cents,
+        rel.effective_misses,
+        rel.window_months,
+    );
+    db.conn().execute(
+        "INSERT INTO appointment_deposit
+         (id, appointment_id, patient_id, office_id, required_cents, collected_cents,
+          status, policy_notice, command_id)
+         VALUES (?1, ?2, ?3, ?4, ?5, 0, 'pending_deposit', ?6, ?7)",
+        params![
+            deposit_id,
+            appointment_id,
+            patient_id,
+            office_id,
+            policy.deposit_cents,
+            notice,
+            command_id,
+        ],
+    )?;
+    Ok(())
+}
+
+pub(crate) fn active_summary_for_office(
+    db: &Db,
+    patient_id: &str,
+    office_id: &str,
+) -> Result<Option<ReliabilitySummary>, ReliabilityError> {
+    let rel = evaluate_for_offices(db, patient_id, &[office_id.to_string()])?;
+    Ok((rel.effective_misses > 0).then(|| rel.summary()))
+}
+
 pub(crate) fn booking_warning_for_appointment(
     db: &Db,
     appointment_id: &str,
 ) -> Result<Option<ReliabilityWarning>, ReliabilityError> {
-    let meta: Option<(String, String, String, String)> = db
+    let meta: Option<(String, String, Option<String>, String, String)> = db
         .conn()
         .query_row(
-            "SELECT c.patient_id, a.office_id, a.starts_local, a.start_utc_offset
+            "SELECT c.patient_id, a.office_id, a.appointment_type_id, a.starts_local, a.start_utc_offset
              FROM appointment a
              JOIN chart c ON c.id = a.chart_id
              WHERE a.id = ?1",
             [appointment_id],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
         )
         .optional()?;
-    let Some((patient_id, office_id, starts_local, start_offset)) = meta else {
+    let Some((patient_id, office_id, _type_id, _starts_local, _start_offset)) = meta else {
         return Ok(None);
     };
-    let Some(starts_utc) = parse_appointment_starts_utc(&starts_local, &start_offset) else {
+    let policy = load_policy(db)?;
+    if policy.warn_threshold <= 0 {
         return Ok(None);
-    };
-    match check_booking_guard(db, &patient_id, &office_id, starts_utc, starts_utc)? {
-        BookingGuardOutcome::Allow => Ok(None),
-        BookingGuardOutcome::Warn(warning) => Ok(Some(warning)),
     }
+    let rel = evaluate_for_offices(db, &patient_id, &[office_id])?;
+    if rel.effective_misses < policy.warn_threshold {
+        return Ok(None);
+    }
+    Ok(Some(ReliabilityWarning {
+        effective_misses: rel.effective_misses,
+        window_months: rel.window_months,
+        no_show_count: rel.no_show_count,
+        late_cancel_count: rel.late_cancel_count,
+        message: format_warning_message(
+            rel.effective_misses,
+            rel.window_months,
+            rel.no_show_count,
+            rel.late_cancel_count,
+        ),
+    }))
 }
 
 pub(crate) fn latest_broken_event_excused(db: &Db, appointment_id: &str) -> rusqlite::Result<bool> {

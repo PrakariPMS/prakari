@@ -727,6 +727,7 @@ fn staff_processing_create_patient_links_processed_command_id_and_enforces_booki
                 provider_id: PRAKARI_PROVIDER,
                 exam_dentist_id: None,
                 double_booking_override: None,
+                reliability_override: None,
             }),
         },
     );
@@ -766,6 +767,7 @@ fn staff_processing_create_patient_links_processed_command_id_and_enforces_booki
                 provider_id: PRAKARI_PROVIDER,
                 exam_dentist_id: None,
                 double_booking_override: None,
+                reliability_override: None,
             }),
         },
     );
@@ -804,6 +806,7 @@ fn staff_processing_create_patient_links_processed_command_id_and_enforces_booki
                 provider_id: PRAKARI_PROVIDER,
                 exam_dentist_id: None,
                 double_booking_override: None,
+                reliability_override: None,
             }),
         },
     )
@@ -867,6 +870,7 @@ fn staff_processing_create_patient_links_processed_command_id_and_enforces_booki
                 provider_id: PRAKARI_PROVIDER,
                 exam_dentist_id: None,
                 double_booking_override: None,
+                reliability_override: None,
             }),
         },
     )
@@ -940,6 +944,7 @@ fn staff_processing_create_patient_links_processed_command_id_and_enforces_booki
                 provider_id: PRAKARI_PROVIDER,
                 exam_dentist_id: None,
                 double_booking_override: None,
+                reliability_override: None,
             }),
         },
     );
@@ -1020,6 +1025,7 @@ fn staff_processing_match_person_links_existing_person_and_optional_booking() {
                 provider_id: PRAKARI_PROVIDER,
                 exam_dentist_id: None,
                 double_booking_override: None,
+                reliability_override: None,
             }),
         },
     );
@@ -1096,6 +1102,7 @@ fn staff_processing_match_person_links_existing_person_and_optional_booking() {
                 provider_id: PRAKARI_PROVIDER,
                 exam_dentist_id: None,
                 double_booking_override: None,
+                reliability_override: None,
             }),
         },
     )
@@ -1323,6 +1330,7 @@ fn web_staging_permissions_office_scoping_and_denied_audits_are_enforced_before_
                     provider_id: PRAKARI_PROVIDER,
                     exam_dentist_id: None,
                     double_booking_override: None,
+                    reliability_override: None,
                 }),
             },
         );
@@ -1545,6 +1553,7 @@ fn booking_a_submission_in_a_mismatched_preference_zone_returns_warnings() {
                 provider_id: PRAKARI_PROVIDER,
                 exam_dentist_id: None,
                 double_booking_override: None,
+                reliability_override: None,
             }),
         },
     )

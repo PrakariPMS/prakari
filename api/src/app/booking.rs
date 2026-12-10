@@ -22,8 +22,8 @@ use crate::payload::{
     BookAppointmentRequest, BookedAppointmentPayload, BookingAppointmentTypePayload,
     BookingOpeningsPayload, BookingProvidersPayload, CancelReasonPayload, ChangeInitiatorPayload,
     DayBookPayload, GapCandidatePayload, MonthOpeningsPayload, MoveCheckPayload,
-    RebookAppointmentRequest, RescheduleAppointmentRequest, ReservationConflictPayload,
-    ShiftProviderDayRequest, ShiftedDayPayload,
+    RebookAppointmentRequest, ReliabilityOverrideRequest, RescheduleAppointmentRequest,
+    ReservationConflictPayload, ShiftProviderDayRequest, ShiftedDayPayload,
 };
 
 const RECALL_FROM: &str = "recall";
@@ -381,6 +381,31 @@ pub(super) fn booking_refusal(db: &Db, reader: &Reader, failure: BookingError) -
         BookingError::PredeterminationOverrideReasonTooShort => refusal(
             "reason_too_short",
             "Enter an override reason of at least 10 characters.",
+        ),
+        BookingError::ReliabilityPrimeTimeRestricted {
+            effective_misses,
+            restrict_threshold,
+            window_months,
+            release_hours,
+            overridable,
+        } => ApiError::ReliabilityRestricted {
+            message: match release_hours {
+                Some(hours) => format!(
+                    "Prime-time booking restricted: patient has {effective_misses} effective missed visits in the last {window_months} months (policy limit {restrict_threshold}). Standard prime-time slots open within {hours} hours unless an override is recorded."
+                ),
+                None => format!(
+                    "Prime-time booking restricted: patient has {effective_misses} effective missed visits in the last {window_months} months (policy limit {restrict_threshold}) unless an override is recorded."
+                ),
+            },
+            effective_misses,
+            restrict_threshold,
+            window_months,
+            release_hours,
+            override_allowed: overridable,
+        },
+        BookingError::ReliabilityOverrideReasonRequired => refusal(
+            "reason_required",
+            "Enter a reason to override the reliability restriction.",
         ),
         BookingError::AppointmentNotToday => {
             refusal("appointment_not_today", "That visit is not today.")
@@ -781,6 +806,8 @@ struct CanonicalBooking<'a> {
     double_booking_override: Option<&'a str>,
     plan_item_ids: &'a [String],
     predetermination_override_reason: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reliability_override: Option<&'a ReliabilityOverrideRequest>,
 }
 
 #[derive(Serialize)]
@@ -796,6 +823,8 @@ struct CanonicalReschedule<'a> {
     reason: Option<CancelReasonPayload>,
     #[serde(skip_serializing_if = "Option::is_none")]
     initiator: Option<ChangeInitiatorPayload>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reliability_override: Option<&'a ReliabilityOverrideRequest>,
 }
 
 fn reschedule_request_hash(
@@ -812,6 +841,7 @@ fn reschedule_request_hash(
         double_booking_override: body.double_booking_override.as_deref(),
         reason: body.reason,
         initiator: body.initiator,
+        reliability_override: body.reliability_override.as_ref(),
     };
     let text = serde_json::to_string(&canonical).map_err(ApiError::internal)?;
     Ok(sha256_hex(text.as_bytes()))
@@ -846,13 +876,18 @@ pub(super) async fn post_reschedule(
                 exam_dentist_id: body.exam_dentist_id.as_deref(),
                 double_booking_override: body.double_booking_override.as_deref(),
             };
-            schedule::reschedule_typed_with_reason(
+            let reliability_override = body
+                .reliability_override
+                .as_ref()
+                .map(ReliabilityOverrideRequest::as_domain);
+            schedule::reschedule_typed_with_options(
                 db,
                 &request,
                 &appointment_id,
                 &move_to,
                 body.reason.map(Into::into),
                 body.initiator.map(Into::into),
+                reliability_override.as_ref(),
             )
             .map(BookedAppointmentPayload::from)
             .map_err(|failure| booking_failure(db, &reader, failure))
@@ -910,6 +945,7 @@ fn rebook_request_hash(
         double_booking_override: body.double_booking_override.as_deref(),
         reason: None,
         initiator: None,
+        reliability_override: body.reliability_override.as_ref(),
     };
     let text = serde_json::to_string(&canonical).map_err(ApiError::internal)?;
     Ok(sha256_hex(format!("rebook\n{text}").as_bytes()))
@@ -944,9 +980,19 @@ pub(super) async fn post_rebook(
                 exam_dentist_id: body.exam_dentist_id.as_deref(),
                 double_booking_override: body.double_booking_override.as_deref(),
             };
-            schedule::rebook_typed_appointment(db, &request, &appointment_id, &placement)
-                .map(BookedAppointmentPayload::from)
-                .map_err(|failure| booking_failure(db, &reader, failure))
+            let reliability_override = body
+                .reliability_override
+                .as_ref()
+                .map(ReliabilityOverrideRequest::as_domain);
+            schedule::rebook_typed_with_override(
+                db,
+                &request,
+                &appointment_id,
+                &placement,
+                reliability_override.as_ref(),
+            )
+            .map(BookedAppointmentPayload::from)
+            .map_err(|failure| booking_failure(db, &reader, failure))
         })
         .await
         .map_err(ApiError::internal)??;
@@ -995,6 +1041,7 @@ fn booking_request_hash(body: &BookAppointmentRequest) -> Result<String, ApiErro
         double_booking_override: body.double_booking_override.as_deref(),
         plan_item_ids: body.plan_item_ids.as_deref().unwrap_or(&[]),
         predetermination_override_reason: body.predetermination_override_reason.as_deref(),
+        reliability_override: body.reliability_override.as_ref(),
     };
     let text = serde_json::to_string(&canonical).map_err(ApiError::internal)?;
     Ok(sha256_hex(text.as_bytes()))
@@ -1032,12 +1079,17 @@ pub(super) async fn post_appointment(
                 double_booking_override: body.double_booking_override.as_deref(),
             };
             let plan_item_ids = body.plan_item_ids.clone().unwrap_or_default();
-            schedule::book_typed_with_plan_items_override(
+            let reliability_override = body
+                .reliability_override
+                .as_ref()
+                .map(ReliabilityOverrideRequest::as_domain);
+            schedule::book_typed_with_overrides(
                 db,
                 &request,
                 &booking,
                 &plan_item_ids,
                 body.predetermination_override_reason.as_deref(),
+                reliability_override.as_ref(),
             )
             .map(BookedAppointmentPayload::from)
             .map_err(|failure| booking_failure(db, &reader, failure))
@@ -1243,5 +1295,39 @@ mod booking_refusal_tests {
                 "overridable": true,
             })
         );
+        let rel_restricted = booking_failure(
+            &db,
+            &reader,
+            CommandError::Booking(BookingError::ReliabilityPrimeTimeRestricted {
+                effective_misses: 3,
+                restrict_threshold: 3,
+                window_months: 24,
+                release_hours: Some(24),
+                overridable: true,
+            }),
+        )
+        .into_response();
+        assert_eq!(rel_restricted.status(), StatusCode::CONFLICT);
+        let rel_body: Value = serde_json::from_slice(
+            &to_bytes(rel_restricted.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            rel_body["error"],
+            json!("reliability_prime_time_restricted")
+        );
+        assert_eq!(rel_body["effective_misses"], json!(3));
+        assert_eq!(rel_body["restrict_threshold"], json!(3));
+        assert_eq!(rel_body["window_months"], json!(24));
+        assert_eq!(rel_body["release_hours"], json!(24));
+        assert_eq!(rel_body["overridable"], json!(true));
+        assert_refusal(
+            BookingError::ReliabilityOverrideReasonRequired,
+            "reason_required",
+            "Enter a reason to override the reliability restriction.",
+        )
+        .await;
     }
 }
