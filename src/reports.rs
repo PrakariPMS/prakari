@@ -39,6 +39,7 @@ mod prescriptions;
 pub(crate) mod production;
 mod production_collections;
 mod provider_collections;
+mod provider_productivity;
 pub(crate) mod reactivation;
 mod recall_effectiveness;
 mod recall_outreach;

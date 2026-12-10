@@ -33,6 +33,7 @@ use super::prescriptions;
 use super::production;
 use super::production_collections;
 use super::provider_collections;
+use super::provider_productivity;
 use super::reactivation;
 use super::recall_outreach;
 use super::referrals;
@@ -77,6 +78,7 @@ pub const REPORTS: &[&ReportDef] = &[
     &overdue_tasks::DEF,
     &provider_collections::DEF,
     &production_collections::DEF,
+    &provider_productivity::DEF,
 ];
 
 pub const DAY_END_REPORTS: &[&ReportDef] = &[&close_history::DEF, &month_close::DEF];
