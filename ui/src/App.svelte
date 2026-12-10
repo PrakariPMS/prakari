@@ -91,6 +91,10 @@
     postDeposit,
     importRemittance,
     readDaySheet,
+    readMorningHuddle,
+    readPracticeScorecard,
+    readAnalyticsGoals,
+    setAnalyticsGoals,
     exportPractice,
     createSavedWorklist,
     executeWorklistBatch,
@@ -256,6 +260,8 @@
   } from './lib/menu/breakglass';
   import type { ReviewChange, ReviewCounts, ReviewsState } from './lib/menu/breakglass';
   import DaySheetCard from './lib/DaySheetCard.svelte';
+  import HuddleCard from './lib/HuddleCard.svelte';
+  import ScorecardCard from './lib/ScorecardCard.svelte';
   import ExportCard from './lib/ExportCard.svelte';
   import EstimateCard from './lib/EstimateCard.svelte';
   import GoodFaithEstimateCard from './lib/GoodFaithEstimateCard.svelte';
@@ -361,6 +367,7 @@
   import { runCreateApiClient } from './lib/menu/integrations';
   import { IdleLockStopped, idleLockToast, runSetIdleLock } from './lib/menu/idleLock';
   import { OfficeBillingStopped, officeBillingToast, runSetOfficeBilling } from './lib/menu/officeBilling';
+  import { AnalyticsGoalsStopped, analyticsGoalsToast, runSetAnalyticsGoals } from './lib/menu/analytics';
   import { UsersStopped, runUsers } from './lib/menu/users';
   import { runSecondFactor } from './lib/menu/secondFactor';
   import { SessionsStopped, runSessions, sessionTimeZone } from './lib/menu/sessions';
@@ -381,7 +388,7 @@
   import { TaskFlowStopped } from './lib/menu/tasks';
   import { failureText } from './lib/failureText';
   import { needsPermission } from './lib/labels';
-  import type { ApiClientPayload, AppointmentPayload, BatchActionSpecPayload, BreakglassReviewPayload, CreatedApiClientPayload, DaySheetPayload, FamilyStatementPayload, GlobalAutomationStatusPayload, IntegrationPayload, LedgerPayload, ModeKind, OfficePayload, OutboundMessagingStatusPayload, PatientClaimsPayload, PatientFormsPayload, PatientReliabilityPayload, PerioExamVersionsPayload, PracticeExportPayload, RecordBundlePayload, ReportIndexEntryPayload, RegistrationPayload, RulePackImportPreviewPayload, RulePackImportResultPayload, SavedWorklistPayload, SessionPayload, StaffTaskPayload, TakePaymentRequest, WaitlistBoardPayload, WaitlistEntryPayload, WaitlistOfferPayload, WebIntakeRequestPayload, WorkflowAlertPayload, WorkflowApprovalPayload, WorkflowRulePayload, WorkflowRuleVersionPayload, WorkflowRunPayload, WorklistBatchTargetPayload } from './lib/api/types';
+  import type { ApiClientPayload, AppointmentPayload, BatchActionSpecPayload, BreakglassReviewPayload, CreatedApiClientPayload, DaySheetPayload, FamilyStatementPayload, GlobalAutomationStatusPayload, IntegrationPayload, LedgerPayload, ModeKind, MorningHuddlePayload, OfficePayload, OutboundMessagingStatusPayload, PatientClaimsPayload, PatientFormsPayload, PatientReliabilityPayload, PerioExamVersionsPayload, PracticeExportPayload, PracticeScorecardPayload, RecordBundlePayload, ReportIndexEntryPayload, RegistrationPayload, RulePackImportPreviewPayload, RulePackImportResultPayload, SavedWorklistPayload, SessionPayload, StaffTaskPayload, TakePaymentRequest, WaitlistBoardPayload, WaitlistEntryPayload, WaitlistOfferPayload, WebIntakeRequestPayload, WorkflowAlertPayload, WorkflowApprovalPayload, WorkflowRulePayload, WorkflowRuleVersionPayload, WorkflowRunPayload, WorklistBatchTargetPayload } from './lib/api/types';
   import { watchIdle, type IdleWatcher } from './lib/idle';
   import LockScreen from './lib/LockScreen.svelte';
   import { clockSkewNotice, displayName, onServerNoted, serverNow, shiftDate, todayIn } from './lib/time';
@@ -420,6 +427,10 @@
   const ledgerView = $derived(ledgerCard.view);
   let daySheetCard = $state.raw<Card<DaySheetView>>(closedCard());
   const daySheetView = $derived(daySheetCard.view);
+  let huddleCard = $state.raw<Card<HuddleView>>(closedCard());
+  const huddleView = $derived(huddleCard.view);
+  let scorecardCard = $state.raw<Card<ScorecardView>>(closedCard());
+  const scorecardView = $derived(scorecardCard.view);
   let reportCard = $state.raw<Card<ReportView>>(closedCard());
   const reportView = $derived(reportCard.view);
   let estimateCard = $state.raw<Card<EstimateView>>(closedCard());
@@ -441,6 +452,8 @@
   type ClaimsView = { patient: CurrentPatient; claims: PatientClaimsPayload; highlightedId: string | null; officeId: string; today: string };
 
   type DaySheetView = { sheet: DaySheetPayload; officeName: string; timeZone: string };
+  type HuddleView = { huddle: MorningHuddlePayload; timeZone: string };
+  type ScorecardView = { scorecard: PracticeScorecardPayload; period: string; timeZone: string };
 
   type LedgerView = { patient: CurrentPatient; ledger: LedgerPayload; familyStatement: FamilyStatementPayload | null; officeName: string; timeZone: string; today: string; receipt: boolean; highlightedKey: string | null };
 
@@ -705,6 +718,9 @@
     printFamilyStatement: () => void printFamilyStatement(),
     daySheetOpen: () => daySheetView !== null,
     showDaySheet: () => void loadDaySheet(),
+    showMorningHuddle: () => void loadMorningHuddle(),
+    showPracticeScorecard: () => void loadPracticeScorecard(),
+    setAnalyticsGoals: () => void startSetAnalyticsGoals(),
     printDaySheet: () => window.print(),
     chooseDaySheetDay: () => void chooseDaySheetDay(),
     reportOpen: () => reportView !== null,
@@ -1675,6 +1691,8 @@
       tasks: tasksState.phase !== 'closed',
       dailyExceptions: exceptionsState.phase !== 'closed',
       workflows: workflowsView !== null,
+      huddle: huddleView !== null,
+      scorecard: scorecardView !== null,
     }),
   );
 
@@ -1716,6 +1734,22 @@
 
   function stepWorkflows(event: CardEvent<WorkflowsView>): void {
     workflowsCard = advance(workflowsCard, event);
+  }
+
+  function closeHuddle(): void {
+    huddleCard = advance(huddleCard, { type: 'close' });
+  }
+
+  function stepHuddle(event: CardEvent<HuddleView>): void {
+    huddleCard = advance(huddleCard, event);
+  }
+
+  function closeScorecard(): void {
+    scorecardCard = advance(scorecardCard, { type: 'close' });
+  }
+
+  function stepScorecard(event: CardEvent<ScorecardView>): void {
+    scorecardCard = advance(scorecardCard, event);
   }
 
   function closePerioHistory(): void {
@@ -1796,6 +1830,8 @@
         tasks: closeTasks,
         dailyExceptions: closeExceptions,
         workflows: closeWorkflows,
+        huddle: closeHuddle,
+        scorecard: closeScorecard,
       },
       keep,
     );
@@ -3864,6 +3900,129 @@
     }
   }
 
+  async function loadMorningHuddle(day?: string): Promise<boolean> {
+    registrationToast = null;
+    closeOtherCards('huddle');
+    stepHuddle({ type: 'open' });
+    const token = huddleCard.token;
+    try {
+      const office = daySheetOffice(await listOffices(), officeId);
+      const huddle = await readMorningHuddle(office.id, day);
+      if (!isLive(huddleCard, token)) return false;
+      stepHuddle({
+        type: 'loaded',
+        token,
+        view: { huddle, timeZone: office.timezone },
+      });
+      return true;
+    } catch (error) {
+      const live = isLive(huddleCard, token);
+      stepHuddle({ type: 'failed', token });
+      if (live) reportFailure(error);
+      return false;
+    }
+  }
+
+  async function chooseHuddleDay(): Promise<void> {
+    const view = huddleView;
+    if (view === null) return;
+    registrationToast = null;
+    try {
+      await Promise.resolve();
+      const day = await shell.typed('Day', { kind: 'date', today: todayIn(view.timeZone, serverNow()) });
+      if (huddleView === null) return;
+      await loadMorningHuddle(day);
+    } catch (error) {
+      reportFailure(error);
+    }
+  }
+
+  async function openHuddlePatient(patientId: string): Promise<void> {
+    closeHuddle();
+    try {
+      const read = await readPatient(patientId);
+      adopt(patientFromRead(read));
+      await openPatientCard();
+    } catch (error) {
+      reportFailure(error);
+    }
+  }
+
+  async function loadPracticeScorecard(period?: string): Promise<boolean> {
+    registrationToast = null;
+    const wantedPeriod = period ?? scorecardView?.period ?? 'this_month';
+    closeOtherCards('scorecard');
+    stepScorecard({ type: 'open' });
+    const token = scorecardCard.token;
+    try {
+      const offices = await listOffices();
+      const office = offices.find((entry) => entry.id === officeId) ?? offices[0] ?? null;
+      const scorecard = await readPracticeScorecard({ period: wantedPeriod });
+      if (!isLive(scorecardCard, token)) return false;
+      stepScorecard({
+        type: 'loaded',
+        token,
+        view: {
+          scorecard,
+          period: wantedPeriod,
+          timeZone: office?.timezone ?? 'America/Denver',
+        },
+      });
+      return true;
+    } catch (error) {
+      const live = isLive(scorecardCard, token);
+      stepScorecard({ type: 'failed', token });
+      if (live) reportFailure(error);
+      return false;
+    }
+  }
+
+  async function chooseScorecardPeriod(): Promise<void> {
+    const view = scorecardView;
+    if (view === null) return;
+    registrationToast = null;
+    try {
+      const options = [
+        { id: 'this_month', label: 'This month', key: 'm', glyph: 'calendar' as const },
+        { id: 'last_month', label: 'Last month', key: 'l', glyph: 'calendar' as const },
+        { id: 'this_quarter', label: 'This quarter', key: 'q', glyph: 'calendar' as const },
+        { id: 'last_quarter', label: 'Last quarter', key: 'u', glyph: 'calendar' as const },
+        { id: 'trailing_90_days', label: 'Trailing 90 days', key: '9', glyph: 'calendar' as const },
+        { id: 'last_12_months', label: 'Last 12 months', key: '2', glyph: 'calendar' as const },
+        { id: 'this_year', label: 'This year', key: 'y', glyph: 'calendar' as const },
+        { id: 'last_year', label: 'Last year', key: 'a', glyph: 'calendar' as const },
+      ];
+      const picked = await shell.select(options, { prompt: 'Scorecard period' });
+      if (typeof picked !== 'string' || scorecardView === null) return;
+      await loadPracticeScorecard(picked);
+    } catch (error) {
+      reportFailure(error);
+    }
+  }
+
+  async function startSetAnalyticsGoals(): Promise<void> {
+    registrationToast = null;
+    const reopenPeriod = scorecardView?.period ?? null;
+    try {
+      await runSetAnalyticsGoals({
+        menu: shell,
+        read: readAnalyticsGoals,
+        save: setAnalyticsGoals,
+        newKey: newIdempotencyKey,
+      });
+      showRegistrationToast(analyticsGoalsToast());
+      if (reopenPeriod !== null) {
+        await loadPracticeScorecard(reopenPeriod);
+      }
+    } catch (error) {
+      if (error instanceof AnalyticsGoalsStopped) {
+        showRegistrationToast(error.message);
+      } else {
+        reportFailure(error);
+      }
+    }
+  }
+
   function defaultApiClientHighlight(clients: readonly ApiClientPayload[], previous: string | null): string | null {
     if (previous !== null && clients.some((client) => client.id === previous)) return previous;
     return clients[0]?.id ?? null;
@@ -4833,6 +4992,26 @@
     else if (event.key === '?') shell.summon('help');
   }
 
+  function holdKeysForHuddle(event: KeyboardEvent): void {
+    event.preventDefault();
+    event.stopPropagation();
+    if (event.isComposing || event.altKey || event.metaKey || event.ctrlKey) return;
+    if (event.key === 'Escape') closeHuddle();
+    else if (event.key === 't') void chooseHuddleDay();
+    else if (event.key === 'p') window.print();
+    else if (event.key === '?') shell.summon('help');
+  }
+
+  function holdKeysForScorecard(event: KeyboardEvent): void {
+    event.preventDefault();
+    event.stopPropagation();
+    if (event.isComposing || event.altKey || event.metaKey || event.ctrlKey) return;
+    if (event.key === 'Escape') closeScorecard();
+    else if (event.key === 't') void chooseScorecardPeriod();
+    else if (event.key === 'p') window.print();
+    else if (event.key === '?') shell.summon('help');
+  }
+
   function holdKeysForExport(event: KeyboardEvent): void {
     event.preventDefault();
     event.stopPropagation();
@@ -5289,6 +5468,12 @@
         return;
       case 'dailyExceptions':
         holdKeysForDailyExceptions(event);
+        return;
+      case 'huddle':
+        holdKeysForHuddle(event);
+        return;
+      case 'scorecard':
+        holdKeysForScorecard(event);
         return;
     }
     if (contribution === null) return;
@@ -5756,6 +5941,26 @@
 
 {#if daySheetView !== null}
   <DaySheetCard sheet={daySheetView.sheet} officeName={daySheetView.officeName} onclose={closeDaySheet} />
+{/if}
+
+{#if huddleView !== null}
+  <HuddleCard
+    huddle={huddleView.huddle}
+    onclose={closeHuddle}
+    onchangeday={() => void chooseHuddleDay()}
+    onopenpatient={(pid) => void openHuddlePatient(pid)}
+  />
+{/if}
+
+{#if scorecardView !== null}
+  <ScorecardCard
+    scorecard={scorecardView.scorecard}
+    selectedPeriod={scorecardView.period}
+    canEditGoals={canEditExceptionThresholds}
+    onclose={closeScorecard}
+    onperiodchange={(nextPeriod) => void loadPracticeScorecard(nextPeriod)}
+    oneditgoals={() => void startSetAnalyticsGoals()}
+  />
 {/if}
 
 {#if reportView !== null}

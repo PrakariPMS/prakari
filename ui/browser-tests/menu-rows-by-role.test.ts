@@ -96,6 +96,16 @@ const OVERDUE_TASKS_ENTRY = {
   required_filters: [],
   group_by: [],
 };
+const CLINICAL_QUALITY_ENTRY = {
+  name: 'clinical_quality',
+  key: 'B',
+  title: 'Clinical quality',
+  group: 'clinical',
+  default_period: 'last_month',
+  filters: ['provider_id'],
+  required_filters: [],
+  group_by: [],
+};
 const RECALL_OUTREACH_ENTRY = {
   name: 'recall_outreach',
   key: 'k',
@@ -280,7 +290,7 @@ test('dental assistant, who holds schedule.view and chart.view and neither claim
   await openDayBook(page, DEMO_USERS.dentalAssistant);
   await page.startKeyboardOnly();
   const index = await pageJson(page, '/api/reports');
-  assert.deepEqual(index.body, [UNCONFIRMED_ENTRY, PERIO_STAGE_ENTRY, EMERGENCY_VISITS_ENTRY, LAB_CASES_ENTRY, RECALL_OUTREACH_ENTRY, SCHEDULE_CALLS_ENTRY, REFERRALS_ENTRY, OVERDUE_TASKS_ENTRY]);
+  assert.deepEqual(index.body, [UNCONFIRMED_ENTRY, PERIO_STAGE_ENTRY, EMERGENCY_VISITS_ENTRY, LAB_CASES_ENTRY, RECALL_OUTREACH_ENTRY, SCHEDULE_CALLS_ENTRY, REFERRALS_ENTRY, OVERDUE_TASKS_ENTRY, CLINICAL_QUALITY_ENTRY]);
   await page.press('Control+Space');
   await expect(page.getByTestId('menu-row-reports')).not.toHaveClass(/disabled/);
   await page.press('t');

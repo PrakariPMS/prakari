@@ -69,6 +69,7 @@ status-reader	ui/src/lib/IntegrationsCard.svelte	display
 status-reader	ui/src/lib/Grid.svelte	display
 status-reader	ui/src/lib/WeekView.svelte	display
 status-reader	ui/src/lib/attention.ts	display the confirm action is still read from allowed_actions
+status-reader	ui/src/lib/labels.ts	display
 status-reader	ui/src/lib/layout.ts	display hides a cancelled visit from the grid
 status-reader	ui/src/lib/visitTrack.ts	display the track draws confirmation, flow and status; the footer reads allowed_actions
 status-reader	ui/src/lib/visitDetail.ts	display the lab line reads the day book card stage

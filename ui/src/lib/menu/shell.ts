@@ -92,6 +92,9 @@ export type ShellDeps = {
   showDaySheet(): void;
   printDaySheet(): void;
   chooseDaySheetDay(): void;
+  showMorningHuddle?: () => void;
+  showPracticeScorecard?: () => void;
+  setAnalyticsGoals?: () => void;
   reportOpen(): boolean;
   reportRowActions(): readonly string[];
   reportDrilled(): boolean;
@@ -235,6 +238,9 @@ export type ShellActions = {
   printStatement(): void;
   printFamilyStatement(): void;
   showDaySheet(): void;
+  showMorningHuddle?: () => void;
+  showPracticeScorecard?: () => void;
+  setAnalyticsGoals?: () => void;
   printDaySheet(): void;
   chooseDaySheetDay(): void;
   showReports(): void;
@@ -343,6 +349,8 @@ export function shellRun(actions: ShellActions): Record<string, RunHandler> {
     ledger_statement: { fn: actions.printStatement },
     ledger_family_statement: { fn: actions.printFamilyStatement },
     show_day_sheet: { fn: actions.showDaySheet },
+    show_morning_huddle: { fn: () => actions.showMorningHuddle?.() },
+    show_practice_scorecard: { fn: () => actions.showPracticeScorecard?.() },
     print_day_sheet: { fn: actions.printDaySheet },
     choose_day_sheet_day: { fn: actions.chooseDaySheetDay },
     show_reports: { fn: actions.showReports },
@@ -384,6 +392,7 @@ export function shellRun(actions: ShellActions): Record<string, RunHandler> {
     set_provider_network: { fn: actions.setProviderNetwork },
     set_idle_lock: { fn: actions.setIdleLock },
     set_office_billing: { fn: () => actions.setOfficeBilling?.() },
+    set_analytics_goals: { fn: () => actions.setAnalyticsGoals?.() },
     show_referral_sources: { fn: actions.showReferralSources },
     show_labs: { fn: actions.showLabs },
     show_referral_providers: { fn: actions.showReferralProviders },
@@ -498,6 +507,8 @@ export function createMenuShell(deps: ShellDeps): MenuShell {
     printStatement: deps.printStatement,
     printFamilyStatement: deps.printFamilyStatement,
     showDaySheet: deps.showDaySheet,
+    showMorningHuddle: deps.showMorningHuddle,
+    showPracticeScorecard: deps.showPracticeScorecard,
     printDaySheet: deps.printDaySheet,
     chooseDaySheetDay: deps.chooseDaySheetDay,
     showReports: deps.showReports,
@@ -539,6 +550,7 @@ export function createMenuShell(deps: ShellDeps): MenuShell {
     setProviderNetwork: deps.setProviderNetwork,
     setIdleLock: deps.setIdleLock,
     setOfficeBilling: deps.setOfficeBilling,
+    setAnalyticsGoals: deps.setAnalyticsGoals,
     showReferralSources: deps.showReferralSources,
     showLabs: deps.showLabs,
     showReferralProviders: deps.showReferralProviders,

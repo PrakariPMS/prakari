@@ -136,4 +136,18 @@ describe('menu model permission and navigation invariants', () => {
     assert.equal(typed.stack.length, selected.stack.length + 1);
     assert.equal(typed.stack.at(-1)?.step, 'input');
   });
+
+  it('prefers exact case shortcut matches before falling back to case-insensitive matching', () => {
+    const options = [
+      { id: 'credit_balances', key: 'c', label: 'Credit balances', glyph: 'rows' as const },
+      { id: 'accounting_summary', key: 'C', label: 'Accounting summary', glyph: 'rows' as const },
+    ];
+    const overlay = pushSelect(openRoot(), options, false, 'Reports');
+    const lower = pressMenu(overlay, 'c', {}, makeHandlers());
+    assert.equal(lower?.settle?.type, 'resolve');
+    if (lower?.settle?.type === 'resolve') assert.equal(lower.settle.value, 'credit_balances');
+    const upper = pressMenu(overlay, 'C', {}, makeHandlers());
+    assert.equal(upper?.settle?.type, 'resolve');
+    if (upper?.settle?.type === 'resolve') assert.equal(upper.settle.value, 'accounting_summary');
+  });
 });

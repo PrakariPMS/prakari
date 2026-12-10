@@ -1046,7 +1046,9 @@ export function pressMenu(
   }
   if (key.length !== 1) return null;
   if (entry?.provider === undefined && frame.filter === '') {
-    const hit = listed.find((row) => row.key !== '' && row.key.toLowerCase() === key.toLowerCase());
+    const hit =
+      listed.find((row) => row.key !== '' && row.key === key) ??
+      listed.find((row) => row.key !== '' && row.key.toLowerCase() === key.toLowerCase());
     if (hit?.id === BREAK_GLASS_ROW_ID) return { overlay, run: BREAK_GLASS_RUN };
     if (hit !== undefined) return followSummon(registry, hit.id, ctx, handlers, overlay, '', useAlt);
   }
@@ -1367,7 +1369,9 @@ function pressSelect(overlay: MenuOverlay, frame: MenuFrame, key: string): MenuA
   }
   if (key.length !== 1) return null;
   if (frame.filter === '') {
-    const hit = listed.find((row) => row.key !== '' && row.key.toLowerCase() === key.toLowerCase());
+    const hit =
+      listed.find((row) => row.key !== '' && row.key === key) ??
+      listed.find((row) => row.key !== '' && row.key.toLowerCase() === key.toLowerCase());
     if (hit?.disabled === true) return { overlay, run: null };
     if (hit !== undefined) {
       if (frame.multiple === true) return toggled(overlay, frame, hit.id);

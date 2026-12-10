@@ -18,6 +18,8 @@ export const CARD_DESCRIPTORS = [
   { name: 'tasks', title: 'Staff tasks', ownsKeysOverOverlay: false },
   { name: 'dailyExceptions', title: 'Daily exceptions', ownsKeysOverOverlay: false },
   { name: 'workflows', title: 'Workflows', ownsKeysOverOverlay: false },
+  { name: 'huddle', title: 'Morning huddle', ownsKeysOverOverlay: false },
+  { name: 'scorecard', title: 'Practice scorecard', ownsKeysOverOverlay: false },
 ] as const;
 
 export type CardDescriptor = (typeof CARD_DESCRIPTORS)[number];
