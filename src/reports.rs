@@ -37,6 +37,7 @@ mod perio_stage_changes;
 mod predeterminations;
 mod prescriptions;
 pub(crate) mod production;
+mod production_collections;
 mod provider_collections;
 pub(crate) mod reactivation;
 mod recall_effectiveness;

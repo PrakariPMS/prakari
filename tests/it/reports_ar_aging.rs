@@ -1431,3 +1431,347 @@ fn bucket_and_all_drills_tie_to_summary_audit_shown_patients_and_reject_invalid_
         Err(ReportError::Invalid("drill"))
     ));
 }
+
+#[test]
+fn patient_and_insurance_share_definitions_report_overall_and_per_bucket_percentages() {
+    let mut books = aging_books();
+    // Empty book reports not available for shares.
+    let empty = run_aging(&books, &ReportRequest::default());
+    assert_eq!(
+        definition_text(&empty, "Patient %"),
+        "Not available: total receivable is zero or negative."
+    );
+    assert_eq!(
+        definition_text(&empty, "Insurance %"),
+        "Not available: total receivable is zero or negative."
+    );
+
+    add_carrier_and_plan(
+        &books,
+        DELTA,
+        "Delta",
+        DELTA_PLAN,
+        "Delta PPO",
+        DELTA_SCHEDULE,
+    );
+    let patient_code = "01JA0000000000000000000381";
+    let insurance_code = "01JA0000000000000000000382";
+    // Non-divisible split: Patient 48_000 (61-90), Insurance 120_000 (31-60) -> Total 168_000.
+    // 48_000 / 168_000 = 28.5714...% -> 2857 bp -> 28.6%; 120_000 / 168_000 = 71.4285...% -> 7143 bp -> 71.4%.
+    add_code_with_fee(&books, patient_code, "D2391", 48_000);
+    add_code_with_fee(&books, insurance_code, "D2740", 120_000);
+    insert_fee(&books.db, DELTA_SCHEDULE, insurance_code, Some(120_000));
+
+    let (_, insured_person, insured_chart) = add_patient(&books, "share-insured", "Nora", "Vance");
+    add_coverage(
+        &books,
+        "01JA0000000000000000000383",
+        &insured_chart,
+        DELTA_PLAN,
+        &insured_person,
+        "primary",
+    );
+
+    set_day(&mut books, 2026, 9, 1);
+    charge_procedure(
+        &books,
+        "share-pat",
+        &books.chart_id,
+        patient_code,
+        NORTH,
+        "2026-09-01",
+    );
+    let (insured_proc, _) = charge_procedure(
+        &books,
+        "share-ins",
+        &insured_chart,
+        insurance_code,
+        NORTH,
+        "2026-09-01",
+    );
+    set_day(&mut books, 2026, 10, 6);
+    submit_claim(
+        &books,
+        "share-claim",
+        &insured_chart,
+        "01JA0000000000000000000383",
+        &insured_proc,
+    );
+
+    set_today(&mut books);
+    let report = run_aging(&books, &ReportRequest::default());
+    assert_eq!(
+        definition_text(&report, "Patient %"),
+        "28.6% overall (0-30: —, 31-60: 0.0%, 61-90: 100.0%, 90+: —). Patient share of total receivable."
+    );
+    assert_eq!(
+        definition_text(&report, "Insurance %"),
+        "71.4% overall (0-30: —, 31-60: 100.0%, 61-90: 0.0%, 90+: —). Insurance share of total receivable."
+    );
+}
+
+#[test]
+fn gross_debit_ar_vs_credits_and_unapplied_funds_is_live_and_office_scoped() {
+    let mut books = aging_books();
+    insert_prakari_chicago_office(&books.db);
+    execute(
+        &books.db,
+        "INSERT OR IGNORE INTO account (id, practice_id, role, name) \
+         VALUES ('01JA000000000000000000AR01', ?1, 'bank', 'Operating Bank')",
+        [PRAKARI_PRACTICE],
+    );
+    execute(
+        &books.db,
+        "INSERT OR IGNORE INTO account (id, practice_id, role, name) \
+         VALUES ('01JA000000000000000000AR02', ?1, 'unapplied_payer_funds', 'Unapplied Payer Funds')",
+        [PRAKARI_PRACTICE],
+    );
+    add_carrier_and_plan(
+        &books,
+        DELTA,
+        "Delta",
+        DELTA_PLAN,
+        "Delta PPO",
+        DELTA_SCHEDULE,
+    );
+    let code_a = "01JA0000000000000000000391";
+    let code_b = "01JA0000000000000000000392";
+    add_code_with_fee(&books, code_a, "D2391", 50_000);
+    add_code_with_fee(&books, code_b, "D2740", 80_000);
+
+    // North: $500 open AR + $200 overpaid reversed charge (AR credit offset) + $150 patient credit + $300 unapplied payer funds.
+    set_day(&mut books, 2026, 11, 1);
+    charge_procedure(
+        &books,
+        "n-open",
+        &books.chart_id,
+        code_a,
+        NORTH,
+        "2026-11-01",
+    );
+    let (_, over_person, over_chart) = add_patient(&books, "n-over", "Marcus", "Lin");
+    let (over_proc, over_entry) = charge_procedure(
+        &books,
+        "n-over-proc",
+        &over_chart,
+        code_a,
+        NORTH,
+        "2026-11-01",
+    );
+    receipts::post_receipt(
+        &books.db,
+        &request("n-over-pay", "hash"),
+        &NewReceipt {
+            office_id: NORTH,
+            payer_person_id: &over_person,
+            method: Tender::Card.as_str(),
+            source: None,
+            amount_cents: 35_000,
+            allocations: &[NewAllocation {
+                procedure_id: &over_proc,
+                amount_cents: 20_000,
+            }],
+        },
+    )
+    .unwrap();
+    journal::reverse_entry(
+        &books.db,
+        &request("n-over-rev", "hash"),
+        &over_entry,
+        date("2026-11-01"),
+    )
+    .unwrap();
+    claims::post_insurance_receipt(
+        &books.db,
+        &request("n-unapp-ins", "hash"),
+        &claims::NewInsuranceReceipt {
+            office_id: NORTH,
+            carrier_id: DELTA,
+            method: InsurerPaymentMethod::Check,
+            amount_cents: 30_000,
+            allocations: &[],
+        },
+    )
+    .unwrap();
+
+    // South: $800 open AR + $100 patient credit + $250 unapplied payer funds.
+    charge_procedure(
+        &books,
+        "s-open",
+        &books.chart_id,
+        code_b,
+        SOUTH,
+        "2026-11-01",
+    );
+    receipts::post_receipt(
+        &books.db,
+        &request("s-credit", "hash"),
+        &NewReceipt {
+            office_id: SOUTH,
+            payer_person_id: &books.person_id,
+            method: Tender::Cash.as_str(),
+            source: None,
+            amount_cents: 10_000,
+            allocations: &[],
+        },
+    )
+    .unwrap();
+    claims::post_insurance_receipt(
+        &books.db,
+        &request("s-unapp-ins", "hash"),
+        &claims::NewInsuranceReceipt {
+            office_id: SOUTH,
+            carrier_id: DELTA,
+            method: InsurerPaymentMethod::Eft,
+            amount_cents: 25_000,
+            allocations: &[],
+        },
+    )
+    .unwrap();
+
+    set_today(&mut books);
+    // Practice-wide view: Gross debit 1,300.00; AR credit offsets 200.00; Net AR 1,100.00; Patient credits 250.00; Unapplied payer 550.00.
+    let all = run_aging(&books, &ReportRequest::default());
+    assert_eq!(
+        definition_text(&all, "Gross debit AR vs. credits"),
+        "Gross debit AR 1,300.00; AR credit offsets 200.00; net AR 1,100.00 (equals Total). Separate liability balances: Patient credits 250.00; Unapplied payer funds 550.00."
+    );
+
+    // North-only reader sees only North balances.
+    limited_reader(&books, NORTH_ONLY, Permission::ReportFinancial, Some(NORTH));
+    let north_reader = Reader {
+        user_id: NORTH_ONLY,
+    };
+    let north_only = catalog::run_report(
+        &books.db,
+        &north_reader,
+        "ar_aging",
+        &ReportRequest::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        definition_text(&north_only, "Gross debit AR vs. credits"),
+        "Gross debit AR 500.00; AR credit offsets 200.00; net AR 300.00 (equals Total). Separate liability balances: Patient credits 150.00; Unapplied payer funds 300.00."
+    );
+
+    // Explicit South office filter sees only South balances.
+    let south_only = run_aging(
+        &books,
+        &ReportRequest {
+            office_id: Some(SOUTH.to_string()),
+            ..ReportRequest::default()
+        },
+    );
+    assert_eq!(
+        definition_text(&south_only, "Gross debit AR vs. credits"),
+        "Gross debit AR 800.00; AR credit offsets 0.00; net AR 800.00 (equals Total). Separate liability balances: Patient credits 100.00; Unapplied payer funds 250.00."
+    );
+}
+
+#[test]
+fn days_in_ar_net_production_and_collections_bases_round_half_up_and_handle_empty_windows() {
+    let mut books = aging_books();
+    add_carrier_and_plan(
+        &books,
+        DELTA,
+        "Delta",
+        DELTA_PLAN,
+        "Delta PPO",
+        DELTA_SCHEDULE,
+    );
+    let code = "01JA0000000000000000000395";
+    add_code_with_fee(&books, code, "D2740", 100_000);
+    insert_fee(&books.db, DELTA_SCHEDULE, code, Some(80_000));
+
+    let (_, ins_person, ins_chart) = add_patient(&books, "dar-ins", "Elena", "Reyes");
+    add_coverage(
+        &books,
+        "01JA0000000000000000000396",
+        &ins_chart,
+        DELTA_PLAN,
+        &ins_person,
+        "primary",
+    );
+
+    // Charge 1: $1,000 inside 90d window with $200 contractual write-off and $450 insurance payment -> $350 open.
+    set_day(&mut books, 2026, 10, 1);
+    let (proc1, _) = charge_procedure(&books, "dar-p1", &ins_chart, code, NORTH, "2026-10-01");
+    let claim1 = submit_claim(
+        &books,
+        "dar-c1",
+        &ins_chart,
+        "01JA0000000000000000000396",
+        &proc1,
+    );
+    set_day(&mut books, 2026, 10, 15);
+    claims::post_eob(
+        &books.db,
+        &request("dar-eob1", "hash"),
+        &NewEob {
+            claim_id: &claim1,
+            office_id: NORTH,
+            payment: EobPayment::NewReceipt(InsurerPaymentMethod::Check),
+            lines: &[EobLine {
+                procedure_id: &proc1,
+                allowed_cents: 80_000,
+                write_off_cents: 20_000,
+                insurer_cents: 45_000,
+                patient_cents: 35_000,
+                open_cents: 0,
+                reason_codes: &[],
+            }],
+        },
+    )
+    .unwrap();
+
+    // Charge 2: $1,000 inside 90d window, unpaid -> $1,000 open.
+    // Total AR = 135_000; Gross Prod 90d = 200_000; Net Prod 90d = 180_000; Net Coll 90d = 45_000.
+    // Gross Days = round(135_000 * 90 / 200_000) = round(60.75) = 61 days.
+    // Net Prod Days = round(135_000 * 90 / 180_000) = round(67.5) = 68 days (exact half-up!).
+    // Collections Days = round(135_000 * 90 / 45_000) = 270 days.
+    set_day(&mut books, 2026, 11, 1);
+    charge_procedure(&books, "dar-p2", &books.chart_id, code, NORTH, "2026-11-01");
+
+    set_today(&mut books);
+    let report = run_aging(&books, &ReportRequest::default());
+    assert_eq!(
+        definition_text(&report, "Days in AR"),
+        "61 days. Total receivable 1,350.00 divided by gross production of the last 90 days 2,000.00, times 90."
+    );
+    assert_eq!(
+        definition_text(&report, "Days in AR (net production)"),
+        "68 days. Total receivable 1,350.00 divided by net production of the last 90 days 1,800.00, times 90."
+    );
+    assert_eq!(
+        definition_text(&report, "Days in AR (collections)"),
+        "270 days. Total receivable 1,350.00 divided by net collections of the last 90 days 450.00, times 90."
+    );
+
+    // Empty 90d window says not available for all three bases.
+    let mut empty_books = aging_books();
+    let old_code = "01JA0000000000000000000399";
+    add_code_with_fee(&empty_books, old_code, "D9099", 45_000);
+    set_day(&mut empty_books, 2026, 8, 16);
+    charge_procedure(
+        &empty_books,
+        "dar-old",
+        &empty_books.chart_id,
+        old_code,
+        NORTH,
+        "2026-08-16",
+    );
+    set_today(&mut empty_books);
+    let empty_report = run_aging(&empty_books, &ReportRequest::default());
+    assert_eq!(
+        definition_text(&empty_report, "Days in AR"),
+        "Not available: no production in the last 90 days."
+    );
+    assert_eq!(
+        definition_text(&empty_report, "Days in AR (net production)"),
+        "Not available: no net production in the last 90 days."
+    );
+    assert_eq!(
+        definition_text(&empty_report, "Days in AR (collections)"),
+        "Not available: no net collections in the last 90 days."
+    );
+}

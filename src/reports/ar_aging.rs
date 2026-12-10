@@ -1,10 +1,10 @@
 use std::collections::BTreeSet;
 
 use chrono::{Days, NaiveDate};
-use rusqlite::OptionalExtension;
+use rusqlite::{OptionalExtension, params};
 
 use crate::commands::Reader;
-use crate::dates::date_text;
+use crate::dates::{SqlDate, date_text};
 use crate::db::Db;
 use crate::local_time;
 use crate::patients;
@@ -12,10 +12,14 @@ use crate::permissions::Permission;
 use crate::receipts::{self, OpenReceivable};
 
 use super::model::{
-    Cell, Column, ColumnKind, DefaultPeriod, Definition, Filter, GroupByOption, Report, ReportDef,
-    ReportError, ReportGroup, ReportRequest, Row,
+    Cell, Column, ColumnKind, DefaultPeriod, Definition, Filter, GroupByOption, Period, Report,
+    ReportDef, ReportError, ReportGroup, ReportRequest, Row,
 };
-use super::{PRODUCTION_LINES, ReportScope, lines_at, selected_lines, statements};
+use super::production_collections;
+use super::{
+    DISCOUNT_LINES, PRODUCTION_LINES, ReportScope, WRITE_OFF_LINES, lines_at, selected_lines,
+    statements,
+};
 
 pub(super) const NAME: &str = "ar_aging";
 const PATIENT_BASIS: &str =
@@ -26,6 +30,9 @@ const TOTAL_BASIS: &str = "the receivable account";
 const DAYS_IN_AR_WINDOW: u64 = 90;
 const DAYS_IN_AR_FACTOR: i128 = 90;
 const NO_PRODUCTION_TEXT: &str = "Not available: no production in the last 90 days.";
+const NO_NET_PRODUCTION_TEXT: &str = "Not available: no net production in the last 90 days.";
+const NO_COLLECTIONS_TEXT: &str = "Not available: no net collections in the last 90 days.";
+const NO_SHARE_TEXT: &str = "Not available: total receivable is zero or negative.";
 
 const ALL_KEY: &str = "all";
 const BUCKETS: [(&str, &str); 4] = [
@@ -138,12 +145,35 @@ fn accumulate(
     totals
 }
 
-fn production_last_90_days(
+struct NinetyDayTotals {
+    gross_production_cents: i64,
+    net_production_cents: i64,
+    net_collections_cents: i64,
+}
+
+struct ArBalanceBreakdown {
+    gross_debit_ar_cents: i64,
+    ar_credit_offsets_cents: i64,
+    net_ar_cents: i64,
+    patient_credit_cents: i64,
+    unapplied_payer_funds_cents: i64,
+}
+
+struct AgingDefinitions {
+    days_in_ar_gross: String,
+    days_in_ar_net_production: String,
+    days_in_ar_collections: String,
+    patient_share: String,
+    insurance_share: String,
+    balance_breakdown: String,
+}
+
+fn ninety_day_totals(
     db: &Db,
     today: NaiveDate,
     held: &BTreeSet<String>,
     office_id: Option<&str>,
-) -> Result<i64, ReportError> {
+) -> Result<NinetyDayTotals, ReportError> {
     let practice_id = local_time::the_practice_id(db)?;
     let from = today
         .checked_sub_days(Days::new(DAYS_IN_AR_WINDOW - 1))
@@ -153,11 +183,160 @@ fn production_last_90_days(
         as_of: today,
         office_id,
     };
-    let lines = lines_at(
+    let gross_production_cents: i64 = lines_at(
         selected_lines(db, &scope, Some(from), &PRODUCTION_LINES)?,
         held,
-    );
-    Ok(lines.iter().map(|line| line.amount_cents).sum())
+    )
+    .iter()
+    .map(|line| line.amount_cents)
+    .sum();
+    let write_offs_cents: i64 = lines_at(
+        selected_lines(db, &scope, Some(from), &WRITE_OFF_LINES)?,
+        held,
+    )
+    .iter()
+    .map(|line| line.amount_cents)
+    .sum();
+    let discounts_cents: i64 = lines_at(
+        selected_lines(db, &scope, Some(from), &DISCOUNT_LINES)?,
+        held,
+    )
+    .iter()
+    .map(|line| line.amount_cents)
+    .sum();
+    let period = Period {
+        from,
+        to: today,
+        label: String::new(),
+    };
+    let net_collections_cents = production_collections::net_collections_in_period(
+        db,
+        &practice_id,
+        &period,
+        office_id,
+        held,
+    )?;
+    Ok(NinetyDayTotals {
+        gross_production_cents,
+        net_production_cents: gross_production_cents - write_offs_cents - discounts_cents,
+        net_collections_cents,
+    })
+}
+
+fn credit_liability_balance(
+    db: &Db,
+    practice_id: &str,
+    as_of: NaiveDate,
+    role: &str,
+    held: &BTreeSet<String>,
+    office_id: Option<&str>,
+) -> rusqlite::Result<i64> {
+    let mut stmt = db.conn().prepare(
+        "SELECT line.office_id, COALESCE(SUM(line.credit_cents - line.debit_cents), 0) \
+         FROM journal_line line \
+         JOIN journal_entry entry ON entry.id = line.entry_id \
+         JOIN account ON account.id = line.account_id \
+         WHERE entry.practice_id = ?1 \
+           AND entry.occurred_on <= ?2 \
+           AND account.practice_id = entry.practice_id \
+           AND account.role = ?3 \
+         GROUP BY line.office_id",
+    )?;
+    let rows = stmt.query_map(params![practice_id, SqlDate(as_of), role], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+    })?;
+    let mut total = 0i64;
+    for row in rows {
+        let (line_office, balance) = row?;
+        if in_scope(&line_office, held, office_id) {
+            total += balance;
+        }
+    }
+    Ok(total)
+}
+
+fn balance_breakdown(
+    db: &Db,
+    receivables: &[OpenReceivable],
+    today: NaiveDate,
+    held: &BTreeSet<String>,
+    office_id: Option<&str>,
+) -> Result<ArBalanceBreakdown, ReportError> {
+    let mut gross_debit_ar_cents = 0i64;
+    let mut ar_credit_offsets_cents = 0i64;
+    for item in receivables {
+        if !in_scope(&item.office_id, held, office_id) {
+            continue;
+        }
+        let s = &item.split;
+        let item_total = s.patient_cents
+            + s.insurance_cents
+            + s.insurance_estimate_cents
+            + s.write_off_pending_cents
+            + s.write_off_estimate_cents;
+        if item_total >= 0 {
+            gross_debit_ar_cents += item_total;
+        } else {
+            ar_credit_offsets_cents += -item_total;
+        }
+    }
+    let practice_id = local_time::the_practice_id(db)?;
+    let patient_credit_cents =
+        credit_liability_balance(db, &practice_id, today, "patient_credit", held, office_id)?;
+    let unapplied_payer_funds_cents = credit_liability_balance(
+        db,
+        &practice_id,
+        today,
+        "unapplied_payer_funds",
+        held,
+        office_id,
+    )?;
+    Ok(ArBalanceBreakdown {
+        gross_debit_ar_cents,
+        ar_credit_offsets_cents,
+        net_ar_cents: gross_debit_ar_cents - ar_credit_offsets_cents,
+        patient_credit_cents,
+        unapplied_payer_funds_cents,
+    })
+}
+
+fn format_basis_points_percent(basis_points: i64) -> String {
+    let abs = basis_points.unsigned_abs();
+    let tenths = (abs + 5) / 10;
+    let sign = if basis_points < 0 && tenths > 0 {
+        "-"
+    } else {
+        ""
+    };
+    format!("{sign}{}.{}%", tenths / 10, tenths % 10)
+}
+
+fn share_label(part_cents: i64, total_cents: i64) -> Result<String, ReportError> {
+    match production_collections::rate_basis_points(part_cents, total_cents)? {
+        Cell::Number(bp) => Ok(format_basis_points_percent(bp)),
+        _ => Ok("—".to_string()),
+    }
+}
+
+fn share_definition_text(
+    buckets: &[BucketTotals; 4],
+    overall: BucketTotals,
+    label: &str,
+    extract: impl Fn(BucketTotals) -> i64,
+) -> Result<String, ReportError> {
+    if overall.total_cents() <= 0 {
+        return Ok(NO_SHARE_TEXT.to_string());
+    }
+    let overall_pct = share_label(extract(overall), overall.total_cents())?;
+    let mut parts = Vec::with_capacity(4);
+    for ((key, _), bucket) in BUCKETS.iter().zip(buckets.iter()) {
+        let pct = share_label(extract(*bucket), bucket.total_cents())?;
+        parts.push(format!("{key}: {pct}"));
+    }
+    Ok(format!(
+        "{overall_pct} overall ({}). {label} share of total receivable.",
+        parts.join(", ")
+    ))
 }
 
 fn round_days_half_up(receivable_cents: i64, production_cents: i64) -> Result<i64, ReportError> {
@@ -199,17 +378,68 @@ fn format_cents(cents: i64) -> String {
     )
 }
 
-fn days_in_ar_text(receivable_cents: i64, production_cents: i64) -> Result<String, ReportError> {
-    if production_cents <= 0 {
-        return Ok(NO_PRODUCTION_TEXT.to_string());
+fn days_in_ar_basis_text(
+    receivable_cents: i64,
+    denominator_cents: i64,
+    basis_label: &str,
+    empty_text: &str,
+) -> Result<String, ReportError> {
+    if denominator_cents <= 0 {
+        return Ok(empty_text.to_string());
     }
-    let days = round_days_half_up(receivable_cents, production_cents)?;
+    let days = round_days_half_up(receivable_cents, denominator_cents)?;
     let unit = if days == 1 { "day" } else { "days" };
     Ok(format!(
-        "{days} {unit}. Total receivable {} divided by gross production of the last 90 days {}, times 90.",
+        "{days} {unit}. Total receivable {} divided by {basis_label} of the last 90 days {}, times 90.",
         format_cents(receivable_cents),
-        format_cents(production_cents),
+        format_cents(denominator_cents),
     ))
+}
+
+fn build_aging_definitions(
+    db: &Db,
+    receivables: &[OpenReceivable],
+    buckets: &[BucketTotals; 4],
+    overall: BucketTotals,
+    today: NaiveDate,
+    held: &BTreeSet<String>,
+    office_id: Option<&str>,
+) -> Result<AgingDefinitions, ReportError> {
+    let totals_90d = ninety_day_totals(db, today, held, office_id)?;
+    let breakdown = balance_breakdown(db, receivables, today, held, office_id)?;
+    let total_ar = overall.total_cents();
+    Ok(AgingDefinitions {
+        days_in_ar_gross: days_in_ar_basis_text(
+            total_ar,
+            totals_90d.gross_production_cents,
+            "gross production",
+            NO_PRODUCTION_TEXT,
+        )?,
+        days_in_ar_net_production: days_in_ar_basis_text(
+            total_ar,
+            totals_90d.net_production_cents,
+            "net production",
+            NO_NET_PRODUCTION_TEXT,
+        )?,
+        days_in_ar_collections: days_in_ar_basis_text(
+            total_ar,
+            totals_90d.net_collections_cents,
+            "net collections",
+            NO_COLLECTIONS_TEXT,
+        )?,
+        patient_share: share_definition_text(buckets, overall, "Patient", |b| b.patient_cents)?,
+        insurance_share: share_definition_text(buckets, overall, "Insurance", |b| {
+            b.insurance_cents
+        })?,
+        balance_breakdown: format!(
+            "Gross debit AR {}; AR credit offsets {}; net AR {} (equals Total). Separate liability balances: Patient credits {}; Unapplied payer funds {}.",
+            format_cents(breakdown.gross_debit_ar_cents),
+            format_cents(breakdown.ar_credit_offsets_cents),
+            format_cents(breakdown.net_ar_cents),
+            format_cents(breakdown.patient_credit_cents),
+            format_cents(breakdown.unapplied_payer_funds_cents),
+        ),
+    })
 }
 
 fn column(key: &str, label: &str, kind: ColumnKind, basis: Option<&str>) -> Column {
@@ -382,7 +612,7 @@ fn build_drill(
     held: &BTreeSet<String>,
     office_id: Option<&str>,
     drill: &Drill,
-    days_in_ar: String,
+    defs: AgingDefinitions,
 ) -> Result<Report, ReportError> {
     let mut entries = Vec::new();
     let mut totals = BucketTotals::default();
@@ -444,7 +674,7 @@ fn build_drill(
             Cell::Number(totals.total_cents()),
         ]),
         totals_drill: None,
-        definitions: definitions(days_in_ar),
+        definitions: definitions(defs),
         drilled: true,
     })
 }
@@ -476,7 +706,7 @@ fn sum_buckets(buckets: &[BucketTotals; 4]) -> BucketTotals {
     }
 }
 
-fn definitions(days_in_ar: String) -> Vec<Definition> {
+fn definitions(defs: AgingDefinitions) -> Vec<Definition> {
     [
         (
             "Patient",
@@ -494,7 +724,12 @@ fn definitions(days_in_ar: String) -> Vec<Definition> {
             "Total",
             "Equals the balance of the accounts receivable account at the offices you may see".to_string(),
         ),
-        ("Days in AR", days_in_ar),
+        ("Days in AR", defs.days_in_ar_gross),
+        ("Days in AR (net production)", defs.days_in_ar_net_production),
+        ("Days in AR (collections)", defs.days_in_ar_collections),
+        ("Patient %", defs.patient_share),
+        ("Insurance %", defs.insurance_share),
+        ("Gross debit AR vs. credits", defs.balance_breakdown),
     ]
     .into_iter()
     .map(|(term, text)| Definition {
@@ -529,8 +764,15 @@ fn run(
     let receivables = receipts::open_receivables(db)?;
     let buckets = accumulate(&receivables, today, held, request.office_id.as_deref());
     let overall = sum_buckets(&buckets);
-    let production_cents = production_last_90_days(db, today, held, request.office_id.as_deref())?;
-    let days_in_ar = days_in_ar_text(overall.total_cents(), production_cents)?;
+    let defs = build_aging_definitions(
+        db,
+        &receivables,
+        &buckets,
+        overall,
+        today,
+        held,
+        request.office_id.as_deref(),
+    )?;
     if let Some(drill) = &drill {
         return build_drill(
             db,
@@ -539,7 +781,7 @@ fn run(
             held,
             request.office_id.as_deref(),
             drill,
-            days_in_ar,
+            defs,
         );
     }
     Ok(Report {
@@ -559,7 +801,7 @@ fn run(
             Cell::Number(overall.total_cents()),
         ]),
         totals_drill: Some(ALL_KEY.to_string()),
-        definitions: definitions(days_in_ar),
+        definitions: definitions(defs),
         drilled: false,
     })
 }

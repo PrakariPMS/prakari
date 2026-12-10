@@ -98,6 +98,7 @@ mod reports_payment_plans;
 mod reports_perio_stage_changes;
 mod reports_predeterminations;
 mod reports_production;
+mod reports_production_collections;
 mod reports_reactivation;
 mod reports_unapplied_payments;
 mod reports_unconfirmed;
