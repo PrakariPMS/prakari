@@ -9,7 +9,9 @@ use prakari::journal;
 use prakari::local_time::LocalRange;
 use prakari::permissions::Permission;
 use prakari::reports::catalog;
-use prakari::reports::model::{Cell, Column, ColumnKind, Report, ReportError, ReportRequest, Row};
+use prakari::reports::model::{
+    AppliedFilter, Cell, Column, ColumnKind, Report, ReportError, ReportRequest, Row,
+};
 use prakari::schedule::{self, NewAppointment, Placement, ResourceSegment};
 
 const NORTH: &str = PRAKARI_OFFICE;
@@ -2141,5 +2143,348 @@ fn unreleased_provider_blockouts_reduce_available_hygiene_minutes_while_released
             Cell::Text("1 completed hygiene visit".to_string()),
             Cell::Text("4.0 available hygiene hours".to_string()),
         ]
+    );
+}
+
+#[test]
+fn provider_filter_scopes_all_five_hygiene_measures_and_reappointment_drill_to_one_hygienist() {
+    let mut books = books();
+    set_provider_role(&books.db, GRACE, "dentist");
+    named_hygienist(&books.db, HANA, HANA_NAME);
+    named_hygienist(&books.db, MIRA, MIRA_NAME);
+    insert_prakari_operatory(&books.db, OPERATORY, NORTH);
+    insert_prakari_provider_office(&books.db, GRACE, NORTH, "2026-01-01", None);
+    insert_prakari_provider_office(&books.db, HANA, NORTH, "2026-01-01", None);
+    insert_prakari_provider_office(&books.db, MIRA, NORTH, "2026-01-01", None);
+    // Thursday 2026-10-08 (weekday = 4): office open 08:00-16:00; HANA 08:00-12:00 (240m); MIRA 10:00-16:00 (360m).
+    insert_prakari_availability_rule(
+        &books.db,
+        &WeeklyRule {
+            office_id: NORTH,
+            provider_id: None,
+            operatory_id: Some(OPERATORY),
+            weekday: 4,
+            start_time: "08:00",
+            end_time: "16:00",
+            effective_from: "2026-10-01",
+            effective_to: None,
+        },
+    );
+    insert_prakari_availability_rule(
+        &books.db,
+        &WeeklyRule {
+            office_id: NORTH,
+            provider_id: Some(HANA),
+            operatory_id: None,
+            weekday: 4,
+            start_time: "08:00",
+            end_time: "12:00",
+            effective_from: "2026-10-01",
+            effective_to: None,
+        },
+    );
+    insert_prakari_availability_rule(
+        &books.db,
+        &WeeklyRule {
+            office_id: NORTH,
+            provider_id: Some(MIRA),
+            operatory_id: None,
+            weekday: 4,
+            start_time: "10:00",
+            end_time: "16:00",
+            effective_from: "2026-10-01",
+            effective_to: None,
+        },
+    );
+
+    at_noon(&mut books, "2026-10-08");
+    // HANA: 1 completed 60m visit (reappointed) + 1 no-show => 1/1 reappointed (100%), 1/2 failed (50%), 60/240m util (25%), 0.25/hr
+    let (h1, _) = admit(&books, "pf-h1", "Holly", "Hana");
+    let h1_visit = complete_window(
+        &books,
+        "pf-h1-v",
+        &h1,
+        chair(NORTH, OPERATORY, Some(HANA)),
+        "2026-10-08",
+        "08:00",
+        "09:00",
+    );
+    book_window(
+        &books,
+        "pf-h1-next",
+        &h1,
+        chair(NORTH, OPERATORY, Some(HANA)),
+        "2026-10-15",
+        "08:00",
+        "09:00",
+    );
+    let (h2, _) = admit(&books, "pf-h2", "Hank", "Missed");
+    let h2_appt = book_window(
+        &books,
+        "pf-h2-v",
+        &h2,
+        chair(NORTH, OPERATORY, Some(HANA)),
+        "2026-10-08",
+        "09:00",
+        "10:00",
+    );
+    schedule::mark_no_show(&books.db, &request("pf-h2-ns", "pf-h2-ns"), &h2_appt).unwrap();
+
+    // MIRA: 2 completed 90m visits (0 reappointed), 0 failed => 0/2 reappointed (0%), 0/2 failed (0%), 180/360m util (50%), 0.33/hr
+    let (m1, _) = admit(&books, "pf-m1", "Maya", "MiraOne");
+    let m1_visit = complete_window(
+        &books,
+        "pf-m1-v",
+        &m1,
+        chair(NORTH, OPERATORY, Some(MIRA)),
+        "2026-10-08",
+        "10:00",
+        "11:30",
+    );
+    let (m2, _) = admit(&books, "pf-m2", "Milo", "MiraTwo");
+    let m2_visit = complete_window(
+        &books,
+        "pf-m2-v",
+        &m2,
+        chair(NORTH, OPERATORY, Some(MIRA)),
+        "2026-10-08",
+        "12:00",
+        "13:30",
+    );
+
+    // Production: HANA $200, MIRA $300, GRACE $500 => practice total $1000
+    post_procedure(
+        &books,
+        "pf-hana-p",
+        &books.chart_id,
+        HANA,
+        NORTH,
+        "2026-10-08",
+        20_000,
+    );
+    post_procedure(
+        &books,
+        "pf-mira-p",
+        &books.chart_id,
+        MIRA,
+        NORTH,
+        "2026-10-08",
+        30_000,
+    );
+    post_procedure(
+        &books,
+        "pf-grace-p",
+        &books.chart_id,
+        GRACE,
+        NORTH,
+        "2026-10-08",
+        50_000,
+    );
+
+    let hana_req = ReportRequest {
+        from: Some(date("2026-10-08")),
+        to: Some(date("2026-10-08")),
+        provider_id: Some(HANA.to_string()),
+        ..ReportRequest::default()
+    };
+    let hana_report = shown(&books, &hana_req);
+    assert_eq!(
+        hana_report.filters,
+        vec![AppliedFilter {
+            name: "provider_id".to_string(),
+            value: HANA.to_string(),
+            label: HANA_NAME.to_string(),
+        }]
+    );
+    assert_eq!(
+        row_by_key(&hana_report, PRODUCTION_SHARE).cells,
+        vec![
+            Cell::Text("Hygiene production share".to_string()),
+            Cell::Text("20.0%".to_string()),
+            Cell::Text("$200.00 hygiene net production".to_string()),
+            Cell::Text("$1000.00 total practice net production".to_string()),
+        ]
+    );
+    assert_rate(&hana_report, Some("100.0%"), 1, 1);
+    assert_eq!(
+        row_by_key(&hana_report, FAILED).cells,
+        vec![
+            Cell::Text("Failed appointments".to_string()),
+            Cell::Text("50.0%".to_string()),
+            Cell::Text("1 cancelled or no-show hygiene appointment".to_string()),
+            Cell::Text("2 non-replaced hygiene appointments".to_string()),
+        ]
+    );
+    assert_eq!(
+        row_by_key(&hana_report, UTILIZATION).cells,
+        vec![
+            Cell::Text("Chair utilization".to_string()),
+            Cell::Text("25.0%".to_string()),
+            Cell::Text("60 completed hygiene minutes".to_string()),
+            Cell::Text("240 available hygiene minutes".to_string()),
+        ]
+    );
+    assert_eq!(
+        row_by_key(&hana_report, PATIENTS_PER_HOUR).cells,
+        vec![
+            Cell::Text("Patients per available hygiene hour".to_string()),
+            Cell::Text("0.25 / hr".to_string()),
+            Cell::Text("1 completed hygiene visit".to_string()),
+            Cell::Text("4.0 available hygiene hours".to_string()),
+        ]
+    );
+
+    // Drill for HANA lists only HANA's visit
+    let hana_drill = drilled(&books, &hana_req);
+    assert_eq!(hana_drill.filters, hana_report.filters);
+    assert_eq!(hana_drill.rows.len(), 1);
+    assert_eq!(hana_drill.rows[0].key, h1_visit);
+    assert_eq!(
+        hana_drill.rows[0].cells[2],
+        Cell::Text(HANA_NAME.to_string())
+    );
+    assert_eq!(hana_drill.rows[0].cells[3], Cell::Text("Yes".to_string()));
+
+    // MIRA filter scopes all 5 measures and drill to MIRA
+    let mira_req = ReportRequest {
+        from: Some(date("2026-10-08")),
+        to: Some(date("2026-10-08")),
+        provider_id: Some(MIRA.to_string()),
+        ..ReportRequest::default()
+    };
+    let mira_report = shown(&books, &mira_req);
+    assert_eq!(
+        row_by_key(&mira_report, PRODUCTION_SHARE).cells,
+        vec![
+            Cell::Text("Hygiene production share".to_string()),
+            Cell::Text("30.0%".to_string()),
+            Cell::Text("$300.00 hygiene net production".to_string()),
+            Cell::Text("$1000.00 total practice net production".to_string()),
+        ]
+    );
+    assert_rate(&mira_report, Some("0.0%"), 0, 2);
+    assert_eq!(
+        row_by_key(&mira_report, FAILED).cells,
+        vec![
+            Cell::Text("Failed appointments".to_string()),
+            Cell::Text("0.0%".to_string()),
+            Cell::Text("0 cancelled or no-show hygiene appointments".to_string()),
+            Cell::Text("2 non-replaced hygiene appointments".to_string()),
+        ]
+    );
+    assert_eq!(
+        row_by_key(&mira_report, UTILIZATION).cells,
+        vec![
+            Cell::Text("Chair utilization".to_string()),
+            Cell::Text("50.0%".to_string()),
+            Cell::Text("180 completed hygiene minutes".to_string()),
+            Cell::Text("360 available hygiene minutes".to_string()),
+        ]
+    );
+    assert_eq!(
+        row_by_key(&mira_report, PATIENTS_PER_HOUR).cells,
+        vec![
+            Cell::Text("Patients per available hygiene hour".to_string()),
+            Cell::Text("0.33 / hr".to_string()),
+            Cell::Text("2 completed hygiene visits".to_string()),
+            Cell::Text("6.0 available hygiene hours".to_string()),
+        ]
+    );
+    let mira_drill = drilled(&books, &mira_req);
+    assert_eq!(
+        mira_drill
+            .rows
+            .iter()
+            .map(|r| r.key.as_str())
+            .collect::<Vec<_>>(),
+        id_order([&m1_visit, &m2_visit])
+    );
+}
+
+#[test]
+fn provider_filter_rejects_unknown_non_hygienist_and_out_of_scope_providers_cleanly() {
+    let books = books();
+    insert_prakari_chicago_office(&books.db);
+    set_provider_role(&books.db, GRACE, "dentist");
+    named_hygienist(&books.db, HANA, HANA_NAME);
+    named_hygienist(&books.db, MIRA, MIRA_NAME);
+    insert_prakari_operatory(&books.db, OPERATORY, NORTH);
+    insert_prakari_operatory(&books.db, SOUTH_OPERATORY, SOUTH);
+    insert_prakari_provider_office(&books.db, HANA, NORTH, "2026-01-01", None);
+    insert_prakari_provider_office(&books.db, MIRA, SOUTH, "2026-01-01", None);
+    limited_reader(
+        &books,
+        NORTH_ONLY,
+        Permission::ReportProduction,
+        Some(NORTH),
+    );
+    let north_reader = Reader {
+        user_id: NORTH_ONLY,
+    };
+
+    // Unknown provider ID
+    assert!(matches!(
+        hygiene(
+            &books,
+            &READER,
+            &ReportRequest {
+                provider_id: Some("01JA0000000000000000009999".to_string()),
+                ..october()
+            }
+        ),
+        Err(ReportError::Invalid("provider_id"))
+    ));
+
+    // Dentist (not a hygienist)
+    assert!(matches!(
+        hygiene(
+            &books,
+            &READER,
+            &ReportRequest {
+                provider_id: Some(GRACE.to_string()),
+                ..october()
+            }
+        ),
+        Err(ReportError::Invalid("provider_id"))
+    ));
+
+    // Out-of-scope hygienist (MIRA is only at SOUTH, reader only holds NORTH)
+    assert!(matches!(
+        hygiene(
+            &books,
+            &north_reader,
+            &ReportRequest {
+                provider_id: Some(MIRA.to_string()),
+                ..october()
+            }
+        ),
+        Err(ReportError::Invalid("provider_id"))
+    ));
+
+    // Out-of-scope hygienist for requested office_id (MIRA is only at SOUTH, request asks for NORTH)
+    assert!(matches!(
+        hygiene(
+            &books,
+            &READER,
+            &ReportRequest {
+                office_id: Some(NORTH.to_string()),
+                provider_id: Some(MIRA.to_string()),
+                ..october()
+            }
+        ),
+        Err(ReportError::Invalid("provider_id"))
+    ));
+
+    // In-scope hygienist at NORTH succeeds for NORTH_ONLY reader
+    assert!(
+        hygiene(
+            &books,
+            &north_reader,
+            &ReportRequest {
+                provider_id: Some(HANA.to_string()),
+                ..october()
+            }
+        )
+        .is_ok()
     );
 }

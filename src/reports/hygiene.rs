@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
 use chrono::{NaiveDate, NaiveDateTime};
-use rusqlite::params;
+use rusqlite::{OptionalExtension, params};
 
 use crate::availability::{self, AvailabilityColumn};
 use crate::commands::Reader;
@@ -13,8 +13,8 @@ use crate::permissions::Permission;
 use crate::visit_state::AppointmentStatus;
 
 use super::model::{
-    Cell, Column, ColumnKind, DefaultPeriod, Definition, Period, Report, ReportDef, ReportError,
-    ReportGroup, ReportRequest, Row,
+    AppliedFilter, Cell, Column, ColumnKind, DefaultPeriod, Definition, Filter, Period, Report,
+    ReportDef, ReportError, ReportGroup, ReportRequest, Row,
 };
 use super::{
     DISCOUNT_LINES, LineSelection, PRODUCTION_LINES, ReportScope, WRITE_OFF_LINES, lines_at,
@@ -49,7 +49,7 @@ pub(super) const DEF: ReportDef = ReportDef {
     group: ReportGroup::Schedule,
     permission: Permission::ReportProduction,
     default_period: DefaultPeriod::LastMonth,
-    filters: &[],
+    filters: &[Filter::Provider],
     required_filters: &[],
     row_audit_table: Some("appointment"),
     group_by: &[],
@@ -171,7 +171,44 @@ fn duration_minutes(starts_local: &str, ends_local: &str) -> Result<i64, rusqlit
     Ok((end - start).num_minutes().max(0))
 }
 
-fn load(db: &Db) -> Result<Vec<Stored>, ReportError> {
+fn validate_hygienist_provider(
+    db: &Db,
+    held: &BTreeSet<String>,
+    office_id: Option<&str>,
+    provider_id: &str,
+) -> Result<String, ReportError> {
+    let practice_id = local_time::the_practice_id(db)?;
+    let name: Option<String> = db
+        .conn()
+        .query_row(
+            "SELECT name FROM provider \
+             WHERE id = ?1 AND practice_id = ?2 AND provider_role = ?3",
+            params![provider_id, practice_id, HYGIENIST],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let Some(name) = name else {
+        return Err(ReportError::Invalid(Filter::Provider.name()));
+    };
+    let mut statement = db.conn().prepare(
+        "SELECT office_id FROM provider_office WHERE provider_id = ?1 \
+         UNION \
+         SELECT office_id FROM resource_reservation \
+         WHERE provider_id = ?1 AND role = ?2",
+    )?;
+    let offices: Vec<String> = statement
+        .query_map(params![provider_id, HYGIENIST], |row| row.get(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let in_office_scope = offices.iter().any(|office| {
+        held.contains(office) && office_id.is_none_or(|wanted| wanted == office.as_str())
+    });
+    if !in_office_scope {
+        return Err(ReportError::Invalid(Filter::Provider.name()));
+    }
+    Ok(name)
+}
+
+fn load(db: &Db, provider_id: Option<&str>) -> Result<Vec<Stored>, ReportError> {
     let mut statement = db.conn().prepare(
         "SELECT appointment.id, appointment.office_id, appointment.chart_id, chart.patient_id, \
                 person.first_name, person.last_name, appointment.starts_local, \
@@ -184,10 +221,11 @@ fn load(db: &Db) -> Result<Vec<Stored>, ReportError> {
            AND EXISTS ( \
              SELECT 1 FROM resource_reservation \
              WHERE resource_reservation.appointment_id = appointment.id \
-               AND resource_reservation.role = ?2)",
+               AND resource_reservation.role = ?2 \
+               AND (?3 IS NULL OR resource_reservation.provider_id = ?3))",
     )?;
     let rows = statement
-        .query_map(params![COMPLETED, HYGIENIST], |row| {
+        .query_map(params![COMPLETED, HYGIENIST, provider_id], |row| {
             Ok(Stored {
                 appointment_id: row.get(0)?,
                 office_id: row.get(1)?,
@@ -203,15 +241,20 @@ fn load(db: &Db) -> Result<Vec<Stored>, ReportError> {
     Ok(rows)
 }
 
-fn hygienist_name(db: &Db, appointment_id: &str) -> rusqlite::Result<String> {
+fn hygienist_name(
+    db: &Db,
+    appointment_id: &str,
+    provider_id: Option<&str>,
+) -> rusqlite::Result<String> {
     db.conn().query_row(
         "SELECT provider.name FROM resource_reservation \
          JOIN provider ON provider.id = resource_reservation.provider_id \
          WHERE resource_reservation.appointment_id = ?1 \
            AND resource_reservation.role = ?2 \
+           AND (?3 IS NULL OR resource_reservation.provider_id = ?3) \
          ORDER BY resource_reservation.released_at IS NOT NULL, resource_reservation.id \
          LIMIT 1",
-        params![appointment_id, HYGIENIST],
+        params![appointment_id, HYGIENIST, provider_id],
         |row| row.get(0),
     )
 }
@@ -266,10 +309,11 @@ fn hygiene_visits(
     db: &Db,
     held: &BTreeSet<String>,
     office_id: Option<&str>,
+    provider_id: Option<&str>,
     period: &Period,
 ) -> Result<Vec<Visit>, ReportError> {
     let mut visits = Vec::new();
-    for row in load(db)? {
+    for row in load(db, provider_id)? {
         let visit_on = date_of(&row.starts_local)?;
         if !in_scope(held, office_id, period, &row.office_id, visit_on) {
             continue;
@@ -277,7 +321,7 @@ fn hygiene_visits(
         let minutes = duration_minutes(&row.starts_local, &row.ends_local)?;
         visits.push(Visit {
             next: next_hygiene(db, &row.chart_id, &row.starts_local, visit_on)?,
-            hygienist: hygienist_name(db, &row.appointment_id)?,
+            hygienist: hygienist_name(db, &row.appointment_id, provider_id)?,
             appointment_id: row.appointment_id,
             patient_id: row.patient_id,
             patient: patients::display_name(&row.first_name, &row.last_name),
@@ -305,6 +349,7 @@ fn production_net_cents(
     db: &Db,
     held: &BTreeSet<String>,
     office_id: Option<&str>,
+    provider_id: Option<&str>,
     period: &Period,
 ) -> Result<(i64, i64), ReportError> {
     let practice_id = local_time::the_practice_id(db)?;
@@ -324,11 +369,14 @@ fn production_net_cents(
         for line in lines {
             let signed = line.amount_cents * sign;
             practice_net += signed;
-            if line
-                .provider_id
-                .as_deref()
-                .is_some_and(|provider| hygienists.contains(provider))
-            {
+            let matches_hygiene = match provider_id {
+                Some(wanted) => line.provider_id.as_deref() == Some(wanted),
+                None => line
+                    .provider_id
+                    .as_deref()
+                    .is_some_and(|provider| hygienists.contains(provider)),
+            };
+            if matches_hygiene {
                 hygiene_net += signed;
             }
         }
@@ -340,6 +388,7 @@ fn failed_appointment_counts(
     db: &Db,
     held: &BTreeSet<String>,
     office_id: Option<&str>,
+    provider_id: Option<&str>,
     period: &Period,
 ) -> Result<(i64, i64), ReportError> {
     let mut statement = db.conn().prepare(
@@ -352,11 +401,19 @@ fn failed_appointment_counts(
            AND EXISTS ( \
              SELECT 1 FROM resource_reservation \
              WHERE resource_reservation.appointment_id = appointment.id \
-               AND resource_reservation.role = ?5)",
+               AND resource_reservation.role = ?5 \
+               AND (?6 IS NULL OR resource_reservation.provider_id = ?6))",
     )?;
     let rows = statement
         .query_map(
-            params![SCHEDULED, COMPLETED, CANCELLED, NO_SHOW, HYGIENIST],
+            params![
+                SCHEDULED,
+                COMPLETED,
+                CANCELLED,
+                NO_SHOW,
+                HYGIENIST,
+                provider_id
+            ],
             |row| {
                 Ok((
                     row.get::<_, String>(0)?,
@@ -509,29 +566,45 @@ fn merged_minutes(intervals: &[availability::Segment]) -> i64 {
     total
 }
 
-fn office_available_minutes(db: &Db, office_id: &str, period: &Period) -> Result<i64, ReportError> {
+fn provider_day_minutes(
+    db: &Db,
+    office_id: &str,
+    provider_id: &str,
+    day: NaiveDate,
+) -> Result<i64, ReportError> {
+    let intervals = availability::available_intervals(
+        db,
+        AvailabilityColumn::Provider,
+        provider_id,
+        office_id,
+        day,
+    )?;
+    let (Some(window_start), Some(window_end)) = (
+        intervals.iter().map(|seg| seg.starts_at).min(),
+        intervals.iter().map(|seg| seg.ends_at).max(),
+    ) else {
+        return Ok(0);
+    };
+    let blocked = provider_blockouts(db, office_id, provider_id, window_start, window_end)?;
+    let net = subtract_intervals(&intervals, &blocked);
+    Ok(merged_minutes(&net))
+}
+
+fn office_available_minutes(
+    db: &Db,
+    office_id: &str,
+    provider_filter: Option<&str>,
+    period: &Period,
+) -> Result<i64, ReportError> {
     let mut total = 0;
     let mut day = period.from;
     loop {
         if availability::office_open_on(db, office_id, day)? {
             for provider_id in active_hygienists_on(db, office_id, day)? {
-                let intervals = availability::available_intervals(
-                    db,
-                    AvailabilityColumn::Provider,
-                    &provider_id,
-                    office_id,
-                    day,
-                )?;
-                let (Some(window_start), Some(window_end)) = (
-                    intervals.iter().map(|seg| seg.starts_at).min(),
-                    intervals.iter().map(|seg| seg.ends_at).max(),
-                ) else {
+                if provider_filter.is_some_and(|wanted| wanted != provider_id.as_str()) {
                     continue;
-                };
-                let blocked =
-                    provider_blockouts(db, office_id, &provider_id, window_start, window_end)?;
-                let net = subtract_intervals(&intervals, &blocked);
-                total += merged_minutes(&net);
+                }
+                total += provider_day_minutes(db, office_id, &provider_id, day)?;
             }
         }
         if day >= period.to {
@@ -549,6 +622,7 @@ fn available_hygienist_minutes(
     db: &Db,
     held: &BTreeSet<String>,
     office_id: Option<&str>,
+    provider_id: Option<&str>,
     period: &Period,
 ) -> Result<i64, ReportError> {
     let mut total = 0;
@@ -556,7 +630,7 @@ fn available_hygienist_minutes(
         if office_id.is_some_and(|wanted| wanted != office.as_str()) {
             continue;
         }
-        total += office_available_minutes(db, office, period)?;
+        total += office_available_minutes(db, office, provider_id, period)?;
     }
     Ok(total)
 }
@@ -730,14 +804,15 @@ fn summary_metrics(
     db: &Db,
     held: &BTreeSet<String>,
     office_id: Option<&str>,
+    provider_id: Option<&str>,
     period: &Period,
     visits: &[Visit],
 ) -> Result<SummaryMetrics, ReportError> {
     let (hygiene_net_cents, practice_net_cents) =
-        production_net_cents(db, held, office_id, period)?;
+        production_net_cents(db, held, office_id, provider_id, period)?;
     let (failed_appointments, non_replaced_appointments) =
-        failed_appointment_counts(db, held, office_id, period)?;
-    let available_minutes = available_hygienist_minutes(db, held, office_id, period)?;
+        failed_appointment_counts(db, held, office_id, provider_id, period)?;
+    let available_minutes = available_hygienist_minutes(db, held, office_id, provider_id, period)?;
     Ok(SummaryMetrics {
         hygiene_net_cents,
         practice_net_cents,
@@ -765,12 +840,31 @@ fn run(
         .resolve_period(db, DEF.default_period)?
         .ok_or(ReportError::InvalidDate)?;
     let office_id = request.office_id.as_deref();
-    let visits = hygiene_visits(db, held, office_id, &period)?;
+    let provider_id = request.provider_id.as_deref();
+    let filters = match provider_id {
+        Some(id) => {
+            let label = validate_hygienist_provider(db, held, office_id, id)?;
+            vec![AppliedFilter {
+                name: Filter::Provider.name().to_string(),
+                value: id.to_string(),
+                label,
+            }]
+        }
+        None => Vec::new(),
+    };
+    let visits = hygiene_visits(db, held, office_id, provider_id, &period)?;
     let drilled = request.drill.is_some();
     let rows = if drilled {
         visits.iter().map(drill_row).collect()
     } else {
-        summary_rows(&summary_metrics(db, held, office_id, &period, &visits)?)
+        summary_rows(&summary_metrics(
+            db,
+            held,
+            office_id,
+            provider_id,
+            &period,
+            &visits,
+        )?)
     };
     Ok(Report {
         name: NAME.to_string(),
@@ -782,7 +876,7 @@ fn run(
         generated_at: db.now_utc(),
         period: Some(period),
         office_id: request.office_id.clone(),
-        filters: Vec::new(),
+        filters,
         columns: if drilled {
             drill_columns()
         } else {

@@ -23,6 +23,7 @@ use super::model::{Cell, Column, ColumnKind, Report, ReportDef, ReportError, Rep
 use super::month_close;
 use super::new_patients;
 use super::no_shows;
+use super::outstanding_claims;
 use super::overdue_tasks;
 use super::patient_audit;
 use super::payer_variance;
@@ -35,6 +36,7 @@ use super::production_collections;
 use super::provider_collections;
 use super::provider_productivity;
 use super::reactivation;
+use super::recall_completion;
 use super::recall_outreach;
 use super::referrals;
 use super::schedule_calls;
@@ -81,6 +83,8 @@ pub const REPORTS: &[&ReportDef] = &[
     &production_collections::DEF,
     &provider_productivity::DEF,
     &schedule_utilization::DEF,
+    &outstanding_claims::DEF,
+    &recall_completion::DEF,
 ];
 
 pub const DAY_END_REPORTS: &[&ReportDef] = &[&close_history::DEF, &month_close::DEF];
