@@ -43,9 +43,12 @@ pub async fn authenticate_mcp(
 }
 
 pub fn bearer_token(headers: &HeaderMap) -> Option<&str> {
-    let raw = headers.get(header::AUTHORIZATION)?.to_str().ok()?;
-    let trimmed = raw.trim();
-    let token = trimmed.strip_prefix("Bearer ")?.trim();
+    let raw = headers.get(header::AUTHORIZATION)?.to_str().ok()?.trim();
+    let (scheme, rest) = raw.split_once(char::is_whitespace)?;
+    if !scheme.eq_ignore_ascii_case("bearer") {
+        return None;
+    }
+    let token = rest.trim();
     (!token.is_empty()).then_some(token)
 }
 
@@ -87,6 +90,44 @@ pub fn caller_holds_all(
     Ok(true)
 }
 
+pub fn caller_holds_any(
+    db: &Db,
+    client: &AuthenticatedApiClient,
+    any_of: &[Permission],
+    office_id: Option<&str>,
+) -> Result<bool, DbError> {
+    if commands::sign_in(db, &client.acting_user_id).is_err() {
+        return Ok(false);
+    }
+    let effective_office = match (client.office_id.as_deref(), office_id) {
+        (Some(bound), Some(requested)) if bound != requested => return Ok(false),
+        (Some(bound), _) => Some(bound),
+        (None, requested) => requested,
+    };
+    for &permission in any_of {
+        if !client.allows(permission, effective_office) {
+            continue;
+        }
+        let target_office = if permission.is_practice_wide() {
+            None
+        } else {
+            effective_office
+        };
+        let allowed = permissions::permits(
+            db,
+            &client.acting_user_id,
+            &Access {
+                permission,
+                office_id: target_office,
+            },
+        )?;
+        if allowed {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 pub async fn log_mcp_call(
     app: &AppState,
     client_id: String,
@@ -105,6 +146,7 @@ pub async fn log_mcp_call(
 fn unauthorized() -> Response {
     (
         StatusCode::UNAUTHORIZED,
+        [(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"))],
         Json(json!({ "error": "unauthorized" })),
     )
         .into_response()

@@ -1,8 +1,20 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-pub const MCP_PROTOCOL_VERSION: &str = "2025-03-26";
+pub const MCP_PROTOCOL_VERSION: &str = "2025-06-18";
+pub const SUPPORTED_PROTOCOL_VERSIONS: &[&str] = &["2025-06-18", "2025-03-26"];
 pub const JSONRPC_VERSION: &str = "2.0";
+
+pub fn negotiate_protocol_version(requested: Option<&str>) -> &'static str {
+    if let Some(req) = requested {
+        for &supported in SUPPORTED_PROTOCOL_VERSIONS {
+            if supported == req {
+                return supported;
+            }
+        }
+    }
+    MCP_PROTOCOL_VERSION
+}
 
 pub const CODE_INVALID_REQUEST: i32 = -32600;
 pub const CODE_METHOD_NOT_FOUND: i32 = -32601;
@@ -87,6 +99,8 @@ pub struct InitializeParams {
     pub capabilities: Option<Value>,
     #[serde(rename = "clientInfo", default)]
     pub client_info: Option<Value>,
+    #[serde(rename = "_meta", default)]
+    pub meta: Option<Value>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -95,6 +109,26 @@ pub struct ToolsCallParams {
     pub name: String,
     #[serde(default)]
     pub arguments: Value,
+    #[serde(rename = "_meta", default)]
+    pub meta: Option<Value>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PromptsGetParams {
+    pub name: String,
+    #[serde(default)]
+    pub arguments: Option<serde_json::Map<String, Value>>,
+    #[serde(rename = "_meta", default)]
+    pub meta: Option<Value>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ResourcesReadParams {
+    pub uri: String,
+    #[serde(rename = "_meta", default)]
+    pub meta: Option<Value>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -105,6 +139,8 @@ pub struct McpToolAnnotations {
     pub destructive_hint: bool,
     #[serde(rename = "idempotentHint")]
     pub idempotent_hint: bool,
+    #[serde(rename = "openWorldHint")]
+    pub open_world_hint: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -114,6 +150,62 @@ pub struct McpToolSpec {
     #[serde(rename = "inputSchema")]
     pub input_schema: Value,
     pub annotations: McpToolAnnotations,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PromptArgument {
+    pub name: &'static str,
+    pub description: &'static str,
+    pub required: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PromptSpec {
+    pub name: &'static str,
+    pub description: &'static str,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub arguments: Vec<PromptArgument>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "type")]
+pub enum PromptContent {
+    #[serde(rename = "text")]
+    Text { text: String },
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PromptMessage {
+    pub role: &'static str,
+    pub content: PromptContent,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PromptGetResult {
+    pub description: String,
+    pub messages: Vec<PromptMessage>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ResourceSpec {
+    pub uri: &'static str,
+    pub name: &'static str,
+    pub description: &'static str,
+    #[serde(rename = "mimeType")]
+    pub mime_type: &'static str,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ResourceContents {
+    pub uri: String,
+    #[serde(rename = "mimeType")]
+    pub mime_type: &'static str,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ResourceReadResult {
+    pub contents: Vec<ResourceContents>,
 }
 
 pub fn tool_result_json(value: &Value) -> Value {

@@ -34,6 +34,7 @@
     acceptWaitlistOffer,
     createApiClient,
     listApiClients,
+    readTlsStatus,
     listIntegrations,
     readDiagnosticsSnapshot,
     readOutboundMessagingPause,
@@ -364,7 +365,7 @@
   } from './lib/chart/quickButtons';
   import { chartRoleProfile } from './lib/chart/railOrder';
   import PerioHistoryCard from './lib/PerioHistoryCard.svelte';
-  import { runCreateApiClient } from './lib/menu/integrations';
+  import { runCreateAiAssistantClient, runCreateApiClient } from './lib/menu/integrations';
   import { IdleLockStopped, idleLockToast, runSetIdleLock } from './lib/menu/idleLock';
   import { OfficeBillingStopped, officeBillingToast, runSetOfficeBilling } from './lib/menu/officeBilling';
   import { AnalyticsGoalsStopped, analyticsGoalsToast, runSetAnalyticsGoals } from './lib/menu/analytics';
@@ -388,7 +389,7 @@
   import { TaskFlowStopped } from './lib/menu/tasks';
   import { failureText } from './lib/failureText';
   import { needsPermission } from './lib/labels';
-  import type { ApiClientPayload, AppointmentPayload, BatchActionSpecPayload, BreakglassReviewPayload, CreatedApiClientPayload, DaySheetPayload, FamilyStatementPayload, GlobalAutomationStatusPayload, IntegrationPayload, LedgerPayload, ModeKind, MorningHuddlePayload, OfficePayload, OutboundMessagingStatusPayload, PatientClaimsPayload, PatientFormsPayload, PatientReliabilityPayload, PerioExamVersionsPayload, PracticeExportPayload, PracticeScorecardPayload, RecordBundlePayload, ReportIndexEntryPayload, RegistrationPayload, RulePackImportPreviewPayload, RulePackImportResultPayload, SavedWorklistPayload, SessionPayload, StaffTaskPayload, TakePaymentRequest, WaitlistBoardPayload, WaitlistEntryPayload, WaitlistOfferPayload, WebIntakeRequestPayload, WorkflowAlertPayload, WorkflowApprovalPayload, WorkflowRulePayload, WorkflowRuleVersionPayload, WorkflowRunPayload, WorklistBatchTargetPayload } from './lib/api/types';
+  import type { ApiClientPayload, AppointmentPayload, BatchActionSpecPayload, BreakglassReviewPayload, CreatedApiClientPayload, DaySheetPayload, FamilyStatementPayload, GlobalAutomationStatusPayload, IntegrationPayload, LedgerPayload, ModeKind, MorningHuddlePayload, OfficePayload, OutboundMessagingStatusPayload, PatientClaimsPayload, PatientFormsPayload, PatientReliabilityPayload, PerioExamVersionsPayload, PracticeExportPayload, PracticeScorecardPayload, RecordBundlePayload, ReportIndexEntryPayload, RegistrationPayload, RulePackImportPreviewPayload, RulePackImportResultPayload, SavedWorklistPayload, SessionPayload, StaffTaskPayload, TakePaymentRequest, TlsStatusPayload, WaitlistBoardPayload, WaitlistEntryPayload, WaitlistOfferPayload, WebIntakeRequestPayload, WorkflowAlertPayload, WorkflowApprovalPayload, WorkflowRulePayload, WorkflowRuleVersionPayload, WorkflowRunPayload, WorklistBatchTargetPayload } from './lib/api/types';
   import { watchIdle, type IdleWatcher } from './lib/idle';
   import LockScreen from './lib/LockScreen.svelte';
   import { clockSkewNotice, displayName, onServerNoted, serverNow, shiftDate, todayIn } from './lib/time';
@@ -1625,6 +1626,7 @@
 
   type ApiClientsView = {
     clients: ApiClientPayload[];
+    tls: TlsStatusPayload | null;
     highlightedId: string | null;
     created: CreatedApiClientPayload | null;
   };
@@ -4034,13 +4036,17 @@
     stepApiClients({ type: 'open' });
     const token = apiClientsCard.token;
     try {
-      const clients = await listApiClients();
+      const [clients, tls] = await Promise.all([
+        listApiClients(),
+        readTlsStatus().catch(() => null),
+      ]);
       if (!isLive(apiClientsCard, token)) return;
       stepApiClients({
         type: 'loaded',
         token,
         view: {
           clients,
+          tls,
           highlightedId: defaultApiClientHighlight(clients, null),
           created: null,
         },
@@ -4065,6 +4071,7 @@
         token,
         view: {
           clients,
+          tls: shown.tls,
           highlightedId: created?.id ?? defaultApiClientHighlight(clients, shown.highlightedId),
           created: created ?? shown.created,
         },
@@ -4115,6 +4122,22 @@
     }
   }
 
+  async function startCreateAiAssistant(): Promise<void> {
+    if (apiClientsView === null || !canPost(apiClientsCard)) return;
+    registrationToast = null;
+    try {
+      const created = await runCreateAiAssistantClient({
+        menu: shell,
+        create: createApiClient,
+        newKey: newIdempotencyKey,
+      });
+      showRegistrationToast(`Created AI assistant ${created.name}`);
+      await refreshApiClients(created);
+    } catch (error) {
+      reportFailure(error);
+    }
+  }
+
   async function revokeSelectedApiClient(client: ApiClientPayload): Promise<void> {
     const shown = apiClientsView;
     if (shown === null || client.revoked_at !== null) return;
@@ -4134,6 +4157,7 @@
         token,
         view: {
           clients,
+          tls: shown.tls,
           highlightedId: defaultApiClientHighlight(clients, shown.highlightedId),
           created: shown.created?.id === client.id ? null : shown.created,
         },
@@ -5190,9 +5214,9 @@
   }
 
   function holdKeysForApiClients(event: KeyboardEvent): void {
+    if (event.isComposing || event.altKey || event.metaKey || event.ctrlKey) return;
     event.preventDefault();
     event.stopPropagation();
-    if (event.isComposing || event.altKey || event.metaKey || event.ctrlKey) return;
     if (event.key === 'Escape') {
       if (!isPosting(apiClientsCard)) closeApiClients();
     } else if (isPosting(apiClientsCard)) return;
@@ -5200,6 +5224,7 @@
     else if (event.key === 'k' || event.key === 'ArrowUp') moveApiClientHighlight(-1);
     else if (event.key === '?') shell.summon('help');
     else if (!canPost(apiClientsCard)) return;
+    else if (event.key === 'a') void startCreateAiAssistant();
     else if (event.key === 'n') void startCreateApiClient();
     else if (event.key === 'x') {
       const client = highlightedApiClient();
@@ -6068,6 +6093,7 @@
 {#if apiClientsView !== null}
   <ApiClientsCard
     clients={apiClientsView.clients}
+    tls={apiClientsView.tls}
     highlightedId={apiClientsView.highlightedId}
     created={apiClientsView.created}
     onclose={() => {
@@ -6075,6 +6101,7 @@
     }}
     onhighlight={highlightApiClient}
     oncreate={() => void startCreateApiClient()}
+    oncreateai={() => void startCreateAiAssistant()}
     onrevoke={(client) => void revokeSelectedApiClient(client)}
   />
 {/if}

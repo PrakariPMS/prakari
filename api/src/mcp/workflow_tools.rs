@@ -19,6 +19,7 @@ fn read_annotations() -> McpToolAnnotations {
         read_only_hint: true,
         destructive_hint: false,
         idempotent_hint: true,
+        open_world_hint: false,
     }
 }
 
@@ -27,6 +28,7 @@ fn write_annotations() -> McpToolAnnotations {
         read_only_hint: false,
         destructive_hint: false,
         idempotent_hint: true,
+        open_world_hint: false,
     }
 }
 

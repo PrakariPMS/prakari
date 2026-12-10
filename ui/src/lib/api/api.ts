@@ -65,6 +65,7 @@ import type {
   ApiClientRevokedPayload,
   CreateApiClientRequest,
   CreatedApiClientPayload,
+  TlsStatusPayload,
   IntegrationActionRequest,
   IntegrationPayload,
   IntegrationRerunPayload,
@@ -2065,6 +2066,10 @@ export function declineWebIntakeRequest(
       body: JSON.stringify(body),
     },
   );
+}
+
+export function readTlsStatus(): Promise<TlsStatusPayload> {
+  return request<TlsStatusPayload>('/api/tls/status');
 }
 
 export function listApiClients(): Promise<ApiClientPayload[]> {

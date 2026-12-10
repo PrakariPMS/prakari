@@ -133,6 +133,7 @@ pub struct OpenClaim {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LabCaseDelivery {
     pub lab_case_id: String,
+    pub office_id: String,
     pub chart_id: String,
     pub appointment_id: Option<String>,
     pub delivery_starts_local: Option<String>,
@@ -572,24 +573,21 @@ fn lab_case_rows(db: &Db, held: &BTreeSet<String>) -> rusqlite::Result<Vec<LabCa
     let deliveries = statement
         .query_map([], |row| {
             let office_id: String = row.get(5)?;
-            Ok((
+            Ok(LabCaseDelivery {
+                lab_case_id: row.get(0)?,
                 office_id,
-                LabCaseDelivery {
-                    lab_case_id: row.get(0)?,
-                    chart_id: row.get(1)?,
-                    appointment_id: row.get(2)?,
-                    delivery_starts_local: row.get(3)?,
-                    appointment_status: row.get(4)?,
-                    due_on: row.get::<_, SqlDate>(6)?.0,
-                    stage: row.get(7)?,
-                },
-            ))
+                chart_id: row.get(1)?,
+                appointment_id: row.get(2)?,
+                delivery_starts_local: row.get(3)?,
+                appointment_status: row.get(4)?,
+                due_on: row.get::<_, SqlDate>(6)?.0,
+                stage: row.get(7)?,
+            })
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(deliveries
         .into_iter()
-        .filter(|(office_id, _)| held.contains(office_id))
-        .map(|(_, delivery)| delivery)
+        .filter(|delivery| held.contains(&delivery.office_id))
         .collect())
 }
 

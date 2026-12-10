@@ -36,7 +36,8 @@ docs/
   interchange/v1/    PMS-agnostic interchange bundle v1 JSON Schemas
   data-model.md      Schema and domain invariants
   backup-checklist.md
-  mcp.md             MCP server interface
+  connect-ai-assistant.md  2-minute guide to connecting Claude, Cursor, or local LLMs via MCP
+  mcp.md             MCP server interface specification
   runbooks/          Operations runbooks
 tools/               Complexity checker, LAN TLS DNS Worker reference, Litestream unit
 scripts/             Test gate, scenario checker, and lifecycle verifier

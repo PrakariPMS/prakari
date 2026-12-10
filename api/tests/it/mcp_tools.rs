@@ -16,12 +16,22 @@ use prakari::permissions::Permission;
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
-async fn call_tool(app: &Router, token: &str, name: &str, arguments: Value) -> Value {
-    let req = Request::builder()
+async fn call_tool_with_session(
+    app: &Router,
+    token: &str,
+    session_id: Option<&str>,
+    name: &str,
+    arguments: Value,
+) -> Value {
+    let mut builder = Request::builder()
         .method(Method::POST)
         .uri("/mcp")
         .header(header::CONTENT_TYPE, "application/json")
-        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .header(header::AUTHORIZATION, format!("Bearer {token}"));
+    if let Some(sid) = session_id {
+        builder = builder.header("mcp-session-id", sid);
+    }
+    let req = builder
         .body(Body::from(
             json!({
                 "jsonrpc": "2.0",
@@ -39,6 +49,37 @@ async fn call_tool(app: &Router, token: &str, name: &str, arguments: Value) -> V
     assert_eq!(response.status(), StatusCode::OK);
     let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
     serde_json::from_slice(&body).unwrap()
+}
+
+async fn call_tool(app: &Router, token: &str, name: &str, arguments: Value) -> Value {
+    call_tool_with_session(app, token, None, name, arguments).await
+}
+
+async fn init_session(app: &Router, token: &str) -> String {
+    let req = Request::builder()
+        .method(Method::POST)
+        .uri("/mcp")
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .body(Body::from(
+            json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": { "protocolVersion": "2025-06-18" }
+            })
+            .to_string(),
+        ))
+        .unwrap();
+    let response = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    response
+        .headers()
+        .get("mcp-session-id")
+        .expect("Mcp-Session-Id header")
+        .to_str()
+        .unwrap()
+        .to_string()
 }
 
 async fn seed_full_mcp_token(
@@ -301,13 +342,54 @@ async fn mcp_read_and_write_tools_enforce_idempotency_sandbox_consent_masking_an
             .unwrap();
     assert!(masked_member.starts_with("****"));
 
-    let summary_full = call_tool(
+    // Stateless call defaults to HIPAA-sanitized even with phi.export
+    let summary_full_sanitized = call_tool(
         &app,
         &full_token,
         "get_patient_summary",
         json!({ "patient_id": patient_id }),
     )
     .await;
+    assert_eq!(
+        summary_full_sanitized["result"]["structuredContent"]["phi_disclosure_mode"],
+        json!("sanitized")
+    );
+    assert_eq!(
+        summary_full_sanitized["result"]["structuredContent"]["identifiers_masked"],
+        json!(true)
+    );
+
+    // Elevating the session to full reveals unmasked identifiers for phi.export holders
+    let session_id = init_session(&app, &full_token).await;
+    let elevated = call_tool_with_session(
+        &app,
+        &full_token,
+        Some(&session_id),
+        "set_session_phi_mode",
+        json!({
+            "mode": "full",
+            "confirmed_by_doctor": true,
+            "reason": "Doctor chart review"
+        }),
+    )
+    .await;
+    assert!(
+        elevated.get("error").is_none(),
+        "elevate failed: {elevated}"
+    );
+
+    let summary_full = call_tool_with_session(
+        &app,
+        &full_token,
+        Some(&session_id),
+        "get_patient_summary",
+        json!({ "patient_id": patient_id }),
+    )
+    .await;
+    assert_eq!(
+        summary_full["result"]["structuredContent"]["phi_disclosure_mode"],
+        json!("full")
+    );
     assert_eq!(
         summary_full["result"]["structuredContent"]["identifiers_masked"],
         json!(false)

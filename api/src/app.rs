@@ -245,6 +245,7 @@ pub struct AppState {
     peer_override: Option<PeerOverride>,
     tls: Option<TlsRuntime>,
     hosted_replication: Option<HostedReplicationMonitor>,
+    pub(crate) mcp_sessions: crate::mcp::session::McpSessionStore,
     started_at: std::time::Instant,
 }
 
@@ -265,6 +266,7 @@ impl AppState {
             peer_override: None,
             tls: None,
             hosted_replication: None,
+            mcp_sessions: crate::mcp::session::McpSessionStore::new(),
             started_at: std::time::Instant::now(),
         }
     }
@@ -293,6 +295,10 @@ impl AppState {
         &self.store
     }
 
+    pub fn mcp_sessions(&self) -> &crate::mcp::session::McpSessionStore {
+        &self.mcp_sessions
+    }
+
     pub fn metrics_snapshot(&self) -> Vec<crate::metrics::RouteMetricsSnapshot> {
         self.store.metrics_snapshot()
     }
@@ -311,7 +317,10 @@ impl AppState {
 }
 
 pub fn router(state: AppState, ui_directory: Option<PathBuf>) -> Router {
-    let root = Router::new().route("/mcp", post(crate::mcp::handle_mcp));
+    let root = Router::new().route(
+        "/mcp",
+        post(crate::mcp::handle_mcp).delete(crate::mcp::handle_mcp_delete),
+    );
     let api = Router::new()
         .route("/mode", get(read_mode))
         .route("/tls/status", get(read_tls_status))

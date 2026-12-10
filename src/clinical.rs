@@ -1,16 +1,24 @@
+use std::collections::BTreeSet;
+
 use chrono::{NaiveDate, NaiveDateTime};
+use prakari_rules::patient_record_lifecycle::ACTIVE_RECORD_STATE;
 use rusqlite::{OptionalExtension, params};
 
 use crate::chart_events::{self, NewEvent, StreamType};
 use crate::chart_state;
 use crate::code_anatomy::{self, CodeAnatomyWarning};
 use crate::commands::{self, Command, CommandError, CommandRequest, ReadTarget, Reader};
+use crate::dates::SqlDate;
 use crate::db::Db;
 use crate::domain_events::{self, DomainEventType, NewDomainEvent};
 use crate::fee_catalog::{chosen_fee_cents_on, chosen_fee_schedule};
-use crate::finding_types::{AlloyGrade, FindingScope, FindingType, Material, MissingReason};
+use crate::finding_types::{
+    AlloyGrade, ChartState, FindingScope, FindingType, Material, MissingReason,
+};
 use crate::ids::new_ulid;
 use crate::local_time::ZoneError;
+use crate::patients::display_name;
+use crate::perio::exam_lifecycle::ExamState;
 use crate::permissions::{Access, Permission};
 use crate::plans::{self, plan_item_chart, plan_item_material, require_plan_item_completion};
 use crate::procedure_codes;
@@ -1233,4 +1241,268 @@ fn require_entry_date(date: NaiveDate) -> Result<(), ClinicalError> {
     } else {
         Ok(())
     }
+}
+
+const LIST_CLINICAL_FINDINGS: &str = "list_clinical_findings";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClinicalFindingsQuery<'a> {
+    pub from: NaiveDate,
+    pub to: NaiveDate,
+    pub office_id: Option<&'a str>,
+    pub finding_type: Option<FindingType>,
+    pub conditions_only: bool,
+    pub include_perio_diagnoses: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClinicalFindingRecord {
+    pub id: String,
+    pub source: &'static str,
+    pub chart_id: String,
+    pub patient_id: String,
+    pub patient_name: String,
+    pub office_id: String,
+    pub observed_on: NaiveDate,
+    pub finding_type: String,
+    pub label: Option<String>,
+    pub status: String,
+    pub tooth: Option<String>,
+    pub surfaces: Option<String>,
+    pub region_kind: Option<String>,
+    pub region: Option<String>,
+}
+
+pub fn list_clinical_findings(
+    db: &Db,
+    reader: &Reader,
+    query: &ClinicalFindingsQuery,
+) -> Result<Vec<ClinicalFindingRecord>, CommandError> {
+    let target = match query.office_id {
+        Some(office_id) => ReadTarget::Scope {
+            table: "office",
+            id: office_id,
+        },
+        None => ReadTarget::Query,
+    };
+    commands::read_at_held_offices(
+        db,
+        reader,
+        LIST_CLINICAL_FINDINGS,
+        Access {
+            permission: Permission::ChartView,
+            office_id: query.office_id,
+        },
+        target,
+        |db, held| load_clinical_findings(db, reader.user_id, query, held),
+    )
+}
+
+fn load_clinical_findings(
+    db: &Db,
+    user_id: &str,
+    query: &ClinicalFindingsQuery,
+    held: &BTreeSet<String>,
+) -> Result<Vec<ClinicalFindingRecord>, rusqlite::Error> {
+    let mut records = Vec::new();
+    let mut finding_stmt = db.conn().prepare(
+        "SELECT f.id, f.chart_id, p.id, per.first_name, per.last_name, p.home_office_id, \
+                f.observed_on, f.finding_type, f.label, f.status, \
+                t.tooth, t.surfaces, t.region_kind, t.region \
+         FROM finding f \
+         JOIN chart c ON c.id = f.chart_id AND c.role = 'office' \
+         JOIN patient p ON p.id = c.patient_id AND p.record_state = ?4 \
+         JOIN person per ON per.id = p.person_id AND per.record_state = ?4 \
+         LEFT JOIN anatomical_target t ON t.finding_id = f.id \
+         WHERE f.status <> ?1 \
+           AND f.observed_on >= ?2 \
+           AND f.observed_on <= ?3 \
+         ORDER BY f.observed_on DESC, f.recorded_at DESC, f.id",
+    )?;
+    let finding_rows = finding_stmt.query_map(
+        params![
+            FindingState::EnteredInError.as_str(),
+            SqlDate(query.from),
+            SqlDate(query.to),
+            ACTIVE_RECORD_STATE,
+        ],
+        |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, String>(5)?,
+                row.get::<_, SqlDate>(6)?.0,
+                row.get::<_, String>(7)?,
+                row.get::<_, Option<String>>(8)?,
+                row.get::<_, String>(9)?,
+                row.get::<_, Option<String>>(10)?,
+                row.get::<_, Option<String>>(11)?,
+                row.get::<_, Option<String>>(12)?,
+                row.get::<_, Option<String>>(13)?,
+            ))
+        },
+    )?;
+    for row in finding_rows {
+        let (
+            id,
+            chart_id,
+            patient_id,
+            first_name,
+            last_name,
+            office_id,
+            observed_on,
+            finding_type,
+            label,
+            status,
+            tooth,
+            surfaces,
+            region_kind,
+            region,
+        ) = row?;
+        if !held.contains(&office_id) {
+            continue;
+        }
+        if query.office_id.is_some_and(|o| o != office_id) {
+            continue;
+        }
+        let parsed_type = FindingType::parse(&finding_type);
+        if let Some(filter_type) = query.finding_type
+            && parsed_type != Some(filter_type)
+        {
+            continue;
+        }
+        if query.conditions_only
+            && query.finding_type.is_none()
+            && !parsed_type.is_some_and(|ft| ft.chart_state() == ChartState::Condition)
+        {
+            continue;
+        }
+        records.push(ClinicalFindingRecord {
+            id,
+            source: "finding",
+            chart_id,
+            patient_id,
+            patient_name: display_name(&first_name, &last_name),
+            office_id,
+            observed_on,
+            finding_type,
+            label,
+            status,
+            tooth,
+            surfaces,
+            region_kind,
+            region,
+        });
+    }
+
+    if query.include_perio_diagnoses && query.finding_type.is_none() {
+        let mut perio_stmt = db.conn().prepare(
+            "SELECT e.id, e.chart_id, p.id, per.first_name, per.last_name, p.home_office_id, \
+                    e.exam_on, e.stage, e.grade, e.status \
+             FROM perio_exam e \
+             JOIN chart c ON c.id = e.chart_id AND c.role = 'office' \
+             JOIN patient p ON p.id = c.patient_id AND p.record_state = ?4 \
+             JOIN person per ON per.id = p.person_id AND per.record_state = ?4 \
+             WHERE e.status <> ?1 \
+               AND e.stage IS NOT NULL \
+               AND e.exam_on >= ?2 \
+               AND e.exam_on <= ?3 \
+             ORDER BY e.exam_on DESC, e.recorded_at DESC, e.id",
+        )?;
+        let perio_rows = perio_stmt.query_map(
+            params![
+                ExamState::ENTERED_IN_ERROR,
+                SqlDate(query.from),
+                SqlDate(query.to),
+                ACTIVE_RECORD_STATE,
+            ],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, String>(4)?,
+                    row.get::<_, String>(5)?,
+                    row.get::<_, SqlDate>(6)?.0,
+                    row.get::<_, i64>(7)?,
+                    row.get::<_, Option<String>>(8)?,
+                    row.get::<_, String>(9)?,
+                ))
+            },
+        )?;
+        for row in perio_rows {
+            let (
+                id,
+                chart_id,
+                patient_id,
+                first_name,
+                last_name,
+                office_id,
+                observed_on,
+                stage,
+                grade,
+                status,
+            ) = row?;
+            if !held.contains(&office_id) {
+                continue;
+            }
+            if query.office_id.is_some_and(|o| o != office_id) {
+                continue;
+            }
+            let numeral = match stage {
+                1 => "I",
+                2 => "II",
+                3 => "III",
+                4 => "IV",
+                _ => "?",
+            };
+            let stage_label = match grade.as_deref() {
+                Some(g) => format!("Periodontitis Stage {numeral} Grade {g}"),
+                None => format!("Periodontitis Stage {numeral}"),
+            };
+            records.push(ClinicalFindingRecord {
+                id,
+                source: "perio_diagnosis",
+                chart_id,
+                patient_id,
+                patient_name: display_name(&first_name, &last_name),
+                office_id,
+                observed_on,
+                finding_type: "perio_diagnosis".to_string(),
+                label: Some(stage_label),
+                status,
+                tooth: None,
+                surfaces: None,
+                region_kind: Some("whole_mouth".to_string()),
+                region: None,
+            });
+        }
+    }
+
+    records.sort_by(|left, right| {
+        right
+            .observed_on
+            .cmp(&left.observed_on)
+            .then_with(|| left.id.cmp(&right.id))
+    });
+    for record in &records {
+        let table = if record.source == "perio_diagnosis" {
+            "perio_exam"
+        } else {
+            "finding"
+        };
+        commands::audit_read_once(
+            db,
+            user_id,
+            LIST_CLINICAL_FINDINGS,
+            table,
+            &record.id,
+            &record.patient_id,
+        )?;
+    }
+    Ok(records)
 }

@@ -1596,6 +1596,21 @@ fn read_calls() -> Vec<(&'static str, ReadCall)> {
         ("chart_entries", |books, reader| {
             chart_state::chart_entries(&books.db, reader, &books.chart_id).map(drop)
         }),
+        ("list_clinical_findings", |books, reader| {
+            clinical::list_clinical_findings(
+                &books.db,
+                reader,
+                &clinical::ClinicalFindingsQuery {
+                    from: service_date(),
+                    to: service_date(),
+                    office_id: None,
+                    finding_type: None,
+                    conditions_only: true,
+                    include_perio_diagnoses: true,
+                },
+            )
+            .map(drop)
+        }),
         ("chart_procedure_codes", |books, reader| {
             procedure_codes::chart_procedure_codes(&books.db, reader, &books.chart_id).map(drop)
         }),

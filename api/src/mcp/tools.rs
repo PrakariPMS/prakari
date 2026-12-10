@@ -4,9 +4,9 @@ use prakari::api_clients::AuthenticatedApiClient;
 use prakari::chart_summary;
 use prakari::claims;
 use prakari::commands::{CommandError, CommandRequest, Reader};
-use prakari::dates::{SqlDate, parse_date};
+use prakari::dates::{SqlDate, date_text, local_datetime_text, parse_date};
 use prakari::day_book::DayBookError;
-use prakari::db::Db;
+use prakari::db::{Db, DbError};
 use prakari::estimates;
 use prakari::exceptions::{self, DailyExceptionsFilter, ExceptionKind, ExceptionSeverity};
 use prakari::lists;
@@ -26,12 +26,18 @@ use prakari::tasks::{self, NewStaffTask, TaskEntityKind, TaskPriority};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::mcp::auth::caller_holds_all;
+use crate::mcp::auth::{caller_holds_all, caller_holds_any};
+use crate::mcp::practice_tools;
 use crate::mcp::protocol::{
     CODE_CONFLICT, CODE_DOMAIN_REFUSAL, CODE_FORBIDDEN, CODE_INTERNAL_ERROR, CODE_INVALID_PARAMS,
     JsonRpcResponse, McpToolAnnotations, McpToolSpec,
 };
+use crate::mcp::session::{
+    McpSessionContext, PhiDisclosureMode, attach_phi_metadata, format_name_for_mode,
+    mask_birth_date, mask_chart_number, mask_identifier, sanitize_phi_value,
+};
 use crate::payload::{MorningHuddlePayload, PracticeScorecardPayload};
+use crate::store::Store;
 
 pub struct RegisteredTool {
     pub spec: McpToolSpec,
@@ -76,20 +82,37 @@ impl ToolCallError {
     }
 }
 
-fn read_annotations() -> McpToolAnnotations {
+pub(crate) fn read_annotations() -> McpToolAnnotations {
     McpToolAnnotations {
         read_only_hint: true,
         destructive_hint: false,
         idempotent_hint: true,
+        open_world_hint: false,
     }
 }
 
-fn write_annotations() -> McpToolAnnotations {
+pub(crate) fn write_annotations() -> McpToolAnnotations {
     McpToolAnnotations {
         read_only_hint: false,
         destructive_hint: false,
         idempotent_hint: true,
+        open_world_hint: false,
     }
+}
+
+pub fn is_tool_visible(
+    db: &Db,
+    client: &AuthenticatedApiClient,
+    tool: &RegisteredTool,
+) -> Result<bool, DbError> {
+    if client.sandbox && tool.writes {
+        return Ok(false);
+    }
+    if !tool.required.is_empty() && !caller_holds_all(db, client, tool.required, None)? {
+        return Ok(false);
+    }
+    let any_perms = practice_tools::practice_tool_any_permissions(tool.spec.name);
+    Ok(any_perms.is_empty() || caller_holds_any(db, client, any_perms, None)?)
 }
 
 pub fn registered_tools() -> Vec<RegisteredTool> {
@@ -113,18 +136,21 @@ pub fn registered_tools() -> Vec<RegisteredTool> {
         RegisteredTool {
             spec: McpToolSpec {
                 name: "find_unscheduled_treatment",
-                description: "List patients with open unscheduled treatment plan items.",
+                description: "List patients with open accepted unscheduled treatment plan items, with optional provider, procedure code, and age filters. Patient names are redacted without patient.view.",
                 input_schema: json!({
                     "type": "object",
                     "additionalProperties": false,
                     "properties": {
                         "office_id": { "type": "string" },
+                        "provider_id": { "type": "string" },
+                        "procedure_code_id": { "type": "string" },
+                        "min_days": { "type": "integer", "minimum": 0, "maximum": 3650 },
                         "limit": { "type": "integer", "minimum": 1, "maximum": 200 }
                     }
                 }),
                 annotations: read_annotations(),
             },
-            required: &[Permission::ChartView],
+            required: &[Permission::ReportProduction],
             writes: false,
         },
         RegisteredTool {
@@ -341,7 +367,7 @@ pub fn registered_tools() -> Vec<RegisteredTool> {
                     "properties": {
                         "idempotency_key": { "type": "string" },
                         "patient_id": { "type": "string" },
-                        "purpose": { "type": "string", "enum": ["recall", "treatment"] },
+                        "purpose": { "type": "string", "enum": ["recall", "treatment", "reactivation"] },
                         "outcome": { "type": "string", "enum": ["will_call", "left_message", "no_answer", "declined", "booked"] }
                     }
                 }),
@@ -412,6 +438,7 @@ pub fn registered_tools() -> Vec<RegisteredTool> {
             writes: true,
         },
     ];
+    tools.extend(practice_tools::registered_practice_tools());
     tools.extend(crate::mcp::workflow_tools::registered_workflow_tools());
     tools
 }
@@ -428,6 +455,12 @@ struct FindRecallCandidatesArgs {
 struct FindUnscheduledTreatmentArgs {
     #[serde(default)]
     office_id: Option<String>,
+    #[serde(default)]
+    provider_id: Option<String>,
+    #[serde(default)]
+    procedure_code_id: Option<String>,
+    #[serde(default)]
+    min_days: Option<u32>,
     #[serde(default)]
     limit: Option<usize>,
 }
@@ -580,9 +613,49 @@ struct PatientAdjustmentArgs {
     reason: String,
 }
 
+pub async fn execute_tool_async(
+    store: &Store,
+    client: AuthenticatedApiClient,
+    session: McpSessionContext,
+    tool_name: String,
+    arguments: Value,
+) -> Result<Value, ToolCallError> {
+    let args_value = if arguments.is_null() {
+        json!({})
+    } else {
+        arguments
+    };
+    if let Some(res) = practice_tools::execute_practice_tool_async(
+        store,
+        client.clone(),
+        &session,
+        &tool_name,
+        args_value.clone(),
+    )
+    .await
+    {
+        return res;
+    }
+    store
+        .call(move |db| execute_tool_with_session(db, &client, &session, &tool_name, args_value))
+        .await
+        .map_err(|_| ToolCallError::Internal("Store stopped.".to_string()))?
+}
+
 pub fn execute_tool(
     db: &Db,
     client: &AuthenticatedApiClient,
+    tool_name: &str,
+    arguments: Value,
+) -> Result<Value, ToolCallError> {
+    let session = McpSessionContext::stateless();
+    execute_tool_with_session(db, client, &session, tool_name, arguments)
+}
+
+pub fn execute_tool_with_session(
+    db: &Db,
+    client: &AuthenticatedApiClient,
+    session: &McpSessionContext,
     tool_name: &str,
     arguments: Value,
 ) -> Result<Value, ToolCallError> {
@@ -591,15 +664,22 @@ pub fn execute_tool(
     } else {
         arguments
     };
+    let mode = session.mode;
     match tool_name {
-        "find_recall_candidates" => run_find_recall_candidates(db, client, args_value),
-        "find_unscheduled_treatment" => run_find_unscheduled_treatment(db, client, args_value),
-        "get_claim_followup_context" => run_get_claim_followup_context(db, client, args_value),
-        "get_patient_summary" => run_get_patient_summary(db, client, args_value),
-        "calculate_treatment_estimate" => run_calculate_treatment_estimate(db, client, args_value),
+        "find_recall_candidates" => run_find_recall_candidates(db, client, mode, args_value),
+        "find_unscheduled_treatment" => {
+            run_find_unscheduled_treatment(db, client, mode, args_value)
+        }
+        "get_claim_followup_context" => {
+            run_get_claim_followup_context(db, client, mode, args_value)
+        }
+        "get_patient_summary" => run_get_patient_summary(db, client, mode, args_value),
+        "calculate_treatment_estimate" => {
+            run_calculate_treatment_estimate(db, client, mode, args_value)
+        }
         "find_openings" => run_find_openings(db, client, args_value),
-        "list_daily_exceptions" => run_list_daily_exceptions(db, client, args_value),
-        "get_morning_huddle" => run_get_morning_huddle(db, client, args_value),
+        "list_daily_exceptions" => run_list_daily_exceptions(db, client, mode, args_value),
+        "get_morning_huddle" => run_get_morning_huddle(db, client, mode, args_value),
         "get_practice_scorecard" => run_get_practice_scorecard(db, client, args_value),
         "reserve_appointment" => run_reserve_appointment(db, client, args_value),
         "queue_patient_message" => run_queue_patient_message(db, client, args_value),
@@ -609,6 +689,15 @@ pub fn execute_tool(
         "create_sales_tax_adjustment" => run_patient_adjustment(db, client, args_value, true),
         "create_discount_plan_adjustment" => run_patient_adjustment(db, client, args_value, false),
         other => {
+            if let Some(res) = practice_tools::execute_practice_tool(
+                db,
+                client,
+                session,
+                other,
+                args_value.clone(),
+            ) {
+                return res;
+            }
             if let Some(res) =
                 crate::mcp::workflow_tools::execute_workflow_tool(db, client, other, args_value)
             {
@@ -621,7 +710,7 @@ pub fn execute_tool(
     }
 }
 
-fn require_gate(
+pub(crate) fn require_gate(
     db: &Db,
     client: &AuthenticatedApiClient,
     required: &[Permission],
@@ -657,21 +746,25 @@ fn request_hash_of<T: Serialize>(tool_name: &str, value: &T) -> Result<String, T
     Ok(sha256_hex(format!("{tool_name}:{serialized}").as_bytes()))
 }
 
-fn parse_args<T: for<'de> Deserialize<'de>>(
+pub(crate) fn parse_args<T: for<'de> Deserialize<'de>>(
     tool_name: &str,
     value: Value,
 ) -> Result<T, ToolCallError> {
-    serde_json::from_value(value)
-        .map_err(|_| ToolCallError::InvalidParams(format!("Invalid arguments for {tool_name}.")))
+    serde_json::from_value(value).map_err(|err| {
+        ToolCallError::InvalidParams(format!("Invalid arguments for {tool_name}: {err}"))
+    })
 }
 
 fn run_find_recall_candidates(
     db: &Db,
     client: &AuthenticatedApiClient,
+    mode: PhiDisclosureMode,
     args_value: Value,
 ) -> Result<Value, ToolCallError> {
     let args: FindRecallCandidatesArgs = parse_args("find_recall_candidates", args_value)?;
     require_gate(db, client, &[Permission::ScheduleView], None, false)?;
+    let can_view_patient = caller_holds_all(db, client, &[Permission::PatientView], None)
+        .map_err(|err| ToolCallError::Internal(err.to_string()))?;
     let reader = Reader {
         user_id: &client.acting_user_id,
     };
@@ -681,34 +774,54 @@ fn run_find_recall_candidates(
         .into_iter()
         .take(limit)
         .map(|row| {
-            json!({
-                "chart_id": row.chart_id,
-                "patient_id": row.patient_id,
-                "patient_name": row.patient_name,
+            let mut obj = json!({
                 "due_date": row.due_date.to_string(),
                 "months_overdue": row.months_overdue,
                 "interval_months": row.interval_months,
                 "bookable": row.bookable,
                 "next_visit_withheld": row.next_visit_withheld,
-            })
+            });
+            if can_view_patient {
+                obj["chart_id"] = Value::String(row.chart_id);
+                obj["patient_id"] = Value::String(row.patient_id);
+                obj["patient_name"] = Value::String(format_name_for_mode(&row.patient_name, mode));
+            }
+            obj
         })
         .collect();
-    Ok(json!({ "candidates": candidates }))
+    let mut payload = json!({
+        "candidates": candidates,
+        "phi_redacted": !can_view_patient,
+    });
+    attach_phi_metadata(&mut payload, mode);
+    Ok(payload)
 }
 
 fn run_find_unscheduled_treatment(
     db: &Db,
     client: &AuthenticatedApiClient,
+    mode: PhiDisclosureMode,
     args_value: Value,
 ) -> Result<Value, ToolCallError> {
     let args: FindUnscheduledTreatmentArgs = parse_args("find_unscheduled_treatment", args_value)?;
     let target_office = args.office_id.as_deref().or(client.office_id.as_deref());
-    require_gate(db, client, &[Permission::ChartView], target_office, false)?;
+    require_gate(
+        db,
+        client,
+        &[Permission::ReportProduction],
+        target_office,
+        false,
+    )?;
+    let can_view_patient = caller_holds_all(db, client, &[Permission::PatientView], target_office)
+        .map_err(|err| ToolCallError::Internal(err.to_string()))?;
     let reader = Reader {
         user_id: &client.acting_user_id,
     };
     let req = ReportRequest {
         office_id: target_office.map(ToString::to_string),
+        provider_id: args.provider_id,
+        procedure_code_id: args.procedure_code_id,
+        min_days: args.min_days,
         ..ReportRequest::default()
     };
     let pending = db
@@ -727,37 +840,63 @@ fn run_find_unscheduled_treatment(
             message: format!("{other:?}"),
         },
     })?;
+    let kept_indices: Vec<usize> = report
+        .columns
+        .iter()
+        .enumerate()
+        .filter(|(_, col)| can_view_patient || !col.phi)
+        .map(|(idx, _)| idx)
+        .collect();
+    let columns: Vec<String> = kept_indices
+        .iter()
+        .map(|&idx| report.columns[idx].label.clone())
+        .collect();
     let limit = args.limit.unwrap_or(50).clamp(1, 200);
     let rows: Vec<Value> = report
         .rows
         .into_iter()
         .take(limit)
-        .map(|row| {
-            let cells: Vec<Value> = row
-                .cells
-                .into_iter()
-                .map(|cell| match cell {
-                    Cell::Empty => Value::Null,
-                    Cell::Text(text) => Value::String(text),
-                    Cell::Number(num) => json!(num),
+        .enumerate()
+        .map(|(idx, row)| {
+            let cells: Vec<Value> = kept_indices
+                .iter()
+                .map(|&col_idx| match row.cells.get(col_idx) {
+                    None | Some(Cell::Empty) => Value::Null,
+                    Some(Cell::Text(text)) => {
+                        if report.columns[col_idx].phi && mode.is_sanitized() {
+                            Value::String(format_name_for_mode(text, mode))
+                        } else {
+                            Value::String(text.clone())
+                        }
+                    }
+                    Some(Cell::Number(num)) => json!(num),
                 })
                 .collect();
+            let key = if can_view_patient {
+                row.key
+            } else {
+                format!("row-{}", idx + 1)
+            };
             json!({
-                "key": row.key,
+                "key": key,
                 "cells": cells,
             })
         })
         .collect();
-    Ok(json!({
+    let mut payload = json!({
         "title": report.title,
-        "columns": report.columns.into_iter().map(|col| col.label).collect::<Vec<_>>(),
+        "columns": columns,
         "rows": rows,
-    }))
+        "phi_redacted": !can_view_patient,
+    });
+    attach_phi_metadata(&mut payload, mode);
+    Ok(payload)
 }
 
 fn run_get_claim_followup_context(
     db: &Db,
     client: &AuthenticatedApiClient,
+    mode: PhiDisclosureMode,
     args_value: Value,
 ) -> Result<Value, ToolCallError> {
     let args: GetClaimFollowupContextArgs = parse_args("get_claim_followup_context", args_value)?;
@@ -810,25 +949,19 @@ fn run_get_claim_followup_context(
             })
         })
         .collect();
-    Ok(json!({
+    let mut payload = json!({
         "patient_id": args.patient_id,
         "claims": claims_json,
-    }))
-}
-
-fn mask_identifier(raw: &str) -> String {
-    let chars: Vec<char> = raw.chars().collect();
-    if chars.len() <= 4 {
-        "****".to_string()
-    } else {
-        let tail: String = chars[chars.len() - 4..].iter().collect();
-        format!("****{tail}")
-    }
+    });
+    sanitize_phi_value(&mut payload, mode);
+    attach_phi_metadata(&mut payload, mode);
+    Ok(payload)
 }
 
 fn run_get_patient_summary(
     db: &Db,
     client: &AuthenticatedApiClient,
+    mode: PhiDisclosureMode,
     args_value: Value,
 ) -> Result<Value, ToolCallError> {
     let args: GetPatientSummaryArgs = parse_args("get_patient_summary", args_value)?;
@@ -853,6 +986,7 @@ fn run_get_patient_summary(
     }
     let can_export = caller_holds_all(db, client, &[Permission::PhiExport], None)
         .map_err(|err| ToolCallError::Internal(err.to_string()))?;
+    let reveal_identifiers = can_export && mode == PhiDisclosureMode::Full;
     let can_view_chart = caller_holds_all(
         db,
         client,
@@ -860,8 +994,25 @@ fn run_get_patient_summary(
         Some(&patient.home_office_id),
     )
     .map_err(|err| ToolCallError::Internal(err.to_string()))?;
+    let can_view_schedule = caller_holds_all(
+        db,
+        client,
+        &[Permission::ScheduleView],
+        Some(&patient.home_office_id),
+    )
+    .map_err(|err| ToolCallError::Internal(err.to_string()))?;
+    let can_view_money = caller_holds_all(
+        db,
+        client,
+        &[Permission::MoneyViewLedger],
+        Some(&patient.home_office_id),
+    )
+    .map_err(|err| ToolCallError::Internal(err.to_string()))?;
 
     let mut chart_section = Value::Null;
+    let mut schedule_section = Value::Null;
+    let mut money_section = Value::Null;
+
     if can_view_chart && let Some(chart_id) = patient.chart_id.as_deref() {
         let summary =
             chart_summary::chart_summary(db, &reader, chart_id).map_err(map_command_error)?;
@@ -872,7 +1023,7 @@ fn run_get_patient_summary(
             .into_iter()
             .map(|cov| {
                 let member_id = cov.member_id.map(|mid| {
-                    if can_export {
+                    if reveal_identifiers {
                         mid
                     } else {
                         mask_identifier(&mid)
@@ -886,27 +1037,192 @@ fn run_get_patient_summary(
                 })
             })
             .collect();
+        if can_view_schedule {
+            schedule_section = json!({
+                "today_visit": summary.visit.map(|v| json!({
+                    "appointment_id": v.appointment_id,
+                    "office_id": v.office_id,
+                    "starts_local": local_datetime_text(v.starts_local),
+                    "ends_local": local_datetime_text(v.ends_local),
+                    "operatory": v.operatory,
+                    "appointment_type": v.appointment_type,
+                    "procedure_codes": v.procedure_codes,
+                })),
+                "visit_withheld": summary.visit_withheld,
+                "next_visit": summary.next_visit.map(|nv| json!({
+                    "appointment_id": nv.appointment_id,
+                    "office_id": nv.office_id,
+                    "date": date_text(nv.date),
+                    "starts_local": local_datetime_text(nv.starts_local),
+                })),
+                "next_visit_withheld": summary.next_visit_withheld,
+                "recall": summary.recall.map(|r| json!({
+                    "last_trigger_date": date_text(r.last_trigger_date),
+                    "due_date": r.due_date.map(date_text),
+                })),
+            });
+        }
+        if can_view_money {
+            money_section = summary
+                .money
+                .map(|m| {
+                    json!({
+                        "balance_cents": m.balance_cents,
+                        "patient_due_cents": m.patient_due_cents,
+                        "insurance_pending_cents": m.insurance_pending_cents,
+                        "write_off_pending_cents": m.write_off_pending_cents,
+                        "insurance_estimate_cents": m.insurance_estimate_cents,
+                        "write_off_estimate_cents": m.write_off_estimate_cents,
+                    })
+                })
+                .unwrap_or(Value::Null);
+        }
+        let open_plan_items = summary.plan.as_ref().map(|p| p.items.len()).unwrap_or(0);
+        let plan_json = summary.plan.map(|p| {
+            json!({
+                "version_id": p.version_id,
+                "fee_cents": p.fee_cents,
+                "unaccepted_cents": p.unaccepted_cents,
+                "max_note": p.max_note,
+                "phases": p.phases.into_iter().map(|ph| json!({
+                    "phase": ph.phase,
+                    "fee_cents": ph.fee_cents,
+                    "target_on": ph.target_on.map(date_text),
+                    "writeoff_cents": ph.writeoff_cents,
+                    "insurer_cents": ph.insurer_cents,
+                    "patient_cents": ph.patient_cents,
+                })).collect::<Vec<_>>(),
+                "items": p.items.into_iter().take(50).map(|it| json!({
+                    "plan_item_id": it.plan_item_id,
+                    "code": it.code,
+                    "label": it.label,
+                    "phase": it.phase,
+                    "status": it.status,
+                    "target": it.target,
+                    "fee_cents": it.fee_cents,
+                    "allowed_cents": it.allowed_cents,
+                    "estimate_basis": it.estimate_basis.as_ref().map(|b| b.kind()),
+                })).collect::<Vec<_>>(),
+            })
+        });
+        let latest_perio = summary.perio_exams.into_iter().next().map(|ex| {
+            json!({
+                "id": ex.id,
+                "exam_on": ex.exam_on,
+                "worst_depth_mm": ex.worst_depth_mm,
+                "bleeding_pct_tenths": ex.bleeding_pct_tenths,
+                "stage": ex.stage,
+                "grade": ex.grade.map(|g| format!("{g:?}")),
+            })
+        });
+        let lab_cases: Vec<Value> = summary
+            .lab_cases
+            .into_iter()
+            .take(20)
+            .map(|lc| {
+                json!({
+                    "id": lc.id,
+                    "lab_name": lc.lab_name,
+                    "provider_name": lc.provider_name,
+                    "material": lc.material,
+                    "stage": lc.stage,
+                    "due_on": date_text(lc.due_on),
+                    "overdue": lc.overdue,
+                    "visit_date": if can_view_schedule { lc.visit_date.map(date_text) } else { None },
+                    "visit_date_withheld": !can_view_schedule || lc.visit_date_withheld,
+                })
+            })
+            .collect();
+        let conditions_count = summary.conditions.len();
+        let conditions: Vec<Value> = summary
+            .conditions
+            .into_iter()
+            .map(|c| json!({ "name": c.name, "recorded_on": date_text(c.recorded_on) }))
+            .collect();
+        let outgoing_referrals: Vec<Value> = summary
+            .outgoing_referrals
+            .into_iter()
+            .take(20)
+            .map(|r| {
+                json!({
+                    "id": r.id,
+                    "recipient_name": r.recipient_name,
+                    "recipient_specialty": r.recipient_specialty,
+                    "status": r.status.as_str(),
+                    "sent_on": date_text(r.sent_on),
+                })
+            })
+            .collect();
+        let predeterminations: Vec<Value> = summary
+            .predeterminations
+            .into_iter()
+            .map(|pd| {
+                json!({
+                    "id": pd.id,
+                    "plan_name": pd.plan_name,
+                    "approved_cents": pd.approved_cents,
+                    "patient_portion_cents": pd.patient_portion_cents,
+                    "expires_on": date_text(pd.expires_on),
+                    "expired": pd.expired,
+                })
+            })
+            .collect();
         chart_section = json!({
             "chart_id": chart_id,
             "coverages": coverages,
-            "open_plan_items": summary.plan.as_ref().map(|p| p.items.len()).unwrap_or(0),
-            "conditions_count": summary.conditions.len(),
+            "open_plan_items": open_plan_items,
+            "conditions_count": conditions_count,
+            "conditions": conditions,
+            "plan": plan_json,
+            "latest_perio_exam": latest_perio,
+            "lab_cases": lab_cases,
+            "outgoing_referrals": outgoing_referrals,
+            "predeterminations": predeterminations,
+            "missing_forms_count": summary.missing_forms_count,
+            "identity": {
+                "preferred_name": summary.identity.preferred_name,
+                "sex": summary.identity.sex,
+                "language": summary.identity.language,
+                "interpreter_needed": summary.identity.interpreter_needed,
+                "provider_of_record": summary.identity.provider_of_record.map(|p| json!({
+                    "id": p.id,
+                    "name": p.name,
+                })),
+            },
+        });
+    } else if can_view_money
+        && let Ok(ledger) = prakari::receipts::patient_ledger(db, &reader, &patient.patient_id)
+    {
+        money_section = json!({
+            "balance_cents": ledger.balance_cents,
+            "patient_due_cents": ledger.patient_due_cents,
+            "insurance_pending_cents": ledger.insurance_pending_cents,
+            "write_off_pending_cents": ledger.write_off_pending_cents,
+            "insurance_estimate_cents": ledger.insurance_estimate_cents,
+            "write_off_estimate_cents": ledger.write_off_estimate_cents,
         });
     }
-    Ok(json!({
+    let mut payload = json!({
         "patient_id": patient.patient_id,
-        "display_name": patient.display_name,
-        "chart_number": patient.chart_number,
+        "display_name": format_name_for_mode(&patient.display_name, mode),
+        "birth_date": patient.birth_date.map(|d| mask_birth_date(&d, mode)),
+        "chart_number": patient.chart_number.map(|cn| mask_chart_number(&cn, mode)),
         "home_office_id": patient.home_office_id,
         "chart_id": patient.chart_id,
-        "identifiers_masked": !can_export,
+        "identifiers_masked": !reveal_identifiers,
+        "schedule": schedule_section,
+        "money": money_section,
         "chart": chart_section,
-    }))
+    });
+    sanitize_phi_value(&mut payload, mode);
+    attach_phi_metadata(&mut payload, mode);
+    Ok(payload)
 }
 
 fn run_calculate_treatment_estimate(
     db: &Db,
     client: &AuthenticatedApiClient,
+    mode: PhiDisclosureMode,
     args_value: Value,
 ) -> Result<Value, ToolCallError> {
     let args: CalculateTreatmentEstimateArgs =
@@ -937,7 +1253,7 @@ fn run_calculate_treatment_estimate(
             })
         })
         .collect();
-    Ok(json!({
+    let mut payload = json!({
         "chart_id": estimate.chart_id,
         "patient_id": estimate.patient_id,
         "calculated_at": estimate.calculated_at,
@@ -948,7 +1264,10 @@ fn run_calculate_treatment_estimate(
             "patient_cents": estimate.totals.patient_cents,
         },
         "lines": lines,
-    }))
+    });
+    sanitize_phi_value(&mut payload, mode);
+    attach_phi_metadata(&mut payload, mode);
+    Ok(payload)
 }
 
 fn run_find_openings(
@@ -1023,6 +1342,7 @@ fn run_find_openings(
 fn run_list_daily_exceptions(
     db: &Db,
     client: &AuthenticatedApiClient,
+    mode: PhiDisclosureMode,
     args_value: Value,
 ) -> Result<Value, ToolCallError> {
     let args: ListDailyExceptionsArgs = parse_args("list_daily_exceptions", args_value)?;
@@ -1056,25 +1376,49 @@ fn run_list_daily_exceptions(
         severity,
         kind,
     };
+    let can_view_patient = caller_holds_all(db, client, &[Permission::PatientView], target_office)
+        .map_err(|err| ToolCallError::Internal(err.to_string()))?;
     let feed = exceptions::daily_exceptions(db, &reader, &filter).map_err(map_command_error)?;
     let total = feed.fyi_count + feed.important_count + feed.urgent_count;
     let items: Vec<Value> = feed
         .items
         .into_iter()
         .map(|item| {
-            json!({
+            let summary = match item.patient_name.as_deref() {
+                Some(raw_name)
+                    if !raw_name.is_empty() && (!can_view_patient || mode.is_sanitized()) =>
+                {
+                    let replacement = if can_view_patient {
+                        format_name_for_mode(raw_name, mode)
+                    } else {
+                        "[redacted]".to_string()
+                    };
+                    item.summary.replace(raw_name, &replacement)
+                }
+                _ => item.summary,
+            };
+            let mut obj = json!({
                 "kind": item.kind.as_str(),
                 "severity": item.severity.as_str(),
                 "office_id": item.office_id,
-                "patient_id": item.patient_id,
                 "target_kind": item.target_kind.as_str(),
                 "target_id": item.target_id,
-                "summary": item.summary,
+                "summary": summary,
                 "age_days": item.age_days,
-            })
+            });
+            if can_view_patient {
+                obj["patient_id"] = item.patient_id.map(Value::String).unwrap_or(Value::Null);
+                obj["patient_name"] = item
+                    .patient_name
+                    .map(|n| Value::String(format_name_for_mode(&n, mode)))
+                    .unwrap_or(Value::Null);
+            } else {
+                obj["patient_id"] = Value::Null;
+            }
+            obj
         })
         .collect();
-    Ok(json!({
+    let mut payload = json!({
         "counts": {
             "fyi": feed.fyi_count,
             "important": feed.important_count,
@@ -1082,12 +1426,16 @@ fn run_list_daily_exceptions(
             "total": total,
         },
         "items": items,
-    }))
+        "phi_redacted": !can_view_patient,
+    });
+    attach_phi_metadata(&mut payload, mode);
+    Ok(payload)
 }
 
 fn run_get_morning_huddle(
     db: &Db,
     client: &AuthenticatedApiClient,
+    mode: PhiDisclosureMode,
     args_value: Value,
 ) -> Result<Value, ToolCallError> {
     let args: GetMorningHuddleArgs = parse_args("get_morning_huddle", args_value)?;
@@ -1130,8 +1478,30 @@ fn run_get_morning_huddle(
                 message: format!("{other:?}"),
             },
         })?;
-    serde_json::to_value(MorningHuddlePayload::from(huddle))
-        .map_err(|err| ToolCallError::Internal(err.to_string()))
+    let can_view_patient =
+        caller_holds_all(db, client, &[Permission::PatientView], Some(office_id))
+            .map_err(|err| ToolCallError::Internal(err.to_string()))?;
+    let mut payload = serde_json::to_value(MorningHuddlePayload::from(huddle))
+        .map_err(|err| ToolCallError::Internal(err.to_string()))?;
+    if !can_view_patient {
+        if let Some(highlights) = payload.get_mut("highlights").and_then(Value::as_array_mut) {
+            for item in highlights.iter_mut() {
+                if let Some(obj) = item.as_object_mut() {
+                    obj.remove("patient_id");
+                    obj.remove("patient_name");
+                }
+            }
+        }
+    } else if mode.is_sanitized()
+        && let Some(highlights) = payload.get_mut("highlights")
+    {
+        sanitize_phi_value(highlights, mode);
+    }
+    if let Some(obj) = payload.as_object_mut() {
+        obj.insert("phi_redacted".to_string(), Value::Bool(!can_view_patient));
+    }
+    attach_phi_metadata(&mut payload, mode);
+    Ok(payload)
 }
 
 fn run_get_practice_scorecard(

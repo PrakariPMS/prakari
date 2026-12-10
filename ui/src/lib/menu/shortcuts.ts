@@ -1811,6 +1811,13 @@ export const SHIPPED_SHORTCUTS: readonly ShortcutDeclaration[] = [
     description: 'Create new API client credential',
   },
   {
+    id: 'card_api_clients.new_ai',
+    chord: 'a',
+    plane: 'screen',
+    scope: 'card:apiClients',
+    description: 'Connect AI assistant (read-only MCP preset)',
+  },
+  {
     id: 'card_api_clients.revoke',
     chord: 'x',
     plane: 'screen',

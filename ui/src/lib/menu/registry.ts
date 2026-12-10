@@ -668,6 +668,7 @@ export const scheduleRegistry: Registry = {
     key: 'a',
     glyph: 'lock',
     label: 'API clients',
+    aliases: ['mcp', 'ai', 'ai assistant', 'claude', 'chatgpt', 'cursor', 'tokens'],
     run: 'show_api_clients',
     permission: 'security.admin',
   },

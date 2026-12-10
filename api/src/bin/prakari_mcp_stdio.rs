@@ -1,12 +1,18 @@
 use std::env;
-use std::io;
+use std::path::PathBuf;
 use std::process::ExitCode;
+
+use api::mcp::stdio::{StdioProxyOptions, run_stdio_bridge};
 
 #[tokio::main]
 async fn main() -> ExitCode {
     let mut url =
         env::var("PRAKARI_MCP_URL").unwrap_or_else(|_| "http://127.0.0.1:8080/mcp".to_string());
     let mut token = env::var("PRAKARI_MCP_TOKEN").ok();
+    let mut ca_cert = env::var("PRAKARI_MCP_CA_CERT")
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .map(PathBuf::from);
     let mut args = env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -26,8 +32,18 @@ async fn main() -> ExitCode {
                     return ExitCode::from(2);
                 }
             }
+            "--ca-cert" => {
+                if let Some(value) = args.next() {
+                    ca_cert = Some(PathBuf::from(value));
+                } else {
+                    eprintln!("--ca-cert requires a value");
+                    return ExitCode::from(2);
+                }
+            }
             "--help" | "-h" => {
-                eprintln!("usage: prakari-mcp-stdio --url <http://host:port/mcp> --token <bearer>");
+                eprintln!(
+                    "usage: prakari-mcp-stdio --url <http(s)://host:port/mcp> [--token <bearer>] [--ca-cert <pem>]"
+                );
                 return ExitCode::SUCCESS;
             }
             other => {
@@ -40,9 +56,11 @@ async fn main() -> ExitCode {
         eprintln!("missing bearer token: pass --token or set PRAKARI_MCP_TOKEN");
         return ExitCode::from(2);
     };
-    let stdin = io::stdin();
-    let stdout = io::stdout();
-    match api::mcp::stdio::run_stdio_proxy(&url, &token, stdin.lock(), stdout.lock()).await {
+    let options = StdioProxyOptions {
+        ca_cert,
+        ..StdioProxyOptions::default()
+    };
+    match run_stdio_bridge(&url, &token, &options).await {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
             eprintln!("prakari-mcp-stdio error: {err}");

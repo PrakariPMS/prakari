@@ -1391,6 +1391,117 @@ pub fn set_idle_lock_minutes(
     )
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PracticeSummary {
+    pub id: String,
+    pub name: String,
+    pub timezone: String,
+    pub practice_today: NaiveDate,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OperatorySummary {
+    pub id: String,
+    pub office_id: String,
+    pub name: String,
+    pub kind: OperatoryKind,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OfficeProviderSummary {
+    pub id: String,
+    pub name: String,
+    pub role: Option<ProviderRole>,
+}
+
+pub fn practice_summary(db: &Db) -> Result<PracticeSummary, ZoneError> {
+    let (id, name, timezone): (String, String, String) = db
+        .conn()
+        .query_row(
+            "SELECT id, name, timezone FROM practice ORDER BY id LIMIT 1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()?
+        .ok_or(ZoneError::UnknownPractice)?;
+    let practice_today = local_time::today_in_zone(db, &timezone)?;
+    Ok(PracticeSummary {
+        id,
+        name,
+        timezone,
+        practice_today,
+    })
+}
+
+pub fn list_office_operatories(
+    db: &Db,
+    office_id: &str,
+) -> Result<Vec<OperatorySummary>, ZoneError> {
+    let today = local_time::local_today(db, office_id)?;
+    let mut statement = db.conn().prepare(
+        "SELECT id, name, kind, terminated_on FROM operatory \
+         WHERE office_id = ?1 \
+         ORDER BY name, id",
+    )?;
+    let rows = statement
+        .query_map([office_id], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, Option<SqlDate>>(3)?.map(|day| day.0),
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows
+        .into_iter()
+        .filter(|(_, _, _, terminated_on)| in_service_on(*terminated_on, today))
+        .map(|(id, name, kind_text, _)| OperatorySummary {
+            id,
+            office_id: office_id.to_string(),
+            name,
+            kind: OperatoryKind::parse(&kind_text).unwrap_or(OperatoryKind::Chair),
+        })
+        .collect())
+}
+
+pub fn list_office_providers(
+    db: &Db,
+    office_id: &str,
+) -> Result<Vec<OfficeProviderSummary>, ZoneError> {
+    let today = local_time::local_today(db, office_id)?;
+    let mut statement = db.conn().prepare(
+        "SELECT DISTINCT p.id, p.name, p.provider_role, p.terminated_on \
+         FROM provider p \
+         JOIN provider_office po ON po.provider_id = p.id \
+         WHERE po.office_id = ?1 \
+           AND po.effective_from <= ?2 \
+           AND (po.effective_to IS NULL OR ?2 < po.effective_to) \
+         ORDER BY p.name, p.id",
+    )?;
+    let rows = statement
+        .query_map(params![office_id, SqlDate(today)], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, Option<String>>(2)?,
+                row.get::<_, Option<SqlDate>>(3)?.map(|day| day.0),
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut providers: Vec<OfficeProviderSummary> = rows
+        .into_iter()
+        .filter(|(_, _, _, terminated_on)| in_service_on(*terminated_on, today))
+        .map(|(id, name, role, _)| OfficeProviderSummary {
+            id,
+            name,
+            role: role.as_deref().and_then(ProviderRole::parse),
+        })
+        .collect();
+    providers.sort_by_key(|provider| provider.role != Some(ProviderRole::Dentist));
+    Ok(providers)
+}
+
 pub fn list_offices(db: &Db) -> rusqlite::Result<Vec<OfficeSummary>> {
     let mut statement = db.conn().prepare(
         "SELECT office.id, office.name, building.timezone FROM office \
