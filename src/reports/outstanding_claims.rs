@@ -2,7 +2,7 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{Days, NaiveDate, NaiveDateTime};
-use rusqlite::{OptionalExtension, params};
+use rusqlite::OptionalExtension;
 
 use crate::chart_events::{self, StreamType};
 use crate::claims::{ADJUDICATED_EVENT, ClaimState, DENIED_EVENT, REJECTED_EVENT, SUBMITTED_EVENT};
@@ -395,40 +395,42 @@ fn rate_window(
     ))
 }
 
-fn load_claim_history_events(db: &Db) -> rusqlite::Result<Vec<(String, String, String, String)>> {
+fn load_claim_offices(db: &Db) -> rusqlite::Result<BTreeMap<String, String>> {
     let mut statement = db.conn().prepare(
-        "SELECT event.stream_id, event.type, event.recorded_at, \
-                (SELECT procedure.office_id FROM claim_line line \
-                 JOIN procedure ON procedure.id = line.procedure_id \
-                 WHERE line.claim_id = event.stream_id ORDER BY line.line_number LIMIT 1) \
-         FROM chart_event event \
-         WHERE event.stream_type = ?1 \
-           AND event.type IN (?2, ?3, ?4, ?5) \
-         ORDER BY event.stream_id, event.stream_seq ASC",
+        "SELECT line.claim_id, procedure.office_id \
+         FROM claim_line line \
+         JOIN procedure ON procedure.id = line.procedure_id \
+         ORDER BY line.claim_id, line.line_number ASC",
     )?;
     let rows = statement
-        .query_map(
-            params![
-                StreamType::Claim.as_str(),
-                SUBMITTED_EVENT,
-                REJECTED_EVENT,
-                DENIED_EVENT,
-                ADJUDICATED_EVENT,
-            ],
-            |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, String>(2)?,
-                    row.get::<_, Option<String>>(3)?,
-                ))
-            },
-        )?
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    Ok(rows
+    let mut offices = BTreeMap::new();
+    for (claim_id, office_id) in rows {
+        offices.entry(claim_id).or_insert(office_id);
+    }
+    Ok(offices)
+}
+
+fn load_claim_history_events(db: &Db) -> rusqlite::Result<Vec<(String, String, String, String)>> {
+    let offices = load_claim_offices(db)?;
+    let events = chart_events::stream_events_of_types(
+        db,
+        StreamType::Claim,
+        &[
+            SUBMITTED_EVENT,
+            REJECTED_EVENT,
+            DENIED_EVENT,
+            ADJUDICATED_EVENT,
+        ],
+    )?;
+    Ok(events
         .into_iter()
-        .filter_map(|(id, event_type, recorded_at, office)| {
-            Some((id, event_type, recorded_at, office?))
+        .filter_map(|(id, event_type, recorded_at)| {
+            let office = offices.get(&id)?.clone();
+            Some((id, event_type, recorded_at, office))
         })
         .collect())
 }

@@ -998,6 +998,11 @@ fn the_catalog_is_exactly_these_reports_with_their_keys_groups_and_permissions()
         ("referrals", '2', "worklist", Permission::ScheduleView),
         ("overdue_tasks", '3', "worklist", Permission::ScheduleView),
         ("provider_collections", '4', "money", Permission::ReportFinancial),
+        ("production_collections", '5', "money", Permission::ReportFinancial),
+        ("provider_productivity", '6', "production", Permission::ReportProduction),
+        ("schedule_utilization", '7', "production", Permission::ReportProduction),
+        ("outstanding_claims", '8', "money", Permission::ReportFinancial),
+        ("recall_completion", '9', "production", Permission::ReportProduction),
     ];
     assert_eq!(catalog, expected);
 }

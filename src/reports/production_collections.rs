@@ -4,9 +4,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use chrono::{Datelike, NaiveDate};
 use rusqlite::{OptionalExtension, params};
 
+use crate::claims::ClaimState;
 use crate::commands::Reader;
 use crate::dates::{SqlDate, date_text, parse_date};
 use crate::db::Db;
+use crate::journal::EntryState;
 use crate::local_time;
 use crate::patients;
 use crate::permissions::Permission;
@@ -1406,8 +1408,13 @@ fn cohort_metrics_for_procedure(
          JOIN journal_entry r_entry ON r_entry.command_id = r.command_id \
          WHERE alloc.procedure_id = ?1 \
            AND alloc.reversed_by_command_id IS NULL \
-           AND r_entry.state = 'standing'",
-        params![procedure_id, SqlDate(period.from), SqlDate(period.to)],
+           AND r_entry.state = ?4",
+        params![
+            procedure_id,
+            SqlDate(period.from),
+            SqlDate(period.to),
+            EntryState::Standing.as_str(),
+        ],
         |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
     )?;
     let recoupments: i64 = db.conn().query_row(
@@ -1612,10 +1619,10 @@ fn payer_for_line(
             "SELECT c.carrier_id \
              FROM claim_line cl \
              JOIN claim c ON c.id = cl.claim_id \
-             WHERE cl.procedure_id = ?1 AND c.status <> 'discarded' \
+             WHERE cl.procedure_id = ?1 AND c.status <> ?2 \
              ORDER BY (c.follows_claim_id IS NOT NULL), c.id \
              LIMIT 1",
-            [pid],
+            params![pid, ClaimState::Discarded.as_str()],
             |row| row.get(0),
         )
         .optional()?;

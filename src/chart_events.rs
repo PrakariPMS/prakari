@@ -885,6 +885,27 @@ pub(crate) fn stream_event_times(
         .collect()
 }
 
+pub(crate) fn stream_events_of_types(
+    db: &Db,
+    stream_type: StreamType,
+    event_types: &[&str],
+) -> rusqlite::Result<Vec<(String, String, String)>> {
+    if event_types.is_empty() {
+        return Ok(Vec::new());
+    }
+    let types_json = crate::db::to_json(event_types)?;
+    let mut statement = db.conn().prepare(
+        "SELECT stream_id, type, recorded_at FROM chart_event \
+         WHERE stream_type = ?1 AND type IN (SELECT value FROM json_each(?2)) \
+         ORDER BY stream_id, stream_seq ASC",
+    )?;
+    statement
+        .query_map(params![stream_type.as_str(), types_json], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })?
+        .collect()
+}
+
 pub(crate) fn first_event_time(
     db: &Db,
     stream_type: StreamType,

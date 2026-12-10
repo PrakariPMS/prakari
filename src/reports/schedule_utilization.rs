@@ -12,6 +12,7 @@ use crate::patients;
 use crate::permissions::Permission;
 use crate::schedule::CancelReason;
 use crate::visit_state::AppointmentStatus;
+use crate::waitlist_policy::WaitlistOfferState;
 
 use super::model::{
     AppliedFilter, Cell, Column, ColumnKind, DefaultPeriod, Definition, Filter, GroupByOption,
@@ -1331,11 +1332,13 @@ fn load_accepted_waitlist_fills(db: &Db) -> rusqlite::Result<BTreeMap<String, St
     let mut statement = db.conn().prepare(
         "SELECT source_appointment_id, booked_appointment_id
          FROM waitlist_offer
-         WHERE status = 'accepted'
+         WHERE status = ?1
            AND booked_appointment_id IS NOT NULL",
     )?;
     statement
-        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .query_map([WaitlistOfferState::Accepted.as_str()], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })?
         .collect()
 }
 
