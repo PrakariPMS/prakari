@@ -160,6 +160,7 @@ import type {
   FileSignedFormRequest,
   FiledFormPayload,
   PatientFormsPayload,
+  PatientReliabilityPayload,
   RecordHipaaRefusalRequest,
   RecordedHipaaRefusalPayload,
   SubscriberRelationshipPayload,
@@ -2637,4 +2638,16 @@ export async function readDiagnosticsSnapshot(
     filename: format === 'markdown' ? 'prakari-diagnostics.md' : 'prakari-diagnostics.json',
     mime: format === 'markdown' ? 'text/markdown;charset=utf-8' : 'application/json;charset=utf-8',
   };
+}
+
+export function readPatientReliability(
+  patientId: string,
+  officeId?: string,
+): Promise<PatientReliabilityPayload> {
+  const query = new URLSearchParams();
+  if (officeId) query.set('office_id', officeId);
+  const suffix = query.toString() ? `?${query.toString()}` : '';
+  return request<PatientReliabilityPayload>(
+    `/api/patients/${encodeURIComponent(patientId)}/reliability${suffix}`,
+  );
 }

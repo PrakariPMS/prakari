@@ -35,6 +35,7 @@
     readDayBook,
     readGapCandidates,
     readMonthOpenings,
+    readPatientReliability,
     readShortNotice,
     rebookAppointment,
     recordLabCasePatientContact,
@@ -1131,7 +1132,13 @@
         ...body,
       });
       appointmentToast = {
-        text: rescheduledMessage(card.patient_name, moved.warnings, dragNames(card)),
+        text: rescheduledMessage(
+          card.patient_name,
+          moved.warnings,
+          dragNames(card),
+          moved.reliability_warning ?? null,
+          privacy,
+        ),
         body: null,
         appointmentId: card.appointment_id,
         eventId: moved.event_id,
@@ -1272,6 +1279,7 @@
       patientName,
       officeId: office,
       date: from,
+      privacy,
       chairs,
       ask: async (options: readonly SelectOption[], prompt: string, confirms?: boolean, note?: string) => {
         await Promise.resolve();
@@ -1293,6 +1301,7 @@
         if (chartId === null || chartId === '') return null;
         return bookingHistory(chartId, office);
       },
+      loadReliability: () => readPatientReliability(patientId, office).catch(() => null),
       loadTypes: () => listAppointmentTypes(office),
       loadProviders: (appointmentTypeId: string) =>
         bookingProviders(office, from, appointmentTypeId, patientId),
@@ -1435,6 +1444,7 @@
       visit: placed,
       officeId: visitOffice,
       date: from,
+      privacy,
       chairs: await chairsAt(visitOffice),
       ask: async (options, prompt, confirms) => {
         await Promise.resolve();
@@ -1605,6 +1615,7 @@
         date: from,
         visit: placed,
         labDueOn: sentLabDueOn(card.lab),
+        privacy,
         chairs,
         ask: async (options, prompt, confirms) => {
           await Promise.resolve();

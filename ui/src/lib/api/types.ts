@@ -56,6 +56,10 @@ export type ReliabilityIncidentKindPayload = "no_show" | "late_cancel" | "on_tim
 
 export type ReliabilityIncidentPayload = { event_id: string, appointment_id: string, office_id: string, local_date: string, kind: ReliabilityIncidentKindPayload, reason: string | null, initiator: string | null, excused: boolean, excuse_reason: string | null, rebooked: boolean, };
 
+export type ReliabilitySummaryPayload = { effective_misses: number, window_months: number, no_show_count: number, late_cancel_count: number, consecutive_kept_visits: number, };
+
+export type ReliabilityWarningPayload = { effective_misses: number, window_months: number, no_show_count: number, late_cancel_count: number, message: string, };
+
 export type PatientReliabilityPayload = { patient_id: string, window_months: number, late_cancel_hours: number, no_show_count: number, late_cancel_count: number, on_time_cancel_count: number, office_cancel_count: number, excused_count: number, family_collapsed_count: number, counted_incidents: number, household_raw_miss_events: number, household_counted_incidents: number, consecutive_kept_visits: number, effective_misses: number, household_effective_misses: number, imported_excluded_count: number, incidents: Array<ReliabilityIncidentPayload>, };
 
 export type CancelAppointmentRequest = { reason?: CancelReasonPayload | null, };
@@ -278,7 +282,7 @@ export type AppointmentItemPayload = { appointment_item_id: string, plan_item_id
 
 export type AppointmentLabPayload = { lab_case_id: string, items_text: string, lab_name: string, lab_phone: string | null, stage: string, overdue: boolean, due_on: string | null, is_try_in: boolean, call_name: string | null, call_phone: string | null, allowed_actions: Array<VisitLabActionPayload>, };
 
-export type AppointmentPayload = { appointment_id: string, chart_id: string, patient_id: string, patient_name: string, chart_number: string | null, birth_date: string | null, plan_name: string | null, upcoming_coverage: UpcomingCoveragePayload | null, out_of_network_plan: string | null, verify_coverage: boolean, missing_forms_count: number | null, balance_cents: number | null, lab: AppointmentLabPayload | null, alerts: Array<string>, appointment_type: AppointmentTypePayload | null, starts_local: string, ends_local: string, status: string, confirmation: string, asap: boolean, time_review: boolean, procedure_codes: Array<string>, items: Array<AppointmentItemPayload>, medical_alert: boolean, operatory_id: string | null, provider_segments: Array<ProviderSegmentPayload>, flow: VisitFlowPayload | null, arrived_at: string | null, allowed_actions: Array<VisitActionPayload>, undo: AppointmentUndoPayload | null, deposit: AppointmentDepositPayload | null, };
+export type AppointmentPayload = { appointment_id: string, chart_id: string, patient_id: string, patient_name: string, chart_number: string | null, birth_date: string | null, plan_name: string | null, upcoming_coverage: UpcomingCoveragePayload | null, out_of_network_plan: string | null, verify_coverage: boolean, missing_forms_count: number | null, balance_cents: number | null, lab: AppointmentLabPayload | null, alerts: Array<string>, appointment_type: AppointmentTypePayload | null, starts_local: string, ends_local: string, status: string, confirmation: string, asap: boolean, time_review: boolean, procedure_codes: Array<string>, items: Array<AppointmentItemPayload>, medical_alert: boolean, operatory_id: string | null, provider_segments: Array<ProviderSegmentPayload>, flow: VisitFlowPayload | null, arrived_at: string | null, allowed_actions: Array<VisitActionPayload>, undo: AppointmentUndoPayload | null, deposit: AppointmentDepositPayload | null, reliability: ReliabilitySummaryPayload | null, };
 
 export type BlockoutPayload = { resource: ResourcePayload, resource_name: string, starts_local: string, ends_local: string, };
 
@@ -306,7 +310,7 @@ export type RescheduleAppointmentRequest = { idempotency_key: string, starts_loc
 
 export type MoveCheckPayload = { free: boolean, };
 
-export type BookedAppointmentPayload = { appointment_id: string, event_id: string, warnings: Array<ZoneWarningPayload>, };
+export type BookedAppointmentPayload = { appointment_id: string, event_id: string, warnings: Array<ZoneWarningPayload>, reliability_warning?: ReliabilityWarningPayload, };
 
 export type BookingAppointmentTypePayload = { id: string, name: string, color: string, provider_role: string | null, default_minutes: number | null, exam_minutes: number | null, is_emergency: boolean, operatory_ids: Array<string>, };
 

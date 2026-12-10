@@ -1,10 +1,12 @@
 <script lang="ts">
   import type {
     PatientFormsPayload,
+    PatientReliabilityPayload,
     RegistrationPayload,
     StaffTaskPayload,
     WorkflowAlertPayload,
   } from './api/types';
+  import { reliabilityBreakdownText, reliabilityPillText } from './reliability';
   import {
     NOT_SET,
     contactLabel,
@@ -21,6 +23,7 @@
   type Props = {
     card: RegistrationPayload;
     forms: PatientFormsPayload;
+    reliability?: PatientReliabilityPayload | null;
     tasks?: readonly StaffTaskPayload[];
     workflowAlerts?: readonly WorkflowAlertPayload[];
     canWriteTasks?: boolean;
@@ -40,6 +43,7 @@
   let {
     card,
     forms,
+    reliability = null,
     tasks = [],
     workflowAlerts = [],
     canWriteTasks = false,
@@ -65,6 +69,7 @@
   const incomingReferrals = $derived(incomingReferralRows(card.incoming_referrals));
   const mergedInto = $derived(card.merged_into);
   const canMerge = $derived(card.allowed_actions.includes('merge') && mergedInto === null);
+  const reliabilityPill = $derived(reliabilityPillText(reliability, privacy));
   const openTasks = $derived(tasks.filter((task) => task.actionable || task.snoozed_until !== null));
   const completedTasks = $derived(tasks.filter((task) => task.completed_at !== null));
 
@@ -79,7 +84,18 @@
   <button class="scrim" type="button" aria-label="Close" onclick={onclose}></button>
   <div class="panel">
     <div class="head">
-      <h2 data-testid="patient-card-name">{name(card.display_name)}</h2>
+      <div class="head-title">
+        <h2 data-testid="patient-card-name">{name(card.display_name)}</h2>
+        {#if reliabilityPill !== null && reliability !== null}
+          <span
+            class="reliability-pill"
+            data-testid="patient-card-reliability"
+            title={reliabilityBreakdownText(reliability)}
+          >
+            {reliabilityPill}
+          </span>
+        {/if}
+      </div>
       <div class="head-actions">
         {#if canMerge}
           <button
@@ -372,6 +388,24 @@
     display: flex;
     align-items: center;
     gap: 8px;
+  }
+
+  .head-title {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .reliability-pill {
+    padding: 2px 8px;
+    border: 1px solid var(--hairline);
+    border-radius: var(--chip-radius);
+    background: var(--ground);
+    color: var(--ink);
+    font-size: var(--text-sm);
+    font-weight: 500;
+    white-space: nowrap;
   }
 
   .merge-btn,

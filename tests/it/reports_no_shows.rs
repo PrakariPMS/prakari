@@ -254,6 +254,29 @@ fn drill_columns() -> Vec<Column> {
             None,
             false,
         ),
+        column(
+            "late_cancels",
+            "Late cancels",
+            ColumnKind::Count,
+            Some("unexcused patient late cancels in rolling reliability window"),
+            false,
+        ),
+        column(
+            "effective_misses",
+            "Effective misses",
+            ColumnKind::Count,
+            Some(
+                "unexcused misses in rolling reliability window after family deduplication and kept-visit recovery",
+            ),
+            false,
+        ),
+        column(
+            "kept_streak",
+            "Kept streak",
+            ColumnKind::Count,
+            Some("consecutive completed native visits since latest unexcused miss"),
+            false,
+        ),
     ]
 }
 
@@ -390,6 +413,9 @@ fn sixty_two_no_shows_out_of_one_thousand_appointments_last_quarter_is_620_basis
             "Numerator",
             "Denominator",
             "Repeat no-show patient",
+            "Late cancels",
+            "Effective misses",
+            "Kept streak",
         ]
     );
 }
@@ -853,6 +879,9 @@ fn provider_appointment_type_weekday_and_patient_filters_narrow_summary_and_dril
             Cell::Number(2),
             Cell::Number(3),
             Cell::Text("2026-10-08".to_string()),
+            Cell::Number(0),
+            Cell::Number(1),
+            Cell::Number(0),
         ]
     );
     let filtered_out_drill = drilled(
@@ -1049,6 +1078,9 @@ fn repeat_patients_drill_requires_two_no_shows_and_orders_by_count_latest_date_n
                     Cell::Number(3),
                     Cell::Number(4),
                     Cell::Text("2026-10-03".to_string()),
+                    Cell::Number(0),
+                    Cell::Number(3),
+                    Cell::Number(1),
                 ],
                 drill: None,
                 patient_id: Some(p_three.to_string()),
@@ -1060,6 +1092,9 @@ fn repeat_patients_drill_requires_two_no_shows_and_orders_by_count_latest_date_n
                     Cell::Number(2),
                     Cell::Number(2),
                     Cell::Text("2026-10-20".to_string()),
+                    Cell::Number(0),
+                    Cell::Number(2),
+                    Cell::Number(0),
                 ],
                 drill: None,
                 patient_id: Some(p_two_newer.to_string()),
@@ -1071,6 +1106,9 @@ fn repeat_patients_drill_requires_two_no_shows_and_orders_by_count_latest_date_n
                     Cell::Number(2),
                     Cell::Number(2),
                     Cell::Text("2026-10-10".to_string()),
+                    Cell::Number(0),
+                    Cell::Number(2),
+                    Cell::Number(0),
                 ],
                 drill: None,
                 patient_id: Some(p_two_alpha.to_string()),
@@ -1082,6 +1120,9 @@ fn repeat_patients_drill_requires_two_no_shows_and_orders_by_count_latest_date_n
                     Cell::Number(2),
                     Cell::Number(2),
                     Cell::Text("2026-10-10".to_string()),
+                    Cell::Number(0),
+                    Cell::Number(2),
+                    Cell::Number(0),
                 ],
                 drill: None,
                 patient_id: Some(p_two_same_low.to_string()),
@@ -1093,6 +1134,9 @@ fn repeat_patients_drill_requires_two_no_shows_and_orders_by_count_latest_date_n
                     Cell::Number(2),
                     Cell::Number(2),
                     Cell::Text("2026-10-10".to_string()),
+                    Cell::Number(0),
+                    Cell::Number(2),
+                    Cell::Number(0),
                 ],
                 drill: None,
                 patient_id: Some(p_two_same_high.to_string()),
@@ -1442,6 +1486,9 @@ fn out_of_office_patient_filter_returns_empty_rows_and_echoes_raw_id_without_lea
                 Cell::Number(2),
                 Cell::Number(3),
                 Cell::Text("2026-10-12".to_string()),
+                Cell::Number(0),
+                Cell::Number(2),
+                Cell::Number(0),
             ],
             drill: None,
             patient_id: Some(north_patient.clone()),
@@ -1488,5 +1535,116 @@ fn out_of_office_patient_filter_returns_empty_rows_and_echoes_raw_id_without_lea
             value: unknown_id.to_string(),
             label: unknown_id.to_string(),
         }]
+    );
+}
+
+#[test]
+fn repeat_patients_drill_reports_late_cancels_kept_streak_and_office_scoped_effective_misses() {
+    let mut books = opened();
+    insert_prakari_chicago_office(&books.db);
+    open_office(&books, SOUTH, SOUTH_CHAIR, &[GRACE]);
+    let (pat, _) = patient_at_office(&books, "rel-ns", "Riley", "Rel", NORTH);
+
+    for (idx, day) in ["2026-10-01", "2026-10-02"].iter().enumerate() {
+        let id = book(
+            &books,
+            &VisitSpec {
+                key: &format!("rel-ns-{idx}"),
+                patient_id: &pat,
+                office_id: NORTH,
+                operatory_id: CHAIR_ONE,
+                dentist_id: Some(GRACE),
+                hygienist_id: None,
+                appointment_type_id: Some(TYPE_CROWN),
+                on: day,
+                hour: 9,
+            },
+        );
+        mark_no_show(&mut books, &format!("rel-mark-{idx}"), &id, day);
+    }
+
+    // 1 late cancel (<24h notice) at North on 2026-10-05.
+    let late = book(
+        &books,
+        &VisitSpec {
+            key: "rel-lc",
+            patient_id: &pat,
+            office_id: NORTH,
+            operatory_id: CHAIR_ONE,
+            dentist_id: Some(GRACE),
+            hygienist_id: None,
+            appointment_type_id: Some(TYPE_CROWN),
+            on: "2026-10-05",
+            hour: 9,
+        },
+    );
+    at_local(&mut books, "2026-10-05", 7);
+    schedule::cancel_appointment_for(
+        &books.db,
+        &request("rel-lc-do", "rel-lc-do"),
+        &late,
+        schedule::CancelReason::Illness,
+    )
+    .unwrap();
+
+    // 1 no-show at South (only counts when South is in scope).
+    let south_ns = book(
+        &books,
+        &VisitSpec {
+            key: "rel-s-ns",
+            patient_id: &pat,
+            office_id: SOUTH,
+            operatory_id: SOUTH_CHAIR,
+            dentist_id: Some(GRACE),
+            hygienist_id: None,
+            appointment_type_id: Some(TYPE_CROWN),
+            on: "2026-10-06",
+            hour: 9,
+        },
+    );
+    mark_no_show(&mut books, "rel-s-mark", &south_ns, "2026-10-06");
+
+    // 3 kept visits at North strictly after 2026-10-05 -> 1 recovery credit.
+    for (idx, day) in ["2026-10-10", "2026-10-11", "2026-10-12"]
+        .iter()
+        .enumerate()
+    {
+        let kept = book(
+            &books,
+            &VisitSpec {
+                key: &format!("rel-kept-{idx}"),
+                patient_id: &pat,
+                office_id: NORTH,
+                operatory_id: CHAIR_ONE,
+                dentist_id: Some(GRACE),
+                hygienist_id: None,
+                appointment_type_id: Some(TYPE_CROWN),
+                on: day,
+                hour: 9,
+            },
+        );
+        complete(&books, &kept);
+    }
+
+    at_local(&mut books, "2026-10-20", 12);
+    let north_only = drilled(
+        &books,
+        &ReportRequest {
+            office_id: Some(NORTH.to_string()),
+            ..between("2026-10-01", "2026-10-31")
+        },
+    );
+    assert_eq!(north_only.rows.len(), 1);
+    assert_eq!(
+        north_only.rows[0].cells,
+        vec![
+            Cell::Text("Riley Rel".to_string()),
+            Cell::Number(2),
+            Cell::Number(5),
+            Cell::Text("2026-10-02".to_string()),
+            Cell::Number(1),
+            Cell::Number(2), // 3 North misses - 1 kept-visit credit = 2
+            Cell::Number(3),
+        ]
     );
 }

@@ -3,6 +3,7 @@
   import { displayName, visitTimes } from './time';
   import { formatCents } from './menu/ledger';
   import { alertPills, balanceText, identityParts, labCallText, labText, planBlock, visitProvider } from './visitDetail';
+  import { reliabilityBreakdownText, reliabilityPillText } from './reliability';
   import { footerActions, visitTrack } from './visitTrack';
   import PatientIdentityBanner from './PatientIdentityBanner.svelte';
 
@@ -17,6 +18,7 @@
   let { book, card, privacy, onopenchart, onaction }: Props = $props();
 
   const planned = $derived(card ? planBlock(card.items) : null);
+  const reliabilityPill = $derived(card ? reliabilityPillText(card.reliability, privacy) : null);
 
   const detail = $derived.by(() => {
     if (!card) return null;
@@ -88,6 +90,15 @@
         </p>
         <p class="identity" data-testid="panel-deposit-policy">
           {card.deposit.confirmation_text ?? card.deposit.policy_notice}
+        </p>
+      {/if}
+      {#if reliabilityPill !== null && card.reliability !== null}
+        <p
+          class="identity"
+          data-testid="panel-reliability"
+          title={reliabilityBreakdownText(card.reliability)}
+        >
+          {reliabilityPill}
         </p>
       {/if}
       {#if detail.pills.length > 0}

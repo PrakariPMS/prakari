@@ -117,6 +117,29 @@ fn drill_columns() -> Vec<Column> {
             None,
             false,
         ),
+        column(
+            "late_cancels",
+            "Late cancels",
+            ColumnKind::Count,
+            Some("unexcused patient late cancels in rolling reliability window"),
+            false,
+        ),
+        column(
+            "effective_misses",
+            "Effective misses",
+            ColumnKind::Count,
+            Some(
+                "unexcused misses in rolling reliability window after family deduplication and kept-visit recovery",
+            ),
+            false,
+        ),
+        column(
+            "kept_streak",
+            "Kept streak",
+            ColumnKind::Count,
+            Some("consecutive completed native visits since latest unexcused miss"),
+            false,
+        ),
     ]
 }
 
@@ -137,6 +160,18 @@ fn definitions() -> Vec<Definition> {
         (
             "Repeat no-show patient",
             "A patient with two or more no-shows among the filtered appointments in the period.",
+        ),
+        (
+            "Late cancels",
+            "Unexcused patient-initiated cancellations within the practice's late-cancel notice window in the patient's rolling reliability window within scoped offices.",
+        ),
+        (
+            "Effective misses",
+            "Rolling-window reliability score combining weighted unexcused misses after same-day household deduplication and kept-visit recovery credits.",
+        ),
+        (
+            "Kept streak",
+            "Consecutive completed native visits in scoped offices occurring after the patient's latest unexcused miss.",
         ),
     ]
     .into_iter()
@@ -345,7 +380,11 @@ fn summary_row(appointments: &[SelectedAppointment]) -> Row {
     }
 }
 
-fn repeat_patients(appointments: &[SelectedAppointment]) -> Vec<Row> {
+fn repeat_patients(
+    db: &Db,
+    scoped_offices: &[String],
+    appointments: &[SelectedAppointment],
+) -> Result<Vec<Row>, ReportError> {
     let mut by_patient: BTreeMap<&str, (&str, i64, i64, Option<NaiveDate>)> = BTreeMap::new();
     for visit in appointments {
         let entry = by_patient.entry(visit.patient_id.as_str()).or_insert((
@@ -391,19 +430,32 @@ fn repeat_patients(appointments: &[SelectedAppointment]) -> Vec<Row> {
                 right.patient_id.as_str(),
             ))
     });
-    repeats
-        .into_iter()
-        .map(|repeat| Row {
+    let mut rows = Vec::with_capacity(repeats.len());
+    for repeat in repeats {
+        let rel = crate::reliability::evaluate_for_offices(db, &repeat.patient_id, scoped_offices)
+            .map_err(crate::commands::CommandError::from)?;
+        rows.push(Row {
             key: repeat.patient_id.clone(),
             cells: vec![
                 Cell::Text(repeat.patient),
                 Cell::Number(repeat.no_shows),
                 Cell::Number(repeat.appointments),
                 Cell::Text(dates::date_text(repeat.latest_no_show)),
+                Cell::Number(rel.late_cancel_count),
+                Cell::Number(rel.effective_misses),
+                Cell::Number(rel.consecutive_kept_visits),
             ],
             drill: None,
             patient_id: Some(repeat.patient_id),
-        })
+        });
+    }
+    Ok(rows)
+}
+
+fn scoped_offices(held: &BTreeSet<String>, office_id: Option<&str>) -> Vec<String> {
+    held.iter()
+        .filter(|id| office_id.is_none_or(|wanted| wanted == id.as_str()))
+        .cloned()
         .collect()
 }
 
@@ -425,6 +477,12 @@ fn run(
     let appointments =
         selected_appointments(db, held, &period, request, weekday.map(|(day, _)| day))?;
     let drilled = request.drill.is_some();
+    let offices = scoped_offices(held, request.office_id.as_deref());
+    let rows = if drilled {
+        repeat_patients(db, &offices, &appointments)?
+    } else {
+        vec![summary_row(&appointments)]
+    };
     Ok(Report {
         name: NAME.to_string(),
         title: if drilled {
@@ -441,11 +499,7 @@ fn run(
         } else {
             summary_columns()
         },
-        rows: if drilled {
-            repeat_patients(&appointments)
-        } else {
-            vec![summary_row(&appointments)]
-        },
+        rows,
         totals: None,
         totals_drill: None,
         definitions: definitions(),

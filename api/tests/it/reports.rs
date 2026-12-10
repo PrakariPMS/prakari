@@ -1557,6 +1557,9 @@ async fn the_index_lists_no_shows_with_its_four_filters_and_the_route_enforces_p
             {"key": "no_shows", "label": "No-shows", "kind": "count", "basis": null, "phi": false},
             {"key": "appointments", "label": "Appointments", "kind": "count", "basis": null, "phi": false},
             {"key": "latest_no_show", "label": "Latest no-show", "kind": "date", "basis": null, "phi": false},
+            {"key": "late_cancels", "label": "Late cancels", "kind": "count", "basis": "unexcused patient late cancels in rolling reliability window", "phi": false},
+            {"key": "effective_misses", "label": "Effective misses", "kind": "count", "basis": "unexcused misses in rolling reliability window after family deduplication and kept-visit recovery", "phi": false},
+            {"key": "kept_streak", "label": "Kept streak", "kind": "count", "basis": "consecutive completed native visits since latest unexcused miss", "phi": false},
         ])
     );
 }

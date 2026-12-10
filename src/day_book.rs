@@ -178,6 +178,7 @@ pub struct DayAppointment {
     pub allowed_actions: Vec<VisitAction>,
     pub undo_event_id: Option<String>,
     pub deposit: Option<AppointmentDepositSummary>,
+    pub reliability: Option<crate::reliability::ReliabilitySummary>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -928,6 +929,18 @@ fn attach_card_fields(day: &Day, cards: &mut [DayAppointment]) -> Result<(), Com
         &providers_by_appointment,
         gates.patient_view,
     )?;
+    let offices = [day.office_id.to_string()];
+    let mut reliability_by_patient: BTreeMap<
+        String,
+        Option<crate::reliability::ReliabilitySummary>,
+    > = BTreeMap::new();
+    for patient_id in &patient_ids {
+        let rel = crate::reliability::evaluate_for_offices(day.db, patient_id, &offices)?;
+        reliability_by_patient.extend([(
+            patient_id.clone(),
+            (rel.effective_misses > 0).then(|| rel.summary()),
+        )]);
+    }
     let mut network_cache: BTreeMap<(String, String), bool> = BTreeMap::new();
     for card in cards.iter_mut() {
         if gates.birth_date {
@@ -960,6 +973,10 @@ fn attach_card_fields(day: &Day, cards: &mut [DayAppointment]) -> Result<(), Com
             card.alerts = alerts.get(&card.chart_id).cloned().unwrap_or_default();
         }
         card.items = items.get(&card.appointment_id).cloned().unwrap_or_default();
+        card.reliability = reliability_by_patient
+            .get(&card.patient_id)
+            .copied()
+            .flatten();
     }
     Ok(())
 }
@@ -1797,6 +1814,7 @@ fn appointment_cards(
                         allowed_actions: Vec::new(),
                         undo_event_id: None,
                         deposit: None,
+                        reliability: None,
                     },
                     type_procedure_code,
                 ))

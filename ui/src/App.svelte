@@ -115,6 +115,7 @@
     applyCredit,
     readPatient,
     readPatientForms,
+    readPatientReliability,
     unfiledFormFiles,
     fileSignedForm,
     recordHipaaRefusal,
@@ -380,7 +381,7 @@
   import { TaskFlowStopped } from './lib/menu/tasks';
   import { failureText } from './lib/failureText';
   import { needsPermission } from './lib/labels';
-  import type { ApiClientPayload, AppointmentPayload, BatchActionSpecPayload, BreakglassReviewPayload, CreatedApiClientPayload, DaySheetPayload, FamilyStatementPayload, GlobalAutomationStatusPayload, IntegrationPayload, LedgerPayload, ModeKind, OfficePayload, OutboundMessagingStatusPayload, PatientClaimsPayload, PatientFormsPayload, PerioExamVersionsPayload, PracticeExportPayload, RecordBundlePayload, ReportIndexEntryPayload, RegistrationPayload, RulePackImportPreviewPayload, RulePackImportResultPayload, SavedWorklistPayload, SessionPayload, StaffTaskPayload, TakePaymentRequest, WaitlistBoardPayload, WaitlistEntryPayload, WaitlistOfferPayload, WebIntakeRequestPayload, WorkflowAlertPayload, WorkflowApprovalPayload, WorkflowRulePayload, WorkflowRuleVersionPayload, WorkflowRunPayload, WorklistBatchTargetPayload } from './lib/api/types';
+  import type { ApiClientPayload, AppointmentPayload, BatchActionSpecPayload, BreakglassReviewPayload, CreatedApiClientPayload, DaySheetPayload, FamilyStatementPayload, GlobalAutomationStatusPayload, IntegrationPayload, LedgerPayload, ModeKind, OfficePayload, OutboundMessagingStatusPayload, PatientClaimsPayload, PatientFormsPayload, PatientReliabilityPayload, PerioExamVersionsPayload, PracticeExportPayload, RecordBundlePayload, ReportIndexEntryPayload, RegistrationPayload, RulePackImportPreviewPayload, RulePackImportResultPayload, SavedWorklistPayload, SessionPayload, StaffTaskPayload, TakePaymentRequest, WaitlistBoardPayload, WaitlistEntryPayload, WaitlistOfferPayload, WebIntakeRequestPayload, WorkflowAlertPayload, WorkflowApprovalPayload, WorkflowRulePayload, WorkflowRuleVersionPayload, WorkflowRunPayload, WorklistBatchTargetPayload } from './lib/api/types';
   import { watchIdle, type IdleWatcher } from './lib/idle';
   import LockScreen from './lib/LockScreen.svelte';
   import { clockSkewNotice, displayName, onServerNoted, serverNow, shiftDate, todayIn } from './lib/time';
@@ -972,16 +973,19 @@
     stepPatientCard({ type: 'open' });
     const token = patientCard.token;
     try {
-      const [registration, forms, tasks, workflowAlerts] = await Promise.all([
+      const [registration, forms, reliability, tasks, workflowAlerts] = await Promise.all([
         readRegistration(patientId),
         readPatientForms(patientId),
+        canReadReliability
+          ? readPatientReliability(patientId, officeId || undefined).catch(() => null)
+          : Promise.resolve<PatientReliabilityPayload | null>(null),
         canReadPatientTasks ? listPatientTasks(patientId) : Promise.resolve<StaffTaskPayload[]>([]),
         listWorkflowAlerts({ patient_id: patientId, active_only: true }).catch(() => [] as WorkflowAlertPayload[]),
       ]);
       if (!isLive(patientCard, token)) return;
       stepPatientCard(
         current?.patientId === patientId
-          ? { type: 'loaded', token, view: { registration, forms, tasks, workflowAlerts } }
+          ? { type: 'loaded', token, view: { registration, forms, reliability, tasks, workflowAlerts } }
           : { type: 'failed', token },
       );
     } catch {
@@ -1148,6 +1152,7 @@
         patientName: chipLabel(patient, privacy),
         officeId: office.id,
         timeZone: office.timezone,
+        privacy,
         now: () => serverNow(),
         signedInProviderId: session.provider_id,
         wait: (read) => shell.wait(read),
@@ -1532,6 +1537,7 @@
   type PatientCardView = {
     registration: RegistrationPayload;
     forms: PatientFormsPayload;
+    reliability: PatientReliabilityPayload | null;
     tasks: StaffTaskPayload[];
     workflowAlerts: WorkflowAlertPayload[];
   };
@@ -1545,6 +1551,7 @@
   const activeOfficePerms = $derived(
     contribution?.ctx().officePermissions ?? contribution?.ctx().permissions ?? sessionHeldAnywhere,
   );
+  const canReadReliability = $derived(activeOfficePerms.includes('schedule.view'));
   const canReadPatientTasks = $derived(
     activeOfficePerms.includes('schedule.view') && activeOfficePerms.includes('patient.view'),
   );
@@ -1930,16 +1937,19 @@
     stepPatientCard({ type: 'open' });
     const token = patientCard.token;
     try {
-      const [registration, forms, tasks, workflowAlerts] = await Promise.all([
+      const [registration, forms, reliability, tasks, workflowAlerts] = await Promise.all([
         readRegistration(patient.patientId),
         readPatientForms(patient.patientId),
+        canReadReliability
+          ? readPatientReliability(patient.patientId, officeId || undefined).catch(() => null)
+          : Promise.resolve<PatientReliabilityPayload | null>(null),
         canReadPatientTasks ? listPatientTasks(patient.patientId) : Promise.resolve<StaffTaskPayload[]>([]),
         listWorkflowAlerts({ patient_id: patient.patientId, active_only: true }).catch(() => [] as WorkflowAlertPayload[]),
       ]);
       const stillCurrent = current?.patientId === patient.patientId;
       stepPatientCard(
         stillCurrent
-          ? { type: 'loaded', token, view: { registration, forms, tasks, workflowAlerts } }
+          ? { type: 'loaded', token, view: { registration, forms, reliability, tasks, workflowAlerts } }
           : { type: 'failed', token },
       );
     } catch (error) {
@@ -5638,6 +5648,7 @@
   <PatientCard
     card={patientView.registration}
     forms={patientView.forms}
+    reliability={patientView.reliability}
     tasks={patientView.tasks}
     workflowAlerts={patientView.workflowAlerts}
     canWriteTasks={canWriteTasks}

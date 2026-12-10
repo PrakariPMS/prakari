@@ -394,6 +394,7 @@ struct GroupEntry {
 }
 
 struct CollectedData {
+    offices: Vec<String>,
     resources: BTreeMap<String, ResourceMeta>,
     availability_by_day: BTreeMap<(String, String, NaiveDate), Vec<Segment>>,
     active: Vec<ActiveReservation>,
@@ -489,6 +490,7 @@ fn collect_data(
     apply_recovery(&mut broken, &mut active, &waitlist_fills);
 
     Ok(CollectedData {
+        offices: offices.to_vec(),
         resources,
         availability_by_day,
         active,
@@ -579,8 +581,18 @@ fn build_drill(
     let mut total_lost = 0;
     let mut total_recovered = 0;
     let mut total_unrecovered = 0;
+    let mut patient_misses: BTreeMap<String, i64> = BTreeMap::new();
     let mut rows = Vec::with_capacity(matched.len());
     for slot in matched {
+        let misses = if let Some(&cached) = patient_misses.get(&slot.patient_id) {
+            cached
+        } else {
+            let rel = crate::reliability::evaluate_for_offices(db, &slot.patient_id, &data.offices)
+                .map_err(crate::commands::CommandError::from)?;
+            patient_misses.extend([(slot.patient_id.clone(), rel.effective_misses)]);
+            rel.effective_misses
+        };
+        let excused = crate::reliability::latest_broken_event_excused(db, &slot.appointment_id)?;
         let recovered = slot.recovered_min();
         let unrecovered = slot.unrecovered_min();
         total_lost += slot.lost_min;
@@ -598,6 +610,12 @@ fn build_drill(
                 Cell::Number(recovered),
                 Cell::Number(unrecovered),
                 Cell::Text(slot.recovery_status().to_string()),
+                Cell::Number(misses),
+                Cell::Text(if excused {
+                    "Yes".to_string()
+                } else {
+                    String::new()
+                }),
             ],
             drill: None,
             patient_id: Some(slot.patient_id.clone()),
@@ -622,6 +640,8 @@ fn build_drill(
             Cell::Number(total_lost),
             Cell::Number(total_recovered),
             Cell::Number(total_unrecovered),
+            Cell::Empty,
+            Cell::Empty,
             Cell::Empty,
         ]),
         totals_drill: None,
@@ -1917,6 +1937,24 @@ fn drill_columns(basis: ResourceBasis) -> Vec<Column> {
             Some("recovered, partial, or unrecovered and recovery channel"),
             false,
         ),
+        column(
+            "patient_effective_misses",
+            "Patient misses",
+            ColumnKind::Count,
+            Some(
+                "patient's live effective misses in rolling reliability window within scoped offices",
+            ),
+            false,
+        ),
+        column(
+            "excused",
+            "Excused",
+            ColumnKind::Text,
+            Some(
+                "whether this appointment's broken event is currently excused on the reliability ledger",
+            ),
+            false,
+        ),
     ]
 }
 
@@ -1981,6 +2019,14 @@ fn definitions(late_cancel_hours: i64) -> Vec<Definition> {
         (
             "Unfilled Open Min",
             "Available resource minutes (net of unreleased blockouts) not covered by any scheduled or completed reservation on that resource and day.",
+        ),
+        (
+            "Patient misses",
+            "Patient's live rolling-window effective reliability misses within scoped offices.",
+        ),
+        (
+            "Excused",
+            "Yes when the broken event on this appointment is currently excused on the reliability ledger.",
         ),
     ]
     .into_iter()

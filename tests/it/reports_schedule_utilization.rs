@@ -1562,3 +1562,108 @@ fn invalid_group_by_weekday_filter_and_drill_tokens_are_refused() {
         );
     }
 }
+
+#[test]
+fn drill_columns_show_patient_effective_misses_excused_status_and_office_isolation() {
+    let mut books = books();
+    insert_prakari_chicago_office(&books.db);
+    set_provider(&books.db, GRACE, "Dr. Grace", "dentist");
+    insert_prakari_provider_office(&books.db, GRACE, NORTH, "2020-01-01", None);
+    insert_prakari_provider_office(&books.db, GRACE, SOUTH, "2020-01-01", None);
+    insert_chair(&books.db, CHAIR_1, NORTH, "Chair 1", "chair");
+    insert_chair(&books.db, SOUTH_CHAIR, SOUTH, "South 1", "chair");
+    add_chair_hours(&books.db, NORTH, CHAIR_1, 4, "08:00", "16:00");
+    add_chair_hours(&books.db, SOUTH, SOUTH_CHAIR, 4, "08:00", "16:00");
+    add_provider_hours(&books.db, NORTH, GRACE, 4, "08:00", "16:00");
+    add_provider_hours(&books.db, SOUTH, GRACE, 4, "08:00", "16:00");
+
+    let (pat, _) = new_patient(&books.db, "p1", "Nora", "North");
+    set_clock_offset(&mut books, "2026-10-08", 8, 0, -6);
+    let n1 = book_dentist(
+        &books,
+        "su-n1",
+        &pat,
+        NORTH,
+        CHAIR_1,
+        GRACE,
+        "2026-10-08T09:00:00",
+        "2026-10-08T10:00:00",
+    );
+    let n2 = book_dentist(
+        &books,
+        "su-n2",
+        &pat,
+        NORTH,
+        CHAIR_1,
+        GRACE,
+        "2026-10-08T11:00:00",
+        "2026-10-08T12:00:00",
+    );
+    let s1 = book_dentist(
+        &books,
+        "su-s1",
+        &pat,
+        SOUTH,
+        SOUTH_CHAIR,
+        GRACE,
+        "2026-10-08T13:00:00",
+        "2026-10-08T14:00:00",
+    );
+
+    schedule::cancel_appointment_for(
+        &books.db,
+        &request("su-c1", "su-c1"),
+        &n1,
+        CancelReason::Illness,
+    )
+    .unwrap();
+    schedule::mark_no_show(&books.db, &request("su-ns2", "su-ns2"), &n2).unwrap();
+    schedule::mark_no_show(&books.db, &request("su-ns3", "su-ns3"), &s1).unwrap();
+
+    // Excuse n1's late-cancel event.
+    let n1_event_id: String = books
+        .db
+        .conn()
+        .query_row(
+            "SELECT id FROM appointment_event WHERE appointment_id = ?1 AND type = 'cancelled' LIMIT 1",
+            [&n1],
+            |r| r.get(0),
+        )
+        .unwrap();
+    prakari::reliability::set_reliability_event_excuse(
+        &books.db,
+        &request("su-ex", "su-ex"),
+        &n1_event_id,
+        None,
+        true,
+        "Verified illness",
+    )
+    .unwrap();
+
+    let north_drill = shown(
+        &books,
+        &ReportRequest {
+            office_id: Some(NORTH.to_string()),
+            drill: Some("all".to_string()),
+            ..between("2026-10-08", "2026-10-08")
+        },
+    );
+    assert_eq!(north_drill.rows.len(), 2);
+    // Row 0 is n1 (excused -> "Yes"); North effective_misses = 1 (n2 only; s1 excluded).
+    assert_eq!(
+        north_drill.rows[0].cells[col_idx(&north_drill, "patient_effective_misses")],
+        Cell::Number(1)
+    );
+    assert_eq!(
+        north_drill.rows[0].cells[col_idx(&north_drill, "excused")],
+        Cell::Text("Yes".to_string())
+    );
+    assert_eq!(
+        north_drill.rows[1].cells[col_idx(&north_drill, "patient_effective_misses")],
+        Cell::Number(1)
+    );
+    assert_eq!(
+        north_drill.rows[1].cells[col_idx(&north_drill, "excused")],
+        Cell::Text(String::new())
+    );
+}

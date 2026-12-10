@@ -67,6 +67,7 @@ export type EmergencyFlow = {
   officeId: string;
   timeZone: string;
   now: () => Date;
+  privacy?: boolean;
   signedInProviderId: string | null;
   ask: (options: readonly SelectOption[], prompt: string, opts?: { initial?: string; confirms?: boolean }) => Promise<string>;
   askText: (prompt: string) => Promise<string>;
@@ -208,7 +209,14 @@ async function bookEmergency(flow: EmergencyFlow): Promise<BookedVisit> {
         appointmentId: booked.appointment_id,
         eventId: booked.event_id,
         date: start.date,
-        message: placedMessage(BOOKED_VERB, flow.patientName, booked.warnings, { ...names, ...chairNames(dayBook) }),
+        message: placedMessage(
+          BOOKED_VERB,
+          flow.patientName,
+          booked.warnings,
+          { ...names, ...chairNames(dayBook) },
+          booked.reliability_warning ?? null,
+          flow.privacy === true,
+        ),
       };
     });
     if (placed.kind === 'booked') return placed.value;

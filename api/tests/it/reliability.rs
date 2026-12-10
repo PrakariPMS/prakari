@@ -343,3 +343,233 @@ async fn api_reschedule_reason_excuse_and_patient_reliability_round_trip() {
     assert_eq!(rel3.status, StatusCode::OK);
     assert_eq!(rel3.json()["effective_misses"], 1);
 }
+
+#[tokio::test]
+async fn api_booking_reschedule_and_day_book_surface_reliability_v1_warnings_and_summary() {
+    let day4_1500 = FixedOffset::west_opt(7 * 3600)
+        .unwrap()
+        .with_ymd_and_hms(2027, 1, 4, 15, 0, 0)
+        .unwrap();
+    let day3_1000 = FixedOffset::west_opt(7 * 3600)
+        .unwrap()
+        .with_ymd_and_hms(2027, 1, 3, 10, 0, 0)
+        .unwrap();
+    let mut db = Db::create_prakari_in_memory(Clock::Fixed(day4_1500)).unwrap();
+    demo::seed_demo_today(&db, &demo::EVERY_WEEKDAY).unwrap();
+    db.conn()
+        .execute(
+            "UPDATE provider SET provider_role = 'dentist' WHERE id = ?1",
+            [DENTIST],
+        )
+        .unwrap();
+    let patient_id: String = db
+        .conn()
+        .query_row("SELECT id FROM patient ORDER BY id DESC LIMIT 1", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    let operatory_id: String = db
+        .conn()
+        .query_row(
+            "SELECT id FROM operatory WHERE office_id = ?1 AND kind = 'chair' ORDER BY id LIMIT 1",
+            [DEMO_OFFICE_ID],
+            |r| r.get(0),
+        )
+        .unwrap();
+
+    // Seed 1 historical no-show on 2027-01-03 using real schedule commands.
+    db.set_clock(Clock::Fixed(day3_1000));
+    let past_range = prakari::local_time::LocalRange {
+        starts_local: Some("2027-01-03T08:00:00"),
+        ends_local: Some("2027-01-03T09:00:00"),
+        start_utc_offset: None,
+        end_utc_offset: None,
+    };
+    let ns_req = |k: &'static str| prakari::commands::CommandRequest {
+        user_id: MANAGER_USER,
+        idempotency_key: k,
+        request_hash: k,
+    };
+    let past_ns = prakari::schedule::book_appointment(
+        &db,
+        &ns_req("seed-day3-ns"),
+        &prakari::schedule::NewAppointment {
+            patient_id: &patient_id,
+            office_id: DEMO_OFFICE_ID,
+            visit: past_range,
+            operatory: Some(prakari::schedule::ResourceSegment {
+                resource_id: &operatory_id,
+                range: past_range,
+            }),
+            dentist: Some(prakari::schedule::ResourceSegment {
+                resource_id: DENTIST,
+                range: past_range,
+            }),
+            hygienist: None,
+            appointment_type_id: Some(CROWN_TYPE),
+        },
+    )
+    .unwrap();
+    prakari::schedule::mark_no_show(&db, &ns_req("seed-day3-mark"), &past_ns.appointment_id)
+        .unwrap();
+    db.set_clock(Clock::Fixed(day4_1500));
+
+    let store = Store::spawn(db);
+    let app = router(AppState::new(store.clone(), Mode::Demo), None);
+    let session = send(
+        &app,
+        post_json("/api/session", None, json!({ "user_id": MANAGER_USER })),
+    )
+    .await;
+    assert_eq!(session.status, StatusCode::OK);
+    let cookie = session.session_pair();
+
+    // Book & late-cancel 1 appointment on 2027-01-05 (<24h from 2027-01-04 15:00 MST) -> 2 effective misses across 2 dates!
+    let slots_day5 = send(
+        &app,
+        get(
+            &format!(
+                "/api/booking-openings?office_id={DEMO_OFFICE_ID}&appointment_type_id={CROWN_TYPE}\
+                 &patient_id={patient_id}&minutes=60&from=2027-01-05&through=2027-01-05\
+                 &provider={DENTIST}&exam_dentist=none"
+            ),
+            Some(&cookie),
+        ),
+    )
+    .await;
+    assert_eq!(slots_day5.status, StatusCode::OK);
+    let day5 = slots_day5.json()["slots"].as_array().unwrap().clone();
+    assert!(!day5.is_empty(), "expected open slot on 2027-01-05");
+
+    let first_book = send(
+        &app,
+        post_json(
+            "/api/appointments",
+            Some(&cookie),
+            json!({
+                "idempotency_key": "rel-v1-b-0",
+                "patient_id": patient_id,
+                "office_id": DEMO_OFFICE_ID,
+                "appointment_type_id": CROWN_TYPE,
+                "starts_local": day5[0]["starts_local"],
+                "minutes": 60,
+                "operatory_id": day5[0]["operatory_id"],
+                "provider_id": day5[0]["provider_id"]
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(first_book.status, StatusCode::OK);
+    assert!(first_book.json().get("reliability_warning").is_none());
+    let first_id = first_book.json()["appointment_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let cancel = send(
+        &app,
+        post_json(
+            &format!("/api/appointments/{first_id}/cancel"),
+            Some(&cookie),
+            json!({ "reason": "illness" }),
+        ),
+    )
+    .await;
+    assert_eq!(cancel.status, StatusCode::OK);
+
+    // Next booking on 2027-01-06 emits factual reliability_warning (1 no-show, 1 late cancel)!
+    let slots_day6 = send(
+        &app,
+        get(
+            &format!(
+                "/api/booking-openings?office_id={DEMO_OFFICE_ID}&appointment_type_id={CROWN_TYPE}\
+                 &patient_id={patient_id}&minutes=60&from=2027-01-06&through=2027-01-06\
+                 &provider={DENTIST}&exam_dentist=none"
+            ),
+            Some(&cookie),
+        ),
+    )
+    .await;
+    assert_eq!(slots_day6.status, StatusCode::OK);
+    let day6 = slots_day6.json()["slots"].as_array().unwrap().clone();
+    assert!(day6.len() >= 2);
+
+    let warned_book = send(
+        &app,
+        post_json(
+            "/api/appointments",
+            Some(&cookie),
+            json!({
+                "idempotency_key": "rel-v1-warn-book",
+                "patient_id": patient_id,
+                "office_id": DEMO_OFFICE_ID,
+                "appointment_type_id": CROWN_TYPE,
+                "starts_local": day6[0]["starts_local"],
+                "minutes": 60,
+                "operatory_id": day6[0]["operatory_id"],
+                "provider_id": day6[0]["provider_id"]
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(warned_book.status, StatusCode::OK);
+    let wb = warned_book.json();
+    assert_eq!(
+        wb["reliability_warning"],
+        json!({
+            "effective_misses": 2,
+            "window_months": 24,
+            "no_show_count": 1,
+            "late_cancel_count": 1,
+            "message": "2 missed appointments in the last 24 months (1 no-show, 1 late cancel)."
+        })
+    );
+
+    // Reschedule also emits reliability_warning.
+    let warned_id = wb["appointment_id"].as_str().unwrap();
+    let warned_resched = send(
+        &app,
+        post_json(
+            &format!("/api/appointments/{warned_id}/reschedule"),
+            Some(&cookie),
+            json!({
+                "idempotency_key": "rel-v1-warn-resched",
+                "starts_local": day6[1]["starts_local"],
+                "minutes": 60,
+                "operatory_id": day6[1]["operatory_id"],
+                "provider_id": day6[1]["provider_id"]
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(warned_resched.status, StatusCode::OK);
+    assert_eq!(
+        warned_resched.json()["reliability_warning"]["effective_misses"],
+        2
+    );
+
+    // Day book card carries reliability summary for the patient.
+    let day_book = send(
+        &app,
+        get(
+            &format!("/api/day-book?office_id={DEMO_OFFICE_ID}&date=2027-01-06"),
+            Some(&cookie),
+        ),
+    )
+    .await;
+    assert_eq!(day_book.status, StatusCode::OK);
+    let cards = day_book.json()["appointments"].as_array().unwrap().clone();
+    let matching = cards
+        .iter()
+        .find(|c| c["appointment_id"] == warned_id)
+        .unwrap();
+    assert_eq!(
+        matching["reliability"],
+        json!({
+            "effective_misses": 2,
+            "window_months": 24,
+            "no_show_count": 1,
+            "late_cancel_count": 1,
+            "consecutive_kept_visits": 0
+        })
+    );
+}

@@ -1,10 +1,11 @@
 use chrono::{FixedOffset, TimeZone};
 use prakari::commands::{CommandError, Reader};
+use prakari::day_book;
 use prakari::db::{Clock, Db};
 use prakari::local_time::LocalRange;
 use prakari::online_intake::{self, OnlineBookingOpeningsQuery, OnlineBookingRuleInput};
 use prakari::permissions::Permission;
-use prakari::reliability::{self, ReliabilityError, ReliabilityIncidentKind};
+use prakari::reliability::{self, ReliabilityError, ReliabilityIncidentKind, ReliabilityWarning};
 use prakari::schedule::{
     self, CancelReason, ChangeInitiator, NewAppointment, Placement, ResourceSegment, TypedMove,
 };
@@ -771,4 +772,271 @@ fn online_booking_openings_never_vary_by_patient_reliability() {
 
     let after = online_intake::online_booking_openings(&b.db, &READER, &query).unwrap();
     assert_eq!(before, after);
+}
+
+fn book_result(
+    db: &Db,
+    key: &str,
+    patient_id: &str,
+    office_id: &str,
+    operatory_id: &str,
+    starts_local: &str,
+    ends_local: &str,
+) -> schedule::BookedAppointment {
+    let visit = LocalRange {
+        starts_local: Some(starts_local),
+        ends_local: Some(ends_local),
+        start_utc_offset: None,
+        end_utc_offset: None,
+    };
+    schedule::book_appointment(
+        db,
+        &request(key, key),
+        &NewAppointment {
+            patient_id,
+            office_id,
+            visit,
+            operatory: Some(ResourceSegment {
+                resource_id: operatory_id,
+                range: visit,
+            }),
+            dentist: Some(ResourceSegment {
+                resource_id: PRAKARI_PROVIDER,
+                range: visit,
+            }),
+            hygienist: None,
+            appointment_type_id: None,
+        },
+    )
+    .unwrap()
+}
+
+#[test]
+fn booking_and_reschedule_emit_factual_soft_warning_and_respect_office_scoping_and_recovery() {
+    let mut b = books();
+    insert_prakari_chicago_office(&b.db);
+    setup_office(&b.db, PRAKARI_OFFICE, OPERATORY, PRAKARI_PROVIDER);
+    setup_office(
+        &b.db,
+        PRAKARI_CHICAGO_OFFICE,
+        CHICAGO_OPERATORY,
+        PRAKARI_PROVIDER,
+    );
+
+    // 0 misses -> no warning on book.
+    set_clock_mst(&mut b, 2026, 10, 1, 9, 0);
+    let clean = book_result(
+        &b.db,
+        "w-clean",
+        &b.patient_id,
+        PRAKARI_OFFICE,
+        OPERATORY,
+        "2026-10-02T09:00:00",
+        "2026-10-02T10:00:00",
+    );
+    assert_eq!(clean.reliability_warning, None);
+
+    // 1 miss (below default warn_threshold = 2) -> still None.
+    set_clock_mst(&mut b, 2026, 10, 2, 10, 0);
+    schedule::mark_no_show(&b.db, &request("w-ns1", "w-ns1"), &clean.appointment_id).unwrap();
+    let one_miss = book_result(
+        &b.db,
+        "w-one",
+        &b.patient_id,
+        PRAKARI_OFFICE,
+        OPERATORY,
+        "2026-10-03T09:00:00",
+        "2026-10-03T10:00:00",
+    );
+    assert_eq!(one_miss.reliability_warning, None);
+
+    // 2nd miss (<24h cancel) -> reached warn_threshold = 2 -> factual soft warning emitted on book & reschedule.
+    set_clock_mst(&mut b, 2026, 10, 3, 7, 0);
+    schedule::cancel_appointment_for(
+        &b.db,
+        &request("w-lc2", "w-lc2"),
+        &one_miss.appointment_id,
+        CancelReason::Illness,
+    )
+    .unwrap();
+
+    let warned = book_result(
+        &b.db,
+        "w-two",
+        &b.patient_id,
+        PRAKARI_OFFICE,
+        OPERATORY,
+        "2026-10-10T09:00:00",
+        "2026-10-10T10:00:00",
+    );
+    assert_eq!(
+        warned.reliability_warning,
+        Some(ReliabilityWarning {
+            effective_misses: 2,
+            window_months: 24,
+            no_show_count: 1,
+            late_cancel_count: 1,
+            message: "2 missed appointments in the last 24 months (1 no-show, 1 late cancel)."
+                .to_string(),
+        })
+    );
+
+    // Cross-office isolation: booking the same patient at Chicago emits NO warning.
+    let chicago_book = book_result(
+        &b.db,
+        "w-chi",
+        &b.patient_id,
+        PRAKARI_CHICAGO_OFFICE,
+        CHICAGO_OPERATORY,
+        "2026-10-11T09:00:00",
+        "2026-10-11T10:00:00",
+    );
+    assert_eq!(chicago_book.reliability_warning, None);
+
+    // Reschedule at primary office ALSO emits the soft warning from the unified guard hook.
+    let new_range = LocalRange {
+        starts_local: Some("2026-10-12T09:00:00"),
+        ends_local: Some("2026-10-12T10:00:00"),
+        start_utc_offset: None,
+        end_utc_offset: None,
+    };
+    let moved = schedule::reschedule_appointment(
+        &b.db,
+        &request("w-resched", "w-resched"),
+        &warned.appointment_id,
+        &Placement {
+            visit: new_range,
+            operatory: Some(ResourceSegment {
+                resource_id: OPERATORY,
+                range: new_range,
+            }),
+            dentist: Some(ResourceSegment {
+                resource_id: PRAKARI_PROVIDER,
+                range: new_range,
+            }),
+            hygienist: None,
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        moved
+            .reliability_warning
+            .as_ref()
+            .map(|w| w.effective_misses),
+        Some(2)
+    );
+
+    // Excusing one incident drops effective_misses below threshold -> warning clears.
+    let rel_before =
+        reliability::patient_reliability(&b.db, &READER, &b.patient_id, Some(PRAKARI_OFFICE))
+            .unwrap();
+    let cancel_event = rel_before
+        .incidents
+        .iter()
+        .find(|i| i.kind == ReliabilityIncidentKind::LateCancel)
+        .unwrap()
+        .event_id
+        .clone();
+    reliability::set_reliability_event_excuse(
+        &b.db,
+        &request("w-excuse", "w-excuse"),
+        &cancel_event,
+        None,
+        true,
+        "Confirmed fever",
+    )
+    .unwrap();
+    let after_excuse = book_result(
+        &b.db,
+        "w-after-excuse",
+        &b.patient_id,
+        PRAKARI_OFFICE,
+        OPERATORY,
+        "2026-10-15T09:00:00",
+        "2026-10-15T10:00:00",
+    );
+    assert_eq!(after_excuse.reliability_warning, None);
+}
+
+#[test]
+fn day_book_attaches_office_scoped_reliability_summary() {
+    let mut b = books();
+    insert_prakari_chicago_office(&b.db);
+    setup_office(&b.db, PRAKARI_OFFICE, OPERATORY, PRAKARI_PROVIDER);
+    setup_office(
+        &b.db,
+        PRAKARI_CHICAGO_OFFICE,
+        CHICAGO_OPERATORY,
+        PRAKARI_PROVIDER,
+    );
+    let (clean_patient, _) = new_patient(&b.db, "clean", "Clara", "Clean");
+
+    set_clock_mst(&mut b, 2026, 10, 2, 10, 0);
+    let miss_appt = book_at(
+        &b.db,
+        "db-ns",
+        &b.patient_id,
+        PRAKARI_OFFICE,
+        OPERATORY,
+        "2026-10-02T09:00:00",
+        "2026-10-02T10:00:00",
+    );
+    schedule::mark_no_show(&b.db, &request("db-ns-m", "db-ns-m"), &miss_appt).unwrap();
+
+    set_clock_mst(&mut b, 2026, 10, 5, 8, 0);
+    let primary_visit = book_at(
+        &b.db,
+        "db-v1",
+        &b.patient_id,
+        PRAKARI_OFFICE,
+        OPERATORY,
+        "2026-10-05T09:00:00",
+        "2026-10-05T10:00:00",
+    );
+    let clean_visit = book_at(
+        &b.db,
+        "db-v2",
+        &clean_patient,
+        PRAKARI_OFFICE,
+        OPERATORY,
+        "2026-10-05T11:00:00",
+        "2026-10-05T12:00:00",
+    );
+    let chicago_visit = book_at(
+        &b.db,
+        "db-chi",
+        &b.patient_id,
+        PRAKARI_CHICAGO_OFFICE,
+        CHICAGO_OPERATORY,
+        "2026-10-05T13:00:00",
+        "2026-10-05T14:00:00",
+    );
+
+    let day = date("2026-10-05");
+    let primary_book = day_book::day_book(&b.db, &READER, PRAKARI_OFFICE, day).unwrap();
+    let card_missed = primary_book
+        .appointments
+        .iter()
+        .find(|a| a.appointment_id == primary_visit)
+        .unwrap();
+    assert_eq!(
+        card_missed
+            .reliability
+            .map(|r| (r.effective_misses, r.no_show_count)),
+        Some((1, 1))
+    );
+    let card_clean = primary_book
+        .appointments
+        .iter()
+        .find(|a| a.appointment_id == clean_visit)
+        .unwrap();
+    assert_eq!(card_clean.reliability, None);
+
+    let chicago_book = day_book::day_book(&b.db, &READER, PRAKARI_CHICAGO_OFFICE, day).unwrap();
+    let card_chicago = chicago_book
+        .appointments
+        .iter()
+        .find(|a| a.appointment_id == chicago_visit)
+        .unwrap();
+    assert_eq!(card_chicago.reliability, None);
 }

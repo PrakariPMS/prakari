@@ -151,6 +151,7 @@ pub struct BookedAppointment {
     pub appointment_id: String,
     pub event_id: String,
     pub warnings: Vec<ZoneWarning>,
+    pub reliability_warning: Option<crate::reliability::ReliabilityWarning>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -425,6 +426,16 @@ fn booking_at(office_id: Option<&str>) -> Access<'_> {
     }
 }
 
+fn map_reliability_error(err: crate::reliability::ReliabilityError) -> BookingError {
+    match err {
+        crate::reliability::ReliabilityError::Database(db) => BookingError::Database(db),
+        crate::reliability::ReliabilityError::Zone(zone) => {
+            BookingError::LocalTime(LocalTimeError::Zone(zone))
+        }
+        _ => BookingError::UnknownPatient,
+    }
+}
+
 fn booked_result(
     db: &Db,
     request: &CommandRequest,
@@ -435,10 +446,14 @@ fn booked_result(
     let event_id = command_event_id(db, request, operation, &appointment_id, event_type)?;
     let warnings = preference_zones::warnings(db, &appointment_id)
         .map_err(|failure| BookingError::LocalTime(LocalTimeError::Zone(failure)))?;
+    let reliability_warning =
+        crate::reliability::booking_warning_for_appointment(db, &appointment_id)
+            .map_err(map_reliability_error)?;
     Ok(BookedAppointment {
         appointment_id,
         event_id,
         warnings,
+        reliability_warning,
     })
 }
 
@@ -1136,7 +1151,8 @@ fn create_appointment(
         row.office_id,
         prepared.visit.starts_at,
         prepared.visit.ends_at,
-    )?;
+    )
+    .map_err(map_reliability_error)?;
     insert_appointment(db, row, prepared)?;
     let double_booked = reserve_all(
         db,
@@ -1260,7 +1276,8 @@ fn reschedule_with_reason(
         &stored.office_id,
         prepared.visit.starts_at,
         prepared.visit.ends_at,
-    )?;
+    )
+    .map_err(map_reliability_error)?;
     release_reservations(db, appointment_id, command_id)?;
     let double_booked = reserve_all(
         db,

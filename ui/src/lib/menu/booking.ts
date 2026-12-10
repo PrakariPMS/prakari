@@ -8,13 +8,16 @@ import type {
   BookingHistoryPayload,
   BookingOpeningsPayload,
   BookingProvidersPayload,
+  PatientReliabilityPayload,
   PredeterminationRequiredPayload,
   RebookAppointmentRequest,
+  ReliabilityWarningPayload,
   RescheduleAppointmentRequest,
   SlotConflictPayload,
   ZoneWarningPayload,
 } from '../api/types.ts';
 import { ApiError } from '../api/api.ts';
+import { reliabilityPillText, reliabilityWarningSuffix } from '../reliability.ts';
 import { MenuCancel } from './controller.ts';
 import type { SelectOption } from './model.ts';
 
@@ -155,6 +158,7 @@ export type RescheduleFlow = {
   date: string;
   visit: VisitPlacement;
   labDueOn?: string | null;
+  privacy?: boolean;
   chairs: Readonly<Record<string, string>>;
   wait: <T>(read: Promise<T>) => Promise<T>;
   ask: (options: readonly SelectOption[], prompt: string, confirms?: boolean) => Promise<string>;
@@ -188,6 +192,7 @@ export type RebookFlow = {
   visit: RebookVisit;
   officeId: string;
   date: string;
+  privacy?: boolean;
   chairs: Readonly<Record<string, string>>;
   wait: <T>(read: Promise<T>) => Promise<T>;
   ask: (options: readonly SelectOption[], prompt: string, confirms?: boolean) => Promise<string>;
@@ -234,6 +239,8 @@ export type BookFlow = {
   askTime: (prompt: string) => Promise<string>;
   loadTypes: () => Promise<readonly BookingAppointmentTypePayload[]>;
   loadHistory?: () => Promise<BookingHistoryPayload | null>;
+  loadReliability?: () => Promise<PatientReliabilityPayload | null>;
+  privacy?: boolean;
   loadProviders: (appointmentTypeId: string) => Promise<BookingProvidersPayload>;
   loadOpenings: (search: OpeningSearch) => Promise<BookingOpeningsPayload>;
   loadOpenPlanItems?: () => Promise<
@@ -458,15 +465,29 @@ async function attachPlanItems(
   return { ids, labDueOn, expiredPredeterminationOn };
 }
 
-async function readHistoryNote(flow: Pick<BookFlow, 'loadHistory'>): Promise<string | undefined> {
-  if (flow.loadHistory === undefined) return undefined;
-  try {
-    const history = await flow.loadHistory();
-    return history === null ? undefined : historyNote(history);
-  } catch (error) {
-    if (error instanceof MenuCancel) throw error;
-    return undefined;
-  }
+async function readHistoryNote(
+  flow: Pick<BookFlow, 'loadHistory' | 'loadReliability' | 'privacy'>,
+): Promise<string | undefined> {
+  if (flow.loadHistory === undefined && flow.loadReliability === undefined) return undefined;
+  const parts: string[] = [];
+  const [history, reliability] = await Promise.all([
+    flow.loadHistory === undefined
+      ? Promise.resolve(null)
+      : flow.loadHistory().catch((error: unknown) => {
+          if (error instanceof MenuCancel) throw error;
+          return null;
+        }),
+    flow.loadReliability === undefined
+      ? Promise.resolve(null)
+      : flow.loadReliability().catch((error: unknown) => {
+          if (error instanceof MenuCancel) throw error;
+          return null;
+        }),
+  ]);
+  if (history !== null) parts.push(historyNote(history));
+  const pill = reliabilityPillText(reliability, flow.privacy === true);
+  if (pill !== null) parts.push(pill);
+  return parts.length === 0 ? undefined : parts.join(NOTE_SEPARATOR);
 }
 
 export function typeOptions(types: readonly { id: string; name: string }[]): SelectOption[] {
@@ -575,24 +596,30 @@ export function bookedMessage(
   patientName: string,
   warnings: readonly ZoneWarningPayload[],
   names: Readonly<Record<string, string>>,
+  reliabilityWarning: ReliabilityWarningPayload | null = null,
+  privacy = false,
 ): string {
-  return placedMessage('Booked', patientName, warnings, names);
+  return placedMessage('Booked', patientName, warnings, names, reliabilityWarning, privacy);
 }
 
 export function rebookedMessage(
   patientName: string,
   warnings: readonly ZoneWarningPayload[],
   names: Readonly<Record<string, string>>,
+  reliabilityWarning: ReliabilityWarningPayload | null = null,
+  privacy = false,
 ): string {
-  return placedMessage('Rebooked', patientName, warnings, names);
+  return placedMessage('Rebooked', patientName, warnings, names, reliabilityWarning, privacy);
 }
 
 export function rescheduledMessage(
   patientName: string,
   warnings: readonly ZoneWarningPayload[],
   names: Readonly<Record<string, string>>,
+  reliabilityWarning: ReliabilityWarningPayload | null = null,
+  privacy = false,
 ): string {
-  return placedMessage('Rescheduled', patientName, warnings, names);
+  return placedMessage('Rescheduled', patientName, warnings, names, reliabilityWarning, privacy);
 }
 
 export function slotChoice(id: string): number | null {
@@ -671,15 +698,18 @@ export function placedMessage(
   patientName: string,
   warnings: readonly ZoneWarningPayload[],
   names: Readonly<Record<string, string>>,
+  reliabilityWarning: ReliabilityWarningPayload | null = null,
+  privacy = false,
 ): string {
   const who = patientName.trim();
   const lead = who === '' ? verb + '.' : verb + ' ' + who + '.';
-  if (warnings.length === 0) return lead;
+  const suffix = reliabilityWarningSuffix(reliabilityWarning, privacy);
+  if (warnings.length === 0) return lead + suffix;
   const parts = warnings.map((warning) => {
     const name = names[warning.resource_id] ?? warning.resource_id;
     return resourceKindLabel(warning.resource_kind) + ' ' + name;
   });
-  return lead + ' Outside preference zone: ' + parts.join(', ') + '.';
+  return lead + ' Outside preference zone: ' + parts.join(', ') + '.' + suffix;
 }
 
 function personOptions(people: readonly NamedPerson[], defaultId: string | null): SelectOption[] {
@@ -769,7 +799,13 @@ async function moveVisit(flow: RescheduleFlow): Promise<RescheduledVisit> {
         appointmentId: visit.appointmentId,
         eventId: moved.event_id,
         date: place.startsLocal.slice(0, 10),
-        message: rescheduledMessage(visit.patientName, moved.warnings, names),
+        message: rescheduledMessage(
+          visit.patientName,
+          moved.warnings,
+          names,
+          moved.reliability_warning ?? null,
+          flow.privacy === true,
+        ),
         providerId: place.providerId,
       };
     };
@@ -992,7 +1028,13 @@ async function finishBooking(
         appointmentId: booked.appointment_id,
         eventId: booked.event_id,
         date: place.startsLocal.slice(0, 10),
-        message: bookedMessage(flow.patientName, booked.warnings, names),
+        message: bookedMessage(
+          flow.patientName,
+          booked.warnings,
+          names,
+          booked.reliability_warning ?? null,
+          flow.privacy === true,
+        ),
       };
     },
   );
@@ -1034,7 +1076,13 @@ async function rebookVisit(flow: RebookFlow): Promise<BookedVisit> {
         appointmentId: booked.appointment_id,
         eventId: booked.event_id,
         date: place.startsLocal.slice(0, 10),
-        message: rebookedMessage(visit.patientName, booked.warnings, names),
+        message: rebookedMessage(
+          visit.patientName,
+          booked.warnings,
+          names,
+          booked.reliability_warning ?? null,
+          flow.privacy === true,
+        ),
       };
     },
   );

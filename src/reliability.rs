@@ -82,6 +82,7 @@ pub struct ReliabilityPolicy {
     pub no_show_weight: i64,
     pub late_cancel_weight: i64,
     pub recovery_kept_visits: i64,
+    pub warn_threshold: i64,
     pub enforcement_enabled: bool,
 }
 
@@ -92,6 +93,7 @@ impl Default for ReliabilityPolicy {
             no_show_weight: 1,
             late_cancel_weight: 1,
             recovery_kept_visits: 3,
+            warn_threshold: 2,
             enforcement_enabled: false,
         }
     }
@@ -120,6 +122,24 @@ pub struct ReliabilityIncident {
     pub rebooked: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReliabilitySummary {
+    pub effective_misses: i64,
+    pub window_months: u32,
+    pub no_show_count: i64,
+    pub late_cancel_count: i64,
+    pub consecutive_kept_visits: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReliabilityWarning {
+    pub effective_misses: i64,
+    pub window_months: u32,
+    pub no_show_count: i64,
+    pub late_cancel_count: i64,
+    pub message: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PatientReliability {
     pub patient_id: String,
@@ -141,21 +161,146 @@ pub struct PatientReliability {
     pub incidents: Vec<ReliabilityIncident>,
 }
 
+impl PatientReliability {
+    pub fn summary(&self) -> ReliabilitySummary {
+        ReliabilitySummary {
+            effective_misses: self.effective_misses,
+            window_months: self.window_months,
+            no_show_count: self.no_show_count,
+            late_cancel_count: self.late_cancel_count,
+            consecutive_kept_visits: self.consecutive_kept_visits,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BookingGuardOutcome {
     Allow,
+    Warn(ReliabilityWarning),
+}
+
+fn count_noun(count: i64, singular: &str, plural: &str) -> String {
+    if count == 1 {
+        format!("1 {singular}")
+    } else {
+        format!("{count} {plural}")
+    }
+}
+
+fn format_warning_message(
+    effective_misses: i64,
+    window_months: u32,
+    no_show_count: i64,
+    late_cancel_count: i64,
+) -> String {
+    let headline = format!(
+        "{} in the last {window_months} months",
+        count_noun(
+            effective_misses,
+            "missed appointment",
+            "missed appointments"
+        )
+    );
+    let mut parts = Vec::new();
+    if no_show_count > 0 {
+        parts.push(count_noun(no_show_count, "no-show", "no-shows"));
+    }
+    if late_cancel_count > 0 {
+        parts.push(count_noun(late_cancel_count, "late cancel", "late cancels"));
+    }
+    if parts.is_empty() {
+        format!("{headline}.")
+    } else {
+        format!("{headline} ({}).", parts.join(", "))
+    }
 }
 
 /// Single booking guard choke point invoked by `schedule::create_appointment`
-/// and `schedule::reschedule`. In Phase 1.5 this always allows bookings cleanly.
+/// and `schedule::reschedule`. In Reliability v1 it emits read-only factual
+/// soft warnings without blocking any booking or hiding any openings.
 pub(crate) fn check_booking_guard(
-    _db: &Db,
-    _patient_id: &str,
-    _office_id: &str,
+    db: &Db,
+    patient_id: &str,
+    office_id: &str,
     _starts_at: NaiveDateTime,
     _ends_at: NaiveDateTime,
-) -> Result<BookingGuardOutcome, rusqlite::Error> {
-    Ok(BookingGuardOutcome::Allow)
+) -> Result<BookingGuardOutcome, ReliabilityError> {
+    let policy = load_policy(db)?;
+    if policy.warn_threshold <= 0 {
+        return Ok(BookingGuardOutcome::Allow);
+    }
+    let rel = evaluate_for_offices(db, patient_id, &[office_id.to_string()])?;
+    if rel.effective_misses < policy.warn_threshold {
+        return Ok(BookingGuardOutcome::Allow);
+    }
+    Ok(BookingGuardOutcome::Warn(ReliabilityWarning {
+        effective_misses: rel.effective_misses,
+        window_months: rel.window_months,
+        no_show_count: rel.no_show_count,
+        late_cancel_count: rel.late_cancel_count,
+        message: format_warning_message(
+            rel.effective_misses,
+            rel.window_months,
+            rel.no_show_count,
+            rel.late_cancel_count,
+        ),
+    }))
+}
+
+pub(crate) fn booking_warning_for_appointment(
+    db: &Db,
+    appointment_id: &str,
+) -> Result<Option<ReliabilityWarning>, ReliabilityError> {
+    let meta: Option<(String, String, String, String)> = db
+        .conn()
+        .query_row(
+            "SELECT c.patient_id, a.office_id, a.starts_local, a.start_utc_offset
+             FROM appointment a
+             JOIN chart c ON c.id = a.chart_id
+             WHERE a.id = ?1",
+            [appointment_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .optional()?;
+    let Some((patient_id, office_id, starts_local, start_offset)) = meta else {
+        return Ok(None);
+    };
+    let Some(starts_utc) = parse_appointment_starts_utc(&starts_local, &start_offset) else {
+        return Ok(None);
+    };
+    match check_booking_guard(db, &patient_id, &office_id, starts_utc, starts_utc)? {
+        BookingGuardOutcome::Allow => Ok(None),
+        BookingGuardOutcome::Warn(warning) => Ok(Some(warning)),
+    }
+}
+
+pub(crate) fn latest_broken_event_excused(db: &Db, appointment_id: &str) -> rusqlite::Result<bool> {
+    let cancel_type = AppointmentStatus::Cancelled.as_str();
+    let noshow_type = AppointmentStatus::NoShow.as_str();
+    let excused: Option<i64> = db
+        .conn()
+        .query_row(
+            "SELECT ex.excused
+             FROM appointment_reliability_excuse ex
+             WHERE ex.target_event_id = (
+                 SELECT e.id
+                 FROM appointment_event e
+                 WHERE e.appointment_id = ?1
+                   AND e.type IN (?2, ?3)
+                   AND NOT EXISTS (
+                       SELECT 1 FROM appointment_event u
+                       WHERE u.undoes_event_id = e.id AND u.type = ?4
+                   )
+                 ORDER BY e.position DESC
+                 LIMIT 1
+             )
+             ORDER BY ex.position DESC
+             LIMIT 1",
+            params![appointment_id, cancel_type, noshow_type, UNDONE_EVENT],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(excused.unwrap_or(0) != 0)
 }
 
 pub fn set_reliability_event_excuse(
@@ -632,6 +777,19 @@ fn evaluate_patient(
     requested_office: Option<&str>,
     held: &BTreeSet<String>,
 ) -> Result<PatientReliability, ReliabilityError> {
+    let scoped_offices: Vec<String> = held
+        .iter()
+        .filter(|id| requested_office.is_none_or(|req| req == id.as_str()))
+        .cloned()
+        .collect();
+    evaluate_for_offices(db, patient_id, &scoped_offices)
+}
+
+pub(crate) fn evaluate_for_offices(
+    db: &Db,
+    patient_id: &str,
+    scoped_offices: &[String],
+) -> Result<PatientReliability, ReliabilityError> {
     let exists: Option<String> = db
         .conn()
         .query_row("SELECT id FROM patient WHERE id = ?1", [patient_id], |r| {
@@ -649,12 +807,7 @@ fn evaluate_patient(
         .checked_sub_months(Months::new(policy.window_months))
         .unwrap_or(today);
 
-    let scoped_offices: Vec<String> = held
-        .iter()
-        .filter(|id| requested_office.is_none_or(|req| req == id.as_str()))
-        .cloned()
-        .collect();
-    let offices_json = serde_json::to_string(&scoped_offices).unwrap_or_else(|_| "[]".to_string());
+    let offices_json = serde_json::to_string(scoped_offices).unwrap_or_else(|_| "[]".to_string());
     let family_ids = household_patient_ids(db, patient_id)?;
     let family_json = serde_json::to_string(&family_ids).unwrap_or_else(|_| "[]".to_string());
 

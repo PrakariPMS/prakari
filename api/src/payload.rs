@@ -138,7 +138,10 @@ use prakari::registration::{
     CoverageOrdinal, CoverageView, DuplicateCandidate, PlanKind, PlanListing, Registered,
     RegistrationView, ResponsibleView, ScannedCoverageCard, SubscriberRelationship,
 };
-use prakari::reliability::{PatientReliability, ReliabilityIncident, ReliabilityIncidentKind};
+use prakari::reliability::{
+    PatientReliability, ReliabilityIncident, ReliabilityIncidentKind, ReliabilitySummary,
+    ReliabilityWarning,
+};
 use prakari::reports::DepositKind;
 use prakari::reports::model::{Cell, Column, ColumnKind, Report, ReportDef, Row};
 use prakari::schedule::{
@@ -1300,6 +1303,27 @@ impl From<ZoneWarning> for ZoneWarningPayload {
 }
 
 #[derive(Debug, Clone, Serialize, TS)]
+pub struct ReliabilityWarningPayload {
+    pub effective_misses: i64,
+    pub window_months: u32,
+    pub no_show_count: i64,
+    pub late_cancel_count: i64,
+    pub message: String,
+}
+
+impl From<ReliabilityWarning> for ReliabilityWarningPayload {
+    fn from(warning: ReliabilityWarning) -> Self {
+        ReliabilityWarningPayload {
+            effective_misses: warning.effective_misses,
+            window_months: warning.window_months,
+            no_show_count: warning.no_show_count,
+            late_cancel_count: warning.late_cancel_count,
+            message: warning.message,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, TS)]
 pub struct MoveCheckPayload {
     pub free: bool,
 }
@@ -1309,6 +1333,9 @@ pub struct BookedAppointmentPayload {
     pub appointment_id: String,
     pub event_id: String,
     pub warnings: Vec<ZoneWarningPayload>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub reliability_warning: Option<ReliabilityWarningPayload>,
 }
 
 impl From<BookedAppointment> for BookedAppointmentPayload {
@@ -1317,6 +1344,7 @@ impl From<BookedAppointment> for BookedAppointmentPayload {
             appointment_id: booked.appointment_id,
             event_id: booked.event_id,
             warnings: booked.warnings.into_iter().map(Into::into).collect(),
+            reliability_warning: booked.reliability_warning.map(Into::into),
         }
     }
 }
@@ -1904,6 +1932,27 @@ impl From<UpcomingCoverage> for UpcomingCoveragePayload {
 }
 
 #[derive(Debug, Clone, Serialize, TS)]
+pub struct ReliabilitySummaryPayload {
+    pub effective_misses: i64,
+    pub window_months: u32,
+    pub no_show_count: i64,
+    pub late_cancel_count: i64,
+    pub consecutive_kept_visits: i64,
+}
+
+impl From<ReliabilitySummary> for ReliabilitySummaryPayload {
+    fn from(summary: ReliabilitySummary) -> Self {
+        ReliabilitySummaryPayload {
+            effective_misses: summary.effective_misses,
+            window_months: summary.window_months,
+            no_show_count: summary.no_show_count,
+            late_cancel_count: summary.late_cancel_count,
+            consecutive_kept_visits: summary.consecutive_kept_visits,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, TS)]
 pub struct AppointmentPayload {
     pub appointment_id: String,
     pub chart_id: String,
@@ -1936,6 +1985,7 @@ pub struct AppointmentPayload {
     pub allowed_actions: Vec<VisitActionPayload>,
     pub undo: Option<AppointmentUndoPayload>,
     pub deposit: Option<AppointmentDepositPayload>,
+    pub reliability: Option<ReliabilitySummaryPayload>,
 }
 
 impl From<DayAppointment> for AppointmentPayload {
@@ -1982,6 +2032,7 @@ impl From<DayAppointment> for AppointmentPayload {
                 .undo_event_id
                 .map(|event_id| AppointmentUndoPayload { event_id }),
             deposit: appointment.deposit.map(Into::into),
+            reliability: appointment.reliability.map(Into::into),
         }
     }
 }
