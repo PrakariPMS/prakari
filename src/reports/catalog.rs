@@ -38,6 +38,7 @@ use super::reactivation;
 use super::recall_outreach;
 use super::referrals;
 use super::schedule_calls;
+use super::schedule_utilization;
 use super::statements;
 use super::unapplied_payments;
 use super::unconfirmed;
@@ -79,6 +80,7 @@ pub const REPORTS: &[&ReportDef] = &[
     &provider_collections::DEF,
     &production_collections::DEF,
     &provider_productivity::DEF,
+    &schedule_utilization::DEF,
 ];
 
 pub const DAY_END_REPORTS: &[&ReportDef] = &[&close_history::DEF, &month_close::DEF];

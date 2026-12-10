@@ -45,6 +45,7 @@ mod recall_effectiveness;
 mod recall_outreach;
 mod referrals;
 mod schedule_calls;
+mod schedule_utilization;
 mod statements;
 pub(crate) mod unapplied_payments;
 pub(crate) mod unconfirmed;
