@@ -400,6 +400,91 @@ fn active_hygienists_on(db: &Db, office_id: &str, on: NaiveDate) -> rusqlite::Re
         .collect()
 }
 
+fn provider_blockouts(
+    db: &Db,
+    office_id: &str,
+    provider_id: &str,
+    window_start: NaiveDateTime,
+    window_end: NaiveDateTime,
+) -> Result<Vec<availability::Segment>, ReportError> {
+    let mut statement = db.conn().prepare_cached(
+        "SELECT starts_at, ends_at
+         FROM resource_reservation
+         WHERE appointment_id IS NULL
+           AND released_at IS NULL
+           AND office_id = ?1
+           AND provider_id = ?2
+           AND ends_at > ?3
+           AND starts_at < ?4
+         ORDER BY starts_at, ends_at",
+    )?;
+    let rows = statement.query_map(
+        params![
+            office_id,
+            provider_id,
+            SqlInstant(window_start),
+            SqlInstant(window_end)
+        ],
+        |row| {
+            let starts_at: SqlInstant = row.get(0)?;
+            let ends_at: SqlInstant = row.get(1)?;
+            Ok(availability::Segment {
+                starts_at: starts_at.0,
+                ends_at: ends_at.0,
+            })
+        },
+    )?;
+    let mut segments = Vec::new();
+    for row in rows {
+        segments.push(row?);
+    }
+    Ok(segments)
+}
+
+fn subtract_one_blockout(
+    segments: Vec<availability::Segment>,
+    block: &availability::Segment,
+) -> Vec<availability::Segment> {
+    if block.ends_at <= block.starts_at {
+        return segments;
+    }
+    let mut out = Vec::with_capacity(segments.len());
+    for seg in segments {
+        if seg.ends_at <= seg.starts_at {
+            continue;
+        }
+        if block.ends_at <= seg.starts_at || block.starts_at >= seg.ends_at {
+            out.push(seg);
+            continue;
+        }
+        if seg.starts_at < block.starts_at {
+            out.push(availability::Segment {
+                starts_at: seg.starts_at,
+                ends_at: block.starts_at,
+            });
+        }
+        if block.ends_at < seg.ends_at {
+            out.push(availability::Segment {
+                starts_at: block.ends_at,
+                ends_at: seg.ends_at,
+            });
+        }
+    }
+    out
+}
+
+fn subtract_intervals(
+    available: &[availability::Segment],
+    blocked: &[availability::Segment],
+) -> Vec<availability::Segment> {
+    let mut remaining = available.to_vec();
+    for block in blocked {
+        remaining = subtract_one_blockout(remaining, block);
+    }
+    remaining.sort_by_key(|seg| (seg.starts_at, seg.ends_at));
+    remaining
+}
+
 fn merged_minutes(intervals: &[availability::Segment]) -> i64 {
     let mut total = 0;
     let mut current: Option<(NaiveDateTime, NaiveDateTime)> = None;
@@ -437,7 +522,16 @@ fn office_available_minutes(db: &Db, office_id: &str, period: &Period) -> Result
                     office_id,
                     day,
                 )?;
-                total += merged_minutes(&intervals);
+                let (Some(window_start), Some(window_end)) = (
+                    intervals.iter().map(|seg| seg.starts_at).min(),
+                    intervals.iter().map(|seg| seg.ends_at).max(),
+                ) else {
+                    continue;
+                };
+                let blocked =
+                    provider_blockouts(db, office_id, &provider_id, window_start, window_end)?;
+                let net = subtract_intervals(&intervals, &blocked);
+                total += merged_minutes(&net);
             }
         }
         if day >= period.to {

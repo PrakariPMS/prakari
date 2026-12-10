@@ -83,6 +83,20 @@ fn discount_line_id(books: &Books, entry_id: &str) -> i64 {
         .unwrap()
 }
 
+fn fee_income_line_id(books: &Books, entry_id: &str) -> i64 {
+    books
+        .db
+        .conn()
+        .query_row(
+            "SELECT line.id FROM journal_line line \
+             JOIN account ON account.id = line.account_id \
+             WHERE line.entry_id = ?1 AND account.role = 'fee_income'",
+            [entry_id],
+            |row| row.get(0),
+        )
+        .unwrap()
+}
+
 fn write_off_line_id(books: &Books, entry_id: &str) -> i64 {
     books
         .db
@@ -1079,7 +1093,7 @@ fn monthly_review_combines_write_offs_adjustments_and_fee_waivers_while_excludin
                 occurred_on: date("2026-11-10"),
             },
             AdjustmentReviewLine {
-                journal_line_id: discount_line_id(&books, &waive_entry),
+                journal_line_id: fee_income_line_id(&books, &waive_entry),
                 entry_id: waive_entry,
                 kind: AdjustmentKind::PatientAdjustment,
                 front_desk: false,

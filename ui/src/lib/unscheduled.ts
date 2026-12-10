@@ -29,6 +29,7 @@ const CANCEL_REASON_WORDS: Readonly<Record<CancelReasonPayload, string>> = {
   schedule_conflict: 'schedule conflict',
   illness: 'illness',
   cost: 'cost',
+  office_cancelled: 'office cancelled',
   other: 'other',
 };
 

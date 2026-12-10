@@ -980,3 +980,85 @@ async fn waitlist_policy_routes_refuse_unknown_fields_and_non_manager_policy_cha
     .await;
     assert_eq!(bad_waitlist.status, StatusCode::BAD_REQUEST);
 }
+
+#[tokio::test]
+async fn api_office_cancelled_round_trips_and_suppresses_late_cancel_fee() {
+    let (app, store, manager_cookie) = demo_app_at(2027, 1, 4, 9).await;
+    free_today_afternoon(&store).await;
+    let patient_id = first_patients(&store, 1).await.remove(0);
+
+    let set_pol = send(
+        &app,
+        post_json(
+            "/api/practice/policies",
+            Some(&manager_cookie),
+            json!({
+                "idempotency_key": "pol-office-cancel",
+                "late_cancel_hours": 24,
+                "late_cancel_fee_cents": 7500,
+                "late_cancel_fee_code": "D9986",
+                "long_visit_threshold_minutes": 120,
+                "long_visit_deposit_cents": 0
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(set_pol.status, StatusCode::OK);
+
+    let (starts_local, chair_id, provider_id) = first_opening(
+        &app,
+        &manager_cookie,
+        &patient_id,
+        60,
+        "2027-01-04",
+        "2027-01-04",
+    )
+    .await;
+    let book = send(
+        &app,
+        post_json(
+            "/api/appointments",
+            Some(&manager_cookie),
+            json!({
+                "idempotency_key": "book-office-cancel",
+                "patient_id": patient_id,
+                "office_id": DEMO_OFFICE_ID,
+                "appointment_type_id": CROWN_TYPE,
+                "starts_local": starts_local,
+                "minutes": 60,
+                "operatory_id": chair_id,
+                "provider_id": provider_id,
+                "exam_dentist_id": null
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(book.status, StatusCode::OK);
+    let appointment_id = book.json()["appointment_id"].as_str().unwrap().to_string();
+
+    let cancel = send(
+        &app,
+        post_json(
+            &format!("/api/appointments/{appointment_id}/cancel"),
+            Some(&manager_cookie),
+            json!({ "reason": "office_cancelled" }),
+        ),
+    )
+    .await;
+    assert_eq!(cancel.status, StatusCode::OK);
+    let cancel_json = cancel.json();
+    assert!(cancel_json["late_cancel_fee_id"].is_null());
+    assert!(cancel_json["late_cancel_fee_cents"].is_null());
+
+    let cancelled_list = send(&app, get("/api/cancelled-visits", Some(&manager_cookie))).await;
+    assert_eq!(cancelled_list.status, StatusCode::OK);
+    let row = cancelled_list
+        .json()
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["appointment_id"] == appointment_id)
+        .cloned()
+        .expect("cancelled row present");
+    assert_eq!(row["cancel_reason"], "office_cancelled");
+}

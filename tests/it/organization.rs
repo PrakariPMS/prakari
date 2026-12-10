@@ -275,6 +275,7 @@ fn installing_the_practice_seeds_the_ten_accounts_of_the_books() {
             "bank",
             "contractual_write_off",
             "discount",
+            "fee_income",
             "opening_balance_equity",
             "patient_credit",
             "production",

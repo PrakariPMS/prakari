@@ -32,8 +32,7 @@ const LATE_CANCEL_FEE_TABLE: &str = "late_cancel_fee";
 const APPOINTMENT_DEPOSIT_TABLE: &str = "appointment_deposit";
 
 const ACCOUNTS_RECEIVABLE: &str = "accounts_receivable";
-const PRODUCTION: &str = "production";
-const DISCOUNT: &str = "discount";
+const FEE_INCOME: &str = "fee_income";
 const OFFICE_CHART_ROLE: &str = "office";
 const DEFAULT_WAITLIST_DESTINATION: &str = "waitlist";
 const WAITLIST_OFFER_OUTBOX_KIND: &str = "waitlist_offer";
@@ -987,12 +986,12 @@ pub fn waive_late_cancel_fee(
                 .ok_or(WaitlistPolicyError::UnknownPatient)?;
             let practice_id = office_practice_id(db, &fee.office_id)?;
             let occurred_on = local_time::local_today(db, &fee.office_id)?;
-            let discount_account = account_id_for_role(db, &practice_id, DISCOUNT)?;
+            let fee_income_account = account_id_for_role(db, &practice_id, FEE_INCOME)?;
             let receivable_account = account_id_for_role(db, &practice_id, ACCOUNTS_RECEIVABLE)?;
             let lines = [
                 NewLine {
                     chart_id: Some(&chart_id),
-                    ..NewLine::debit(&discount_account, &fee.office_id, fee.amount_cents)
+                    ..NewLine::debit(&fee_income_account, &fee.office_id, fee.amount_cents)
                 },
                 NewLine {
                     chart_id: Some(&chart_id),
@@ -1469,6 +1468,9 @@ fn maybe_post_late_cancel_fee(
     reason: Option<CancelReason>,
     command_id: &str,
 ) -> Result<(), BookingError> {
+    if reason.is_some_and(CancelReason::is_office_initiated) {
+        return Ok(());
+    }
     let policies = match read_practice_policies_raw(db) {
         Ok(value) => value,
         Err(WaitlistPolicyError::Database(inner)) => return Err(BookingError::Database(inner)),
@@ -1500,7 +1502,7 @@ fn maybe_post_late_cancel_fee(
         Err(WaitlistPolicyError::Database(inner)) => return Err(BookingError::Database(inner)),
         Err(_) => return Ok(()),
     };
-    let production_account = match account_id_for_role(db, &practice_id, PRODUCTION) {
+    let fee_income_account = match account_id_for_role(db, &practice_id, FEE_INCOME) {
         Ok(id) => id,
         Err(WaitlistPolicyError::Database(inner)) => return Err(BookingError::Database(inner)),
         Err(_) => return Ok(()),
@@ -1518,7 +1520,7 @@ fn maybe_post_late_cancel_fee(
         NewLine {
             chart_id: Some(&slot.chart_id),
             ..NewLine::credit(
-                &production_account,
+                &fee_income_account,
                 &slot.office_id,
                 policies.late_cancel_fee_cents,
             )
@@ -1575,6 +1577,7 @@ fn cancel_reason_text(reason: CancelReason) -> &'static str {
         CancelReason::ScheduleConflict => "schedule conflict",
         CancelReason::Illness => "illness",
         CancelReason::Cost => "cost",
+        CancelReason::OfficeCancelled => "office cancelled",
         CancelReason::Other => "other",
     }
 }

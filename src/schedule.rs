@@ -547,6 +547,7 @@ pub enum CancelReason {
     ScheduleConflict,
     Illness,
     Cost,
+    OfficeCancelled,
     Other,
 }
 
@@ -556,8 +557,13 @@ impl CancelReason {
             CancelReason::ScheduleConflict => "schedule_conflict",
             CancelReason::Illness => "illness",
             CancelReason::Cost => "cost",
+            CancelReason::OfficeCancelled => "office_cancelled",
             CancelReason::Other => "other",
         }
+    }
+
+    pub const fn is_office_initiated(self) -> bool {
+        matches!(self, CancelReason::OfficeCancelled)
     }
 
     pub fn from_stored(text: &str) -> Option<Self> {
@@ -565,6 +571,7 @@ impl CancelReason {
             "schedule_conflict" => Some(CancelReason::ScheduleConflict),
             "illness" => Some(CancelReason::Illness),
             "cost" => Some(CancelReason::Cost),
+            "office_cancelled" => Some(CancelReason::OfficeCancelled),
             "other" => Some(CancelReason::Other),
             _ => None,
         }

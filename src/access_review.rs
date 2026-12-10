@@ -875,8 +875,8 @@ pub fn monthly_write_off_review(
                  LEFT JOIN late_cancel_fee fee \
                    ON fee.waive_journal_entry_id = COALESCE(entry.reverses_id, entry.id) \
                  WHERE (account.role = 'contractual_write_off' \
-                        OR (account.role = 'discount' \
-                            AND (adj.id IS NOT NULL OR fee.id IS NOT NULL))) \
+                        OR (account.role = 'discount' AND adj.id IS NOT NULL) \
+                        OR (account.role IN ('discount', 'fee_income') AND fee.id IS NOT NULL)) \
                    AND entry.occurred_on >= ?1 AND entry.occurred_on < ?2 \
                  ORDER BY entry.occurred_on, line.id",
             )?

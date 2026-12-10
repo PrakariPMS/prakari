@@ -44,7 +44,7 @@ export type FlowEventPayload = { event_id: string, };
 
 export type UndoAppointmentEventRequest = { event_id: string, };
 
-export type CancelReasonPayload = "schedule_conflict" | "illness" | "cost" | "other";
+export type CancelReasonPayload = "schedule_conflict" | "illness" | "cost" | "office_cancelled" | "other";
 
 export type CancelAppointmentRequest = { reason?: CancelReasonPayload | null, };
 

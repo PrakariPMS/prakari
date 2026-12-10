@@ -1363,8 +1363,8 @@ CREATE TABLE account (
   practice_id  TEXT NOT NULL REFERENCES practice (id),
   role         TEXT NOT NULL
                CHECK (role IN ('accounts_receivable', 'undeposited_funds', 'bank', 'production',
-                               'contractual_write_off', 'discount', 'sales_tax_payable',
-                               'patient_credit', 'unapplied_payer_funds',
+                               'fee_income', 'contractual_write_off', 'discount',
+                               'sales_tax_payable', 'patient_credit', 'unapplied_payer_funds',
                                'opening_balance_equity')),
   name         TEXT NOT NULL,
   UNIQUE (practice_id, role)

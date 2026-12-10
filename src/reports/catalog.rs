@@ -385,12 +385,13 @@ fn audit_shown_patients(db: &Db, pending: &PendingReport) -> rusqlite::Result<()
     let (Some(table), Some(report)) = (pending.definition.row_audit_table, &pending.report) else {
         return Ok(());
     };
-    let month_close_statements = pending.definition.name == month_close::NAME
-        && report
-            .filters
-            .iter()
-            .any(|filter| filter.name == "group_by" && filter.value == statements::VIEW);
-    let accounts_view = pending.definition.name == ar_aging::NAME || month_close_statements;
+    let statements_view = report
+        .filters
+        .iter()
+        .any(|filter| filter.name == "group_by" && filter.value == statements::VIEW);
+    let month_close_statements = pending.definition.name == month_close::NAME && statements_view;
+    let accounts_view =
+        month_close_statements || (pending.definition.name == ar_aging::NAME && statements_view);
     let through = month_close_statements
         .then(|| report.period.as_ref().map(|period| period.to))
         .flatten();

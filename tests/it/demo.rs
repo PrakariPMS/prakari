@@ -146,9 +146,9 @@ fn seeding_a_fresh_database_succeeds_and_leaves_the_journal_balanced() {
 }
 
 #[test]
-fn the_demo_seeds_the_ten_accounts_and_a_standard_default_schedule_pricing_every_demo_code() {
+fn the_demo_seeds_the_eleven_accounts_and_a_standard_default_schedule_pricing_every_demo_code() {
     let db = seeded(WEDNESDAY);
-    assert_eq!(count(&db, "SELECT COUNT(*) FROM account"), 10);
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM account"), 11);
     let default_name: String = db
         .conn()
         .query_row(

@@ -1537,3 +1537,94 @@ fn a_reader_with_full_production_at_north_and_own_production_at_south_sees_all_a
     .unwrap();
     assert!(south_rao_drill.rows.is_empty());
 }
+
+#[test]
+fn production_and_provider_collections_both_prefer_procedure_office_and_provider_over_line_columns()
+{
+    let books = reporting_books();
+    insert_prakari_chicago_office(&books.db);
+    set_practice_fee(&books.db, 100_000);
+    let grace_north = crown(&books, "grace-n", GRACE, NORTH, "2026-10-05");
+    // Simulate a cross-office/cross-provider adjustment line on that procedure.
+    let command_id = "01JA000000000000000000C999";
+    execute(
+        &books.db,
+        "INSERT INTO command \
+         (id, user_id, operation, idempotency_key, request_hash, result, received_at) \
+         VALUES (?1, ?2, 'post_patient_adjustment', ?1, 'hash', '', '2026-10-06T12:00:00.000Z')",
+        [command_id, PRAKARI_ACTOR],
+    );
+    let disc_acct = account_id(&books, "discount");
+    let ar_acct = account_id(&books, "accounts_receivable");
+    let mut disc_line = NewLine::debit(&disc_acct, SOUTH, 15_000);
+    disc_line.procedure_id = Some(&grace_north.procedure_id);
+    disc_line.provider_id = Some(RAO);
+    disc_line.chart_id = Some(&books.chart_id);
+    let mut ar_line = NewLine::credit(&ar_acct, SOUTH, 15_000);
+    ar_line.procedure_id = Some(&grace_north.procedure_id);
+    ar_line.provider_id = Some(RAO);
+    ar_line.chart_id = Some(&books.chart_id);
+    ar_line.responsible_person_id = Some(&books.person_id);
+    journal::post_entry(
+        &books.db,
+        &NewEntry {
+            practice_id: PRAKARI_PRACTICE,
+            occurred_on: date("2026-10-06"),
+            command_id,
+            lines: &[disc_line, ar_line],
+        },
+    )
+    .unwrap();
+
+    let prod_north = catalog::run_report(
+        &books.db,
+        &READER,
+        "production",
+        &ReportRequest {
+            from: Some(date("2026-10-01")),
+            to: Some(date("2026-10-31")),
+            office_id: Some(NORTH.to_string()),
+            group_by: Some("office_provider".to_string()),
+            ..ReportRequest::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(prod_north.rows.len(), 1);
+    assert_eq!(prod_north.rows[0].key, format!("{NORTH}:{GRACE}"));
+    assert_eq!(
+        figures(&prod_north.rows[0].cells),
+        [100_000, 15_000, 85_000]
+    );
+
+    let prod_south = catalog::run_report(
+        &books.db,
+        &READER,
+        "production",
+        &ReportRequest {
+            from: Some(date("2026-10-01")),
+            to: Some(date("2026-10-31")),
+            office_id: Some(SOUTH.to_string()),
+            group_by: Some("office_provider".to_string()),
+            ..ReportRequest::default()
+        },
+    )
+    .unwrap();
+    assert!(prod_south.rows.is_empty());
+
+    let coll_north = catalog::run_report(
+        &books.db,
+        &READER,
+        "provider_collections",
+        &ReportRequest {
+            from: Some(date("2026-10-01")),
+            to: Some(date("2026-10-31")),
+            office_id: Some(NORTH.to_string()),
+            group_by: Some("office_provider".to_string()),
+            ..ReportRequest::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(coll_north.rows.len(), 1);
+    assert_eq!(coll_north.rows[0].key, format!("{NORTH}:{GRACE}"));
+    assert_eq!(coll_north.rows[0].cells[3], Cell::Number(15_000));
+}

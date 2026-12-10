@@ -380,6 +380,8 @@ fn by_responsible(lines: &[SelectedLine]) -> Vec<ResponsibleReceivable> {
         .collect()
 }
 
+/// Selects journal lines matching `selection`, attributing office and provider
+/// from the originating `procedure` first and falling back to `journal_line`.
 fn selected_lines(
     db: &Db,
     scope: &ReportScope,
@@ -392,19 +394,19 @@ fn selected_lines(
         Some(crate::db::to_json(selection.operations)?)
     };
     let sql = format!(
-        "SELECT line.id, line.office_id, {amount}, line.responsible_person_id, \
-                entry.occurred_on, line.procedure_id, \
-                COALESCE(line.provider_id, \
-                         (SELECT provider_id FROM procedure WHERE id = line.procedure_id)), \
+        "SELECT line.id, COALESCE(proc.office_id, line.office_id), {amount}, \
+                line.responsible_person_id, entry.occurred_on, line.procedure_id, \
+                COALESCE(proc.provider_id, line.provider_id), \
                 line.claim_id \
          FROM journal_line line \
          JOIN journal_entry entry ON entry.id = line.entry_id \
          JOIN command ON command.id = entry.command_id \
          JOIN account ON account.id = line.account_id \
+         LEFT JOIN procedure proc ON proc.id = line.procedure_id \
          WHERE entry.practice_id = ?1 AND entry.occurred_on <= ?2 \
            AND (?3 IS NULL OR entry.occurred_on >= ?3) \
            AND account.practice_id = entry.practice_id AND account.role = ?4 \
-           AND (?5 IS NULL OR line.office_id = ?5) \
+           AND (?5 IS NULL OR COALESCE(proc.office_id, line.office_id) = ?5) \
            AND {line_filter} \
            AND (?6 IS NULL OR command.operation IN (SELECT value FROM json_each(?6))) \
          ORDER BY line.id",

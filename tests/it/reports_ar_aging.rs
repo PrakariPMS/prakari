@@ -216,7 +216,7 @@ fn bucket_row(key: &str, label: &str, patient: i64, insurance: i64, write_off: i
             Cell::Number(write_off),
             Cell::Number(patient + insurance + write_off),
         ],
-        drill: None,
+        drill: Some(key.to_string()),
         patient_id: None,
     }
 }
@@ -325,7 +325,7 @@ fn a_patient_balance_75_days_old_and_a_claim_40_days_old_sit_in_separate_columns
     assert_eq!(report.period, None);
     assert_eq!(report.office_id, None);
     assert_eq!(report.filters, Vec::new());
-    assert_eq!(report.totals_drill, None);
+    assert_eq!(report.totals_drill, Some("all".to_string()));
     assert!(!report.drilled);
     assert_eq!(
         report.columns,
@@ -1229,4 +1229,205 @@ fn a_statements_read_audits_each_patient_behind_its_rows_once_even_when_the_row_
         audited_patients(&books, "recall_outreach"),
         vec![(guarantor.clone(), guarantor.clone())]
     );
+}
+
+#[test]
+fn bucket_and_all_drills_tie_to_summary_audit_shown_patients_and_reject_invalid_tokens() {
+    let mut books = aging_books();
+    add_carrier_and_plan(
+        &books,
+        DELTA,
+        "Delta",
+        DELTA_PLAN,
+        "Delta PPO",
+        DELTA_SCHEDULE,
+    );
+    let patient_code = "01JA0000000000000000000301";
+    let insurance_code = "01JA0000000000000000000302";
+    add_code_with_fee(&books, patient_code, "D2391", 48_000);
+    add_code_with_fee(&books, insurance_code, "D2740", 120_000);
+    insert_fee(&books.db, DELTA_SCHEDULE, insurance_code, Some(120_000));
+
+    let (insured_patient_id, insured_person, insured_chart) =
+        add_patient(&books, "insured-patient", "Nora", "Vance");
+    add_coverage(
+        &books,
+        "01JA0000000000000000000311",
+        &insured_chart,
+        DELTA_PLAN,
+        &insured_person,
+        "primary",
+    );
+
+    // Recent self-pay patient in 0-30 bucket.
+    set_day(&mut books, 2026, 11, 1);
+    charge_procedure(
+        &books,
+        "patient-14d",
+        &books.chart_id,
+        patient_code,
+        NORTH,
+        "2026-11-01",
+    );
+
+    // 75-day service date in 61-90; 40-day submitted claim in 31-60.
+    set_day(&mut books, 2026, 9, 1);
+    let (insured_proc, _) = charge_procedure(
+        &books,
+        "insured-75d",
+        &insured_chart,
+        insurance_code,
+        NORTH,
+        "2026-09-01",
+    );
+    set_day(&mut books, 2026, 10, 6);
+    submit_claim(
+        &books,
+        "claim-40d",
+        &insured_chart,
+        "01JA0000000000000000000311",
+        &insured_proc,
+    );
+
+    set_today(&mut books);
+    let summary = run_aging(&books, &ReportRequest::default());
+    assert_eq!(summary.totals_drill, Some("all".to_string()));
+    assert_eq!(audited_patients(&books, "ar_aging"), Vec::new());
+
+    // Drilling just "0-30" audits only the patient shown in 0-30 (no blanket account audit).
+    let zero_thirty = run_aging(
+        &books,
+        &ReportRequest {
+            drill: Some("0-30".to_string()),
+            ..ReportRequest::default()
+        },
+    );
+    assert_eq!(zero_thirty.rows.len(), 1);
+    assert_eq!(
+        audited_patients(&books, "ar_aging")
+            .into_iter()
+            .map(|(pid, _)| pid)
+            .collect::<Vec<_>>(),
+        vec![books.patient_id.clone()]
+    );
+
+    for row in &summary.rows {
+        let token = row.drill.clone().unwrap();
+        let drill = run_aging(
+            &books,
+            &ReportRequest {
+                drill: Some(token),
+                ..ReportRequest::default()
+            },
+        );
+        assert!(drill.drilled);
+        assert_eq!(drill.totals_drill, None);
+        assert!(drill.columns[0].phi);
+        assert_eq!(
+            drill
+                .columns
+                .iter()
+                .map(|c| c.key.as_str())
+                .collect::<Vec<_>>(),
+            vec![
+                "patient",
+                "aged_from",
+                "claim",
+                "patient_balance",
+                "insurance",
+                "write_off",
+                "total",
+            ]
+        );
+        assert!(drill.rows.iter().all(|r| r.patient_id.is_some()));
+        let mut sum_pat = 0i64;
+        let mut sum_ins = 0i64;
+        let mut sum_wo = 0i64;
+        for r in &drill.rows {
+            if let (Cell::Number(p), Cell::Number(i), Cell::Number(w), Cell::Number(t)) =
+                (&r.cells[3], &r.cells[4], &r.cells[5], &r.cells[6])
+            {
+                assert_eq!(*p + *i + *w, *t);
+                sum_pat += *p;
+                sum_ins += *i;
+                sum_wo += *w;
+            } else {
+                panic!("unexpected cell types in ar_aging drill");
+            }
+        }
+        assert_eq!(
+            drill.totals.unwrap(),
+            vec![
+                Cell::Empty,
+                Cell::Empty,
+                Cell::Empty,
+                Cell::Number(sum_pat),
+                Cell::Number(sum_ins),
+                Cell::Number(sum_wo),
+                Cell::Number(sum_pat + sum_ins + sum_wo),
+            ]
+        );
+        assert_eq!(
+            vec![
+                Cell::Number(sum_pat),
+                Cell::Number(sum_ins),
+                Cell::Number(sum_wo),
+                Cell::Number(sum_pat + sum_ins + sum_wo),
+            ],
+            row.cells[1..5]
+        );
+    }
+
+    let mut expected_audited = vec![insured_patient_id.clone(), books.patient_id.clone()];
+    expected_audited.sort();
+    expected_audited.dedup();
+    let mut actual_audited: Vec<String> = audited_patients(&books, "ar_aging")
+        .into_iter()
+        .map(|(pid, _)| pid)
+        .collect();
+    actual_audited.sort();
+    actual_audited.dedup();
+    assert_eq!(actual_audited, expected_audited);
+
+    // Drilling "all" totals ties to summary totals.
+    let all_drill = run_aging(
+        &books,
+        &ReportRequest {
+            drill: Some("all".to_string()),
+            ..ReportRequest::default()
+        },
+    );
+    assert!(all_drill.drilled);
+    assert_eq!(all_drill.rows.len(), 2);
+    assert_eq!(
+        &all_drill.totals.unwrap()[3..7],
+        &summary.totals.unwrap()[1..5]
+    );
+
+    // Invalid drill tokens and drilling on statements view are refused.
+    assert!(matches!(
+        catalog::run_report(
+            &books.db,
+            &READER,
+            "ar_aging",
+            &ReportRequest {
+                drill: Some("bad".to_string()),
+                ..ReportRequest::default()
+            },
+        ),
+        Err(ReportError::Invalid("drill"))
+    ));
+    assert!(matches!(
+        catalog::run_report(
+            &books.db,
+            &READER,
+            "ar_aging",
+            &ReportRequest {
+                group_by: Some("statements".to_string()),
+                drill: Some("all".to_string()),
+                ..ReportRequest::default()
+            },
+        ),
+        Err(ReportError::Invalid("drill"))
+    ));
 }

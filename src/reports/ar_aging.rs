@@ -1,10 +1,13 @@
 use std::collections::BTreeSet;
 
 use chrono::{Days, NaiveDate};
+use rusqlite::OptionalExtension;
 
 use crate::commands::Reader;
+use crate::dates::date_text;
 use crate::db::Db;
 use crate::local_time;
+use crate::patients;
 use crate::permissions::Permission;
 use crate::receipts::{self, OpenReceivable};
 
@@ -24,12 +27,37 @@ const DAYS_IN_AR_WINDOW: u64 = 90;
 const DAYS_IN_AR_FACTOR: i128 = 90;
 const NO_PRODUCTION_TEXT: &str = "Not available: no production in the last 90 days.";
 
+const ALL_KEY: &str = "all";
 const BUCKETS: [(&str, &str); 4] = [
     ("0-30", "0-30 days"),
     ("31-60", "31-60 days"),
     ("61-90", "61-90 days"),
     ("90+", "90+ days"),
 ];
+
+enum Drill {
+    Bucket(usize),
+    All,
+}
+
+impl Drill {
+    fn parse(token: &str) -> Option<Self> {
+        if token == ALL_KEY {
+            return Some(Self::All);
+        }
+        BUCKETS
+            .iter()
+            .position(|(key, _)| *key == token)
+            .map(Self::Bucket)
+    }
+
+    fn title_suffix(&self) -> &str {
+        match self {
+            Self::Bucket(index) => BUCKETS[*index].1,
+            Self::All => "All open balances",
+        }
+    }
+}
 
 pub(super) const DEF: ReportDef = ReportDef {
     name: NAME,
@@ -214,6 +242,213 @@ fn columns() -> Vec<Column> {
     ]
 }
 
+fn drill_columns() -> Vec<Column> {
+    vec![
+        Column {
+            key: "patient".to_string(),
+            label: "Patient".to_string(),
+            kind: ColumnKind::Text,
+            basis: None,
+            phi: true,
+        },
+        column("aged_from", "Aged from", ColumnKind::Date, None),
+        column("claim", "Claim", ColumnKind::Text, None),
+        column(
+            "patient_balance",
+            "Patient",
+            ColumnKind::Money,
+            Some(PATIENT_BASIS),
+        ),
+        column(
+            "insurance",
+            "Insurance",
+            ColumnKind::Money,
+            Some(INSURANCE_BASIS),
+        ),
+        column(
+            "write_off",
+            "Write-off pending",
+            ColumnKind::Money,
+            Some(WRITE_OFF_BASIS),
+        ),
+        column("total", "Total", ColumnKind::Money, Some(TOTAL_BASIS)),
+    ]
+}
+
+fn patient_name(db: &Db, patient_id: &str) -> Result<String, ReportError> {
+    let (first, last): (String, String) = db
+        .conn()
+        .prepare_cached(
+            "SELECT person.first_name, person.last_name
+             FROM patient
+             JOIN person ON person.id = patient.person_id
+             WHERE patient.id = ?1",
+        )?
+        .query_row([patient_id], |row| Ok((row.get(0)?, row.get(1)?)))?;
+    Ok(patients::display_name(&first, &last))
+}
+
+fn claim_status_text(db: &Db, item: &OpenReceivable) -> Result<String, ReportError> {
+    if let Some(claim_id) = &item.claim_id {
+        let status: Option<String> = db
+            .conn()
+            .prepare_cached("SELECT status FROM claim WHERE id = ?1")?
+            .query_row([claim_id], |row| row.get(0))
+            .optional()?;
+        return Ok(match status.as_deref() {
+            Some("created") => "Created",
+            Some("submitted") => "Submitted",
+            Some("acknowledged") => "Acknowledged",
+            Some("rejected") => "Rejected",
+            Some("denied") => "Denied",
+            Some("adjudicated") => "Adjudicated",
+            Some("closed") => "Closed",
+            Some("discarded") => "Discarded",
+            Some(other) => return Ok(other.to_string()),
+            None => "Claim",
+        }
+        .to_string());
+    }
+    let has_insurance_estimate = item.split.insurance_estimate_cents != 0
+        || item.split.insurance_cents != 0
+        || item.split.write_off_estimate_cents != 0;
+    Ok(if has_insurance_estimate {
+        "Unbilled"
+    } else {
+        "Self-pay"
+    }
+    .to_string())
+}
+
+fn drill_contribution(
+    item: &OpenReceivable,
+    today: NaiveDate,
+    drill: &Drill,
+) -> Option<(NaiveDate, BucketTotals)> {
+    let split = &item.split;
+    match drill {
+        Drill::All => Some((
+            item.aged_from,
+            BucketTotals {
+                patient_cents: split.patient_cents,
+                insurance_cents: split.insurance_cents + split.insurance_estimate_cents,
+                write_off_cents: split.write_off_pending_cents + split.write_off_estimate_cents,
+            },
+        )),
+        Drill::Bucket(target) => {
+            let service_bucket = bucket_index(today, item.aged_from);
+            let insurance_from = item.insurance_aged_from.unwrap_or(item.aged_from);
+            let insurance_bucket = bucket_index(today, insurance_from);
+            let bucket = if service_bucket == *target {
+                BucketTotals {
+                    patient_cents: split.patient_cents,
+                    insurance_cents: split.insurance_estimate_cents
+                        + if insurance_bucket == *target {
+                            split.insurance_cents
+                        } else {
+                            0
+                        },
+                    write_off_cents: split.write_off_pending_cents + split.write_off_estimate_cents,
+                }
+            } else if insurance_bucket == *target {
+                BucketTotals {
+                    patient_cents: 0,
+                    insurance_cents: split.insurance_cents,
+                    write_off_cents: 0,
+                }
+            } else {
+                return None;
+            };
+            if bucket.patient_cents == 0
+                && bucket.insurance_cents == 0
+                && bucket.write_off_cents == 0
+            {
+                return None;
+            }
+            let aged_from = if service_bucket == *target {
+                item.aged_from
+            } else {
+                insurance_from
+            };
+            Some((aged_from, bucket))
+        }
+    }
+}
+
+fn build_drill(
+    db: &Db,
+    receivables: &[OpenReceivable],
+    today: NaiveDate,
+    held: &BTreeSet<String>,
+    office_id: Option<&str>,
+    drill: &Drill,
+    days_in_ar: String,
+) -> Result<Report, ReportError> {
+    let mut entries = Vec::new();
+    let mut totals = BucketTotals::default();
+    for item in receivables {
+        if !in_scope(&item.office_id, held, office_id) {
+            continue;
+        }
+        let Some((aged_from, bucket)) = drill_contribution(item, today, drill) else {
+            continue;
+        };
+        totals.patient_cents += bucket.patient_cents;
+        totals.insurance_cents += bucket.insurance_cents;
+        totals.write_off_cents += bucket.write_off_cents;
+        let patient = patient_name(db, &item.patient_id)?;
+        let claim = claim_status_text(db, item)?;
+        let aged_text = date_text(aged_from);
+        let key = format!(
+            "{}:{}:{}",
+            item.office_id,
+            item.patient_id,
+            item.procedure_id.as_deref().unwrap_or("account")
+        );
+        entries.push((
+            (aged_text.clone(), patient.clone(), key.clone()),
+            Row {
+                key,
+                cells: vec![
+                    Cell::Text(patient),
+                    Cell::Text(aged_text),
+                    Cell::Text(claim),
+                    Cell::Number(bucket.patient_cents),
+                    Cell::Number(bucket.insurance_cents),
+                    Cell::Number(bucket.write_off_cents),
+                    Cell::Number(bucket.total_cents()),
+                ],
+                drill: None,
+                patient_id: Some(item.patient_id.clone()),
+            },
+        ));
+    }
+    entries.sort_by(|(left, _), (right, _)| left.cmp(right));
+    let rows = entries.into_iter().map(|(_, row)| row).collect();
+    Ok(Report {
+        name: NAME.to_string(),
+        title: format!("{} · {}", DEF.title, drill.title_suffix()),
+        generated_at: db.now_utc(),
+        period: None,
+        office_id: office_id.map(str::to_string),
+        filters: Vec::new(),
+        columns: drill_columns(),
+        rows,
+        totals: Some(vec![
+            Cell::Empty,
+            Cell::Empty,
+            Cell::Empty,
+            Cell::Number(totals.patient_cents),
+            Cell::Number(totals.insurance_cents),
+            Cell::Number(totals.write_off_cents),
+            Cell::Number(totals.total_cents()),
+        ]),
+        totals_drill: None,
+        definitions: definitions(days_in_ar),
+        drilled: true,
+    })
+}
+
 fn rows_of(buckets: &[BucketTotals; 4]) -> Vec<Row> {
     BUCKETS
         .iter()
@@ -227,7 +462,7 @@ fn rows_of(buckets: &[BucketTotals; 4]) -> Vec<Row> {
                 Cell::Number(bucket.write_off_cents),
                 Cell::Number(bucket.total_cents()),
             ],
-            drill: None,
+            drill: Some((*key).to_string()),
             patient_id: None,
         })
         .collect()
@@ -277,15 +512,36 @@ fn run(
 ) -> Result<Report, ReportError> {
     match request.group_by.as_deref() {
         None => {}
-        Some(statements::VIEW) => return statements::run(db, held, request),
+        Some(statements::VIEW) => {
+            if request.drill.is_some() {
+                return Err(ReportError::Invalid("drill"));
+            }
+            return statements::run(db, held, request);
+        }
         Some(_) => return Err(ReportError::Invalid(Filter::GroupBy.name())),
     }
+    let drill = request
+        .drill
+        .as_deref()
+        .map(|token| Drill::parse(token).ok_or(ReportError::Invalid("drill")))
+        .transpose()?;
     let today = local_time::the_practice_today(db)?;
     let receivables = receipts::open_receivables(db)?;
     let buckets = accumulate(&receivables, today, held, request.office_id.as_deref());
     let overall = sum_buckets(&buckets);
     let production_cents = production_last_90_days(db, today, held, request.office_id.as_deref())?;
     let days_in_ar = days_in_ar_text(overall.total_cents(), production_cents)?;
+    if let Some(drill) = &drill {
+        return build_drill(
+            db,
+            &receivables,
+            today,
+            held,
+            request.office_id.as_deref(),
+            drill,
+            days_in_ar,
+        );
+    }
     Ok(Report {
         name: NAME.to_string(),
         title: DEF.title.to_string(),
@@ -302,7 +558,7 @@ fn run(
             Cell::Number(overall.write_off_cents),
             Cell::Number(overall.total_cents()),
         ]),
-        totals_drill: None,
+        totals_drill: Some(ALL_KEY.to_string()),
         definitions: definitions(days_in_ar),
         drilled: false,
     })

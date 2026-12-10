@@ -357,7 +357,7 @@ fn expected_definitions() -> Vec<Definition> {
     [
         (
             "Presented",
-            "Treatment plan items whose first presentation fell inside the period on the practice-local date, priced at the fee in force on that date. Undone plan items are left out. An item with no fee counts as zero dollars and still counts as a presented item and patient.",
+            "Treatment plan items whose first presentation fell inside the period on the practice-local date, priced at the fee in force on that date. Undone plan items are left out. Mutually exclusive alternatives linked in a plan count as one option: the accepted option if one is accepted, otherwise the primary option (or highest-fee presented option). An item with no fee counts as zero dollars and still counts as a presented item and patient.",
         ),
         (
             "Accepted",
@@ -444,7 +444,7 @@ fn presented_40000_accepted_22000_scheduled_18000_is_a_55_percent_rate_on_dollar
                 Cell::Number(1_800_000),
                 Cell::Number(5500),
             ],
-            drill: None,
+            drill: Some("all".to_string()),
             patient_id: None,
         }]
     );
@@ -513,7 +513,7 @@ fn by_patient_count_three_presented_two_accepted_one_scheduled_is_6667_basis_poi
                 Cell::Number(1),
                 Cell::Number(6667),
             ],
-            drill: None,
+            drill: Some("all".to_string()),
             patient_id: None,
         }]
     );
@@ -1012,5 +1012,234 @@ fn an_undeclared_group_by_is_refused() {
             },
         ),
         Err(ReportError::Invalid("group_by"))
+    ));
+}
+
+#[test]
+fn mutually_exclusive_alternatives_count_as_one_option_in_presented_and_accepted() {
+    let mut books = opened();
+    at_noon(&mut books, "2026-10-12");
+
+    let saved = plans::save_plan_version(
+        &books.db,
+        &request("plan-alt", "plan-alt"),
+        &PlanVersion {
+            plan: PlanTarget::NewPlan {
+                chart_id: &books.chart_id,
+            },
+            label: "Options",
+            items: &[
+                PlannedItem {
+                    procedure_code_id: MAJOR_CODE,
+                    phase: 1,
+                    target: Some(tooth("14")),
+                    material: None,
+                    alloy: None,
+                },
+                PlannedItem {
+                    procedure_code_id: MINOR_CODE,
+                    phase: 1,
+                    target: Some(tooth("14")),
+                    material: None,
+                    alloy: None,
+                },
+            ],
+        },
+    )
+    .unwrap();
+    let mut stmt = books
+        .db
+        .conn()
+        .prepare(
+            "SELECT id, procedure_code_id FROM treatment_plan_item WHERE version_id = ?1 ORDER BY id",
+        )
+        .unwrap();
+    let rows: Vec<(String, String)> = stmt
+        .query_map([&saved.version_id], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    let primary_id = rows
+        .iter()
+        .find(|(_, code)| code == MAJOR_CODE)
+        .unwrap()
+        .0
+        .clone();
+    let alt_id = rows
+        .iter()
+        .find(|(_, code)| code == MINOR_CODE)
+        .unwrap()
+        .0
+        .clone();
+
+    plans::link_plan_alternatives(
+        &books.db,
+        &request("link-alt", "link-alt"),
+        &books.chart_id,
+        (&[primary_id.as_str(), alt_id.as_str()], &[None, None]),
+    )
+    .unwrap();
+
+    // Neither accepted -> primary (MAJOR_FEE) is presented, $0 accepted, 0.0%.
+    let neither = shown(&books, &october());
+    assert_eq!(
+        neither.rows[0].cells,
+        vec![
+            Cell::Text("Dollars".to_string()),
+            Cell::Number(MAJOR_FEE),
+            Cell::Number(0),
+            Cell::Number(0),
+            Cell::Number(0),
+        ]
+    );
+
+    // Alternative (MINOR_FEE) accepted -> MINOR_FEE presented, MINOR_FEE accepted, 100.0%.
+    accept(&books, "accept-alt", &alt_id);
+    let alt_accepted = shown(&books, &october());
+    assert_eq!(
+        alt_accepted.rows[0].cells,
+        vec![
+            Cell::Text("Dollars".to_string()),
+            Cell::Number(MINOR_FEE),
+            Cell::Number(MINOR_FEE),
+            Cell::Number(0),
+            Cell::Number(10_000),
+        ]
+    );
+
+    // Switch acceptance to primary (MAJOR_FEE) -> MAJOR_FEE presented, MAJOR_FEE accepted, 100.0%.
+    accept(&books, "accept-primary", &primary_id);
+    let primary_accepted = shown(&books, &october());
+    assert_eq!(
+        primary_accepted.rows[0].cells,
+        vec![
+            Cell::Text("Dollars".to_string()),
+            Cell::Number(MAJOR_FEE),
+            Cell::Number(MAJOR_FEE),
+            Cell::Number(0),
+            Cell::Number(10_000),
+        ]
+    );
+    let alt_drill = shown(
+        &books,
+        &ReportRequest {
+            drill: Some("all".to_string()),
+            ..october()
+        },
+    );
+    assert_eq!(alt_drill.rows.len(), 1);
+    assert_eq!(alt_drill.rows[0].key, primary_id);
+    assert_eq!(alt_drill.rows[0].cells[3], Cell::Number(MAJOR_FEE));
+    assert_eq!(
+        alt_drill.totals,
+        Some(vec![
+            Cell::Empty,
+            Cell::Empty,
+            Cell::Empty,
+            Cell::Number(MAJOR_FEE),
+            Cell::Empty,
+            Cell::Empty,
+        ])
+    );
+}
+
+#[test]
+fn drill_all_ties_to_presented_dollars_audits_patients_and_rejects_invalid_tokens() {
+    let mut books = opened();
+    october_cohort(&mut books);
+
+    let summary = shown(&books, &october());
+    let token = summary.rows[0].drill.clone().expect("summary drill token");
+    assert_eq!(token, "all");
+
+    let drill = shown(
+        &books,
+        &ReportRequest {
+            drill: Some(token),
+            ..october()
+        },
+    );
+    assert!(drill.drilled);
+    assert_eq!(drill.totals_drill, None);
+    assert!(drill.columns[0].phi);
+    assert_eq!(
+        drill
+            .columns
+            .iter()
+            .map(|c| c.key.as_str())
+            .collect::<Vec<_>>(),
+        vec![
+            "patient",
+            "presented",
+            "code",
+            "fee",
+            "decision",
+            "scheduled"
+        ]
+    );
+    assert_eq!(drill.rows.len(), 5);
+    assert!(drill.rows.iter().all(|r| r.patient_id.is_some()));
+
+    let drill_fee_sum: i64 = drill
+        .rows
+        .iter()
+        .map(|row| match row.cells[3] {
+            Cell::Number(cents) => cents,
+            _ => panic!("expected money cell"),
+        })
+        .sum();
+    assert_eq!(Cell::Number(drill_fee_sum), summary.rows[0].cells[1]);
+    assert_eq!(
+        drill.totals,
+        Some(vec![
+            Cell::Empty,
+            Cell::Empty,
+            Cell::Empty,
+            Cell::Number(drill_fee_sum),
+            Cell::Empty,
+            Cell::Empty,
+        ])
+    );
+
+    let decisions: Vec<&str> = drill
+        .rows
+        .iter()
+        .map(|r| match &r.cells[4] {
+            Cell::Text(s) => s.as_str(),
+            _ => panic!("expected decision text"),
+        })
+        .collect();
+    assert!(decisions.contains(&"Accepted"));
+    assert!(decisions.contains(&"Proposed"));
+
+    let mut expected_patients: std::collections::BTreeSet<String> = drill
+        .rows
+        .iter()
+        .filter_map(|r| r.patient_id.clone())
+        .collect();
+    let audited: std::collections::BTreeSet<String> = books
+        .db
+        .conn()
+        .prepare(
+            "SELECT patient_id FROM audit_event \
+             WHERE action = 'case_acceptance' AND patient_id IS NOT NULL",
+        )
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    assert_eq!(audited, std::mem::take(&mut expected_patients));
+
+    assert!(matches!(
+        run(
+            &books,
+            &READER,
+            &ReportRequest {
+                drill: Some("bad".to_string()),
+                ..october()
+            },
+        ),
+        Err(ReportError::Invalid("drill"))
     ));
 }

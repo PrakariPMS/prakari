@@ -1545,6 +1545,7 @@ pub enum CancelReasonPayload {
     ScheduleConflict,
     Illness,
     Cost,
+    OfficeCancelled,
     Other,
 }
 
@@ -1554,6 +1555,7 @@ impl From<CancelReasonPayload> for CancelReason {
             CancelReasonPayload::ScheduleConflict => CancelReason::ScheduleConflict,
             CancelReasonPayload::Illness => CancelReason::Illness,
             CancelReasonPayload::Cost => CancelReason::Cost,
+            CancelReasonPayload::OfficeCancelled => CancelReason::OfficeCancelled,
             CancelReasonPayload::Other => CancelReason::Other,
         }
     }

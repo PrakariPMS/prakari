@@ -437,11 +437,12 @@ fn insert_practice(db: &Db, practice: &NewPractice) -> Result<String, ZoneError>
     Ok(id)
 }
 
-const CHART_OF_ACCOUNTS: [(&str, &str); 10] = [
+const CHART_OF_ACCOUNTS: [(&str, &str); 11] = [
     ("accounts_receivable", "Accounts receivable"),
     ("undeposited_funds", "Undeposited funds"),
     ("bank", "Bank"),
     ("production", "Production"),
+    ("fee_income", "Fee income"),
     ("contractual_write_off", "Contractual write-off"),
     ("discount", "Discount"),
     ("sales_tax_payable", "Sales tax payable"),

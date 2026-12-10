@@ -1,16 +1,17 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use chrono::NaiveDateTime;
-use rusqlite::params;
+use chrono::{NaiveDate, NaiveDateTime};
+use rusqlite::{OptionalExtension, params};
 
 use crate::chart_events::{self, StreamType};
 use crate::commands::Reader;
-use crate::dates;
+use crate::dates::{self, date_text};
 use crate::db::Db;
 use crate::fee_catalog;
 use crate::local_time;
+use crate::patients;
 use crate::permissions::Permission;
-use crate::plans::{ACCEPTED_STATUS, ITEM_ADDED_EVENT};
+use crate::plans::{ACCEPTED_STATUS, ITEM_ADDED_EVENT, PlanItemState};
 use crate::visit_state::AppointmentStatus;
 
 use super::model::{
@@ -25,6 +26,7 @@ const ALL_KEY: &str = "all";
 const RATE_SCALE: i128 = 10_000;
 const SCHEDULED_VISIT: &str = AppointmentStatus::Scheduled.as_str();
 const COMPLETED_VISIT: &str = AppointmentStatus::Completed.as_str();
+const DECLINED_STATUS: &str = PlanItemState::Declined.as_str();
 const PRESENTED_DOLLAR_BASIS: &str =
     "fees of plan items presented in the period, at the fee in force that day";
 const ACCEPTED_DOLLAR_BASIS: &str = "of those, items whose latest decision is accepted";
@@ -44,7 +46,7 @@ pub(super) const DEF: ReportDef = ReportDef {
     default_period: DefaultPeriod::LastMonth,
     filters: &[Filter::GroupBy],
     required_filters: &[],
-    row_audit_table: None,
+    row_audit_table: Some("patient"),
     group_by: &[GroupByOption {
         value: BY_PATIENTS,
         label: BY_PATIENTS_LABEL,
@@ -98,10 +100,24 @@ impl Basis {
 }
 
 struct CohortItem {
+    item_id: String,
     patient_id: String,
+    presented_on: NaiveDate,
+    procedure_code_id: String,
     fee_cents: i64,
+    decision: &'static str,
     accepted: bool,
     scheduled: bool,
+}
+
+fn phi_column(key: &str, label: &str, kind: ColumnKind, basis: Option<&str>) -> Column {
+    Column {
+        key: key.to_string(),
+        label: label.to_string(),
+        kind,
+        basis: basis.map(str::to_string),
+        phi: true,
+    }
 }
 
 fn column(key: &str, label: &str, kind: ColumnKind, basis: Option<&str>) -> Column {
@@ -135,7 +151,7 @@ fn definitions() -> Vec<Definition> {
     [
         (
             "Presented",
-            "Treatment plan items whose first presentation fell inside the period on the practice-local date, priced at the fee in force on that date. Undone plan items are left out. An item with no fee counts as zero dollars and still counts as a presented item and patient.",
+            "Treatment plan items whose first presentation fell inside the period on the practice-local date, priced at the fee in force on that date. Undone plan items are left out. Mutually exclusive alternatives linked in a plan count as one option: the accepted option if one is accepted, otherwise the primary option (or highest-fee presented option). An item with no fee counts as zero dollars and still counts as a presented item and patient.",
         ),
         (
             "Accepted",
@@ -222,14 +238,141 @@ fn has_active_visit(db: &Db, plan_item_id: &str) -> rusqlite::Result<bool> {
     )
 }
 
-fn is_accepted(db: &Db, plan_item_id: &str) -> rusqlite::Result<bool> {
-    Ok(chart_events::plan::latest_decision(db, plan_item_id)?
-        .is_some_and(|decision| decision.decision == ACCEPTED_STATUS))
+fn item_decision(db: &Db, plan_item_id: &str) -> rusqlite::Result<&'static str> {
+    Ok(
+        match chart_events::plan::latest_decision(db, plan_item_id)?
+            .as_ref()
+            .map(|decision| decision.decision.as_str())
+        {
+            Some(decision) if decision == ACCEPTED_STATUS => "Accepted",
+            Some(decision) if decision == DECLINED_STATUS => "Declined",
+            _ => "Proposed",
+        },
+    )
 }
 
 fn is_scheduled(db: &Db, plan_item_id: &str) -> rusqlite::Result<bool> {
     Ok(has_active_visit(db, plan_item_id)?
         || chart_events::procedure::plan_item_has_live_procedure(db, plan_item_id)?)
+}
+
+struct PresentedOption<'a> {
+    id: &'a str,
+    presented_on: NaiveDate,
+    procedure_code_id: &'a str,
+    is_primary: bool,
+    fee_cents: i64,
+    decision: &'static str,
+    accepted: bool,
+    scheduled: bool,
+}
+
+fn option_root(item_id: &str, alt_of: &BTreeMap<&str, Option<&str>>) -> String {
+    let mut current = item_id;
+    let mut steps = 0usize;
+    while let Some(Some(parent)) = alt_of.get(current) {
+        if *parent == current || steps >= alt_of.len() {
+            break;
+        }
+        current = parent;
+        steps += 1;
+    }
+    current.to_string()
+}
+
+fn pick_option<'a, 'b>(group: &'a [PresentedOption<'b>]) -> Option<&'a PresentedOption<'b>> {
+    if let Some(accepted) = group
+        .iter()
+        .filter(|option| option.accepted)
+        .max_by(|left, right| {
+            left.fee_cents
+                .cmp(&right.fee_cents)
+                .then_with(|| right.id.cmp(left.id))
+        })
+    {
+        return Some(accepted);
+    }
+    group.iter().max_by(|left, right| {
+        left.is_primary
+            .cmp(&right.is_primary)
+            .then_with(|| left.fee_cents.cmp(&right.fee_cents))
+            .then_with(|| right.id.cmp(left.id))
+    })
+}
+
+fn collect_plan_items(
+    db: &Db,
+    plan_id: &str,
+    held: &BTreeSet<String>,
+    office_id: Option<&str>,
+    period: &Period,
+    out: &mut Vec<CohortItem>,
+) -> Result<(), ReportError> {
+    let Some(plan) = chart_events::plan::load(db, plan_id)? else {
+        return Ok(());
+    };
+    let (patient_id, home_office_id) = chart_patient_and_office(db, &plan.chart_id)?;
+    if !held.contains(&home_office_id) || !office_id.is_none_or(|office| office == home_office_id) {
+        return Ok(());
+    }
+    let presented_by_item = first_presented_by_item(db, plan_id)?;
+    let all_items: Vec<_> = plan
+        .versions
+        .iter()
+        .flat_map(|version| &version.items)
+        .collect();
+    let alt_of: BTreeMap<&str, Option<&str>> = all_items
+        .iter()
+        .map(|item| (item.id.as_str(), item.alternative_to.as_deref()))
+        .collect();
+    let mut grouped: BTreeMap<String, Vec<PresentedOption<'_>>> = BTreeMap::new();
+    for item in all_items {
+        let Some(&presented_at) = presented_by_item.get(&item.id) else {
+            continue;
+        };
+        let presented_on = local_time::the_practice_date_at(db, presented_at)?;
+        if !(period.from..=period.to).contains(&presented_on) {
+            continue;
+        }
+        let fee_cents = fee_catalog::plan_item_fee_cents(
+            db,
+            &plan.chart_id,
+            &item.procedure_code_id,
+            &home_office_id,
+            presented_on,
+            presented_on,
+        )?
+        .unwrap_or(0);
+        let decision = item_decision(db, &item.id)?;
+        let accepted = decision == "Accepted";
+        let scheduled = accepted && is_scheduled(db, &item.id)?;
+        let root = option_root(&item.id, &alt_of);
+        grouped.entry(root).or_default().push(PresentedOption {
+            id: item.id.as_str(),
+            presented_on,
+            procedure_code_id: item.procedure_code_id.as_str(),
+            is_primary: item.alternative_to.is_none(),
+            fee_cents,
+            decision,
+            accepted,
+            scheduled,
+        });
+    }
+    for group in grouped.into_values() {
+        if let Some(chosen) = pick_option(&group) {
+            out.push(CohortItem {
+                item_id: chosen.id.to_string(),
+                patient_id: patient_id.clone(),
+                presented_on: chosen.presented_on,
+                procedure_code_id: chosen.procedure_code_id.to_string(),
+                fee_cents: chosen.fee_cents,
+                decision: chosen.decision,
+                accepted: chosen.accepted,
+                scheduled: chosen.scheduled,
+            });
+        }
+    }
+    Ok(())
 }
 
 fn cohort(
@@ -240,42 +383,7 @@ fn cohort(
 ) -> Result<Vec<CohortItem>, ReportError> {
     let mut items = Vec::new();
     for plan_id in plan_ids(db)? {
-        let Some(plan) = chart_events::plan::load(db, &plan_id)? else {
-            continue;
-        };
-        let (patient_id, home_office_id) = chart_patient_and_office(db, &plan.chart_id)?;
-        if !held.contains(&home_office_id)
-            || !office_id.is_none_or(|office| office == home_office_id)
-        {
-            continue;
-        }
-        let presented_by_item = first_presented_by_item(db, &plan_id)?;
-        for item in plan.versions.iter().flat_map(|version| &version.items) {
-            let Some(&presented_at) = presented_by_item.get(&item.id) else {
-                continue;
-            };
-            let presented_on = local_time::the_practice_date_at(db, presented_at)?;
-            if !(period.from..=period.to).contains(&presented_on) {
-                continue;
-            }
-            let fee_cents = fee_catalog::plan_item_fee_cents(
-                db,
-                &plan.chart_id,
-                &item.procedure_code_id,
-                &home_office_id,
-                presented_on,
-                presented_on,
-            )?
-            .unwrap_or(0);
-            let accepted = is_accepted(db, &item.id)?;
-            let scheduled = accepted && is_scheduled(db, &item.id)?;
-            items.push(CohortItem {
-                patient_id: patient_id.clone(),
-                fee_cents,
-                accepted,
-                scheduled,
-            });
-        }
+        collect_plan_items(db, &plan_id, held, office_id, period, &mut items)?;
     }
     Ok(items)
 }
@@ -357,17 +465,128 @@ fn applied_filters(request: &ReportRequest) -> Vec<AppliedFilter> {
     }]
 }
 
+fn patient_name(db: &Db, patient_id: &str) -> Result<String, ReportError> {
+    let name: Option<(String, String)> = db
+        .conn()
+        .prepare_cached(
+            "SELECT person.first_name, person.last_name
+             FROM patient
+             JOIN person ON person.id = patient.person_id
+             WHERE patient.id = ?1",
+        )?
+        .query_row([patient_id], |row| Ok((row.get(0)?, row.get(1)?)))
+        .optional()?;
+    Ok(match name {
+        Some((first, last)) => patients::display_name(&first, &last),
+        None => patient_id.to_string(),
+    })
+}
+
+fn procedure_code(db: &Db, procedure_code_id: &str) -> Result<String, ReportError> {
+    let code: Option<String> = db
+        .conn()
+        .prepare_cached("SELECT code FROM procedurecode WHERE id = ?1")?
+        .query_row([procedure_code_id], |row| row.get(0))
+        .optional()?;
+    Ok(code.unwrap_or_else(|| procedure_code_id.to_string()))
+}
+
+fn drill_columns() -> Vec<Column> {
+    vec![
+        phi_column("patient", "Patient", ColumnKind::Text, None),
+        column("presented", "Presented", ColumnKind::Date, None),
+        column("code", "Code", ColumnKind::Text, None),
+        column(
+            "fee",
+            "Fee",
+            ColumnKind::Money,
+            Some(PRESENTED_DOLLAR_BASIS),
+        ),
+        column("decision", "Decision", ColumnKind::Text, None),
+        column("scheduled", "Scheduled", ColumnKind::Text, None),
+    ]
+}
+
+fn build_drill(
+    db: &Db,
+    request: &ReportRequest,
+    period: &Period,
+    items: Vec<CohortItem>,
+) -> Result<Report, ReportError> {
+    let mut entries = Vec::with_capacity(items.len());
+    let mut total_fee_cents = 0i64;
+    for item in items {
+        total_fee_cents += item.fee_cents;
+        let patient = patient_name(db, &item.patient_id)?;
+        let presented = date_text(item.presented_on);
+        let code = procedure_code(db, &item.procedure_code_id)?;
+        let scheduled_text = if item.scheduled { "Yes" } else { "No" };
+        entries.push((
+            (
+                presented.clone(),
+                patient.clone(),
+                code.clone(),
+                item.item_id.clone(),
+            ),
+            Row {
+                key: item.item_id,
+                cells: vec![
+                    Cell::Text(patient),
+                    Cell::Text(presented),
+                    Cell::Text(code),
+                    Cell::Number(item.fee_cents),
+                    Cell::Text(item.decision.to_string()),
+                    Cell::Text(scheduled_text.to_string()),
+                ],
+                drill: None,
+                patient_id: Some(item.patient_id),
+            },
+        ));
+    }
+    entries.sort_by(|(left, _), (right, _)| left.cmp(right));
+    let rows = entries.into_iter().map(|(_, row)| row).collect();
+    Ok(Report {
+        name: NAME.to_string(),
+        title: format!("{} · All presented items", DEF.title),
+        generated_at: db.now_utc(),
+        period: Some(period.clone()),
+        office_id: request.office_id.clone(),
+        filters: applied_filters(request),
+        columns: drill_columns(),
+        rows,
+        totals: Some(vec![
+            Cell::Empty,
+            Cell::Empty,
+            Cell::Empty,
+            Cell::Number(total_fee_cents),
+            Cell::Empty,
+            Cell::Empty,
+        ]),
+        totals_drill: None,
+        definitions: definitions(),
+        drilled: true,
+    })
+}
+
 fn run(
     db: &Db,
     _reader: &Reader,
     held: &BTreeSet<String>,
     request: &ReportRequest,
 ) -> Result<Report, ReportError> {
+    let drilled = match request.drill.as_deref() {
+        None => false,
+        Some(ALL_KEY) => true,
+        Some(_) => return Err(ReportError::Invalid("drill")),
+    };
     let basis = Basis::parse(request.group_by.as_deref())?;
     let period = request
         .resolve_period(db, DEF.default_period)?
         .ok_or(ReportError::InvalidDate)?;
     let items = cohort(db, held, request.office_id.as_deref(), &period)?;
+    if drilled {
+        return build_drill(db, request, &period, items);
+    }
     let (presented, accepted, scheduled) = totals_for(basis, &items);
     let rate = rate_basis_points(accepted, presented)?;
     Ok(Report {
@@ -387,7 +606,7 @@ fn run(
                 Cell::Number(scheduled),
                 rate,
             ],
-            drill: None,
+            drill: Some(ALL_KEY.to_string()),
             patient_id: None,
         }],
         totals: None,

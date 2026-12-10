@@ -14,6 +14,7 @@ export const CANCEL_REASON_OPTIONS: readonly SelectOption[] = [
   { id: 'schedule_conflict', label: 'Schedule conflict', key: 's', glyph: 'clock' },
   { id: 'illness', label: 'Illness', key: 'i', glyph: 'user' },
   { id: 'cost', label: 'Cost', key: 'c', glyph: 'rows' },
+  { id: 'office_cancelled', label: 'Office cancelled', key: 'f', glyph: 'calendar' },
   { id: 'other', label: 'Other', key: 'o', glyph: 'rows' },
   { id: NO_REASON, label: 'No reason', key: 'n', glyph: 'x' },
 ];
@@ -35,6 +36,7 @@ const CANCEL_REASONS: ReadonlySet<string> = new Set<CancelReasonPayload>([
   'schedule_conflict',
   'illness',
   'cost',
+  'office_cancelled',
   'other',
 ]);
 

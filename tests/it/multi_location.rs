@@ -11,7 +11,7 @@ use prakari::organization::{self, NewBuilding, NewOffice, OfficeBillingConfig, S
 use prakari::patients::{self, PeopleTextQuery, PersonQuery};
 use prakari::receipts::{self, NewAllocation, NewReceipt, Tender};
 use prakari::reports::catalog;
-use prakari::reports::model::{Cell, ReportRequest};
+use prakari::reports::model::{Cell, ReportError, ReportRequest};
 use prakari::schedule::{self, BookingError, NewAppointment, ResourceSegment, TypedBooking};
 use rusqlite::params;
 
@@ -1180,4 +1180,402 @@ fn provider_collections_payroll_report_attributes_collections_adjustments_and_re
             .contains("Location,Provider,Collections,Adjustments,Refunds,Net collections")
     );
     assert!(csv.csv.contains("Cedar Ridge North"));
+}
+
+#[test]
+fn provider_collections_splits_refunds_pro_rata_across_originating_providers_and_offices() {
+    let (books, north_office) = setup_two_locations();
+    let db = &books.db;
+    let reader = Reader {
+        user_id: PRAKARI_ACTOR,
+    };
+
+    let second_provider = "01JA000000000000000000M0P2";
+    execute(
+        db,
+        "INSERT INTO provider (id, practice_id, name, provider_role) \
+         VALUES (?1, ?2, 'Dr. Second', 'dentist')",
+        [second_provider, PRAKARI_PRACTICE],
+    );
+    insert_prakari_provider_office(db, second_provider, &north_office, "2020-01-01", None);
+    execute(
+        db,
+        "INSERT OR IGNORE INTO account (id, practice_id, role, name) \
+         VALUES ('01JA000000000000000000M0B1', ?1, 'bank', 'Operating Bank')",
+        [PRAKARI_PRACTICE],
+    );
+    execute(
+        db,
+        "INSERT INTO role (id, name, assignable_by_manager) VALUES ('role-ml-refund', 'Refund Mgr', 1)",
+        [],
+    );
+    execute(
+        db,
+        "INSERT INTO role_permission (role_id, permission) VALUES ('role-ml-refund', 'money.refund')",
+        [],
+    );
+    execute(
+        db,
+        "INSERT INTO user_role (id, user_id, role_id, office_id, effective_from) \
+         VALUES ('01JA000000000000000000M098', ?1, 'role-ml-refund', NULL, '2020-01-01')",
+        [PRAKARI_ACTOR],
+    );
+
+    let main_proc = clinical::complete_procedure(
+        db,
+        &request("ml-pr-main", "ml-pr-main"),
+        &CompletedProcedure {
+            chart_id: &books.chart_id,
+            procedure_code_id: CROWN_CODE,
+            service_date: date("2026-06-10"),
+            office_id: PRAKARI_OFFICE,
+            provider_id: PRAKARI_PROVIDER,
+            appointment_id: None,
+            target: tooth_target("14"),
+            plan_item_id: None,
+            material: None,
+            alloy: None,
+            missing_tooth_override: None,
+        },
+    )
+    .unwrap()
+    .procedure_id;
+    charges::post_charge(db, &request("ml-pr-chg-main", "ml-pr-chg-main"), &main_proc).unwrap();
+
+    let north_proc = clinical::complete_procedure(
+        db,
+        &request("ml-pr-north", "ml-pr-north"),
+        &CompletedProcedure {
+            chart_id: &books.chart_id,
+            procedure_code_id: CROWN_CODE,
+            service_date: date("2026-06-11"),
+            office_id: &north_office,
+            provider_id: second_provider,
+            appointment_id: None,
+            target: tooth_target("19"),
+            plan_item_id: None,
+            material: None,
+            alloy: None,
+            missing_tooth_override: None,
+        },
+    )
+    .unwrap()
+    .procedure_id;
+    charges::post_charge(
+        db,
+        &request("ml-pr-chg-north", "ml-pr-chg-north"),
+        &north_proc,
+    )
+    .unwrap();
+
+    // Uneven 1:2 split across offices/providers (10_000 vs 20_000) plus 1_000 overpayment.
+    let receipt_id = receipts::post_receipt(
+        db,
+        &request("ml-pr-rcpt", "ml-pr-rcpt"),
+        &NewReceipt {
+            office_id: PRAKARI_OFFICE,
+            payer_person_id: &books.person_id,
+            amount_cents: 31_000,
+            method: "card",
+            source: None,
+            allocations: &[
+                NewAllocation {
+                    procedure_id: &main_proc,
+                    amount_cents: 10_000,
+                },
+                NewAllocation {
+                    procedure_id: &north_proc,
+                    amount_cents: 20_000,
+                },
+            ],
+        },
+    )
+    .unwrap();
+
+    receipts::refund_receipt(
+        db,
+        &request("ml-pr-refund", "ml-pr-refund"),
+        &receipt_id,
+        1_000,
+        Tender::Check,
+        "Split overpayment refund",
+    )
+    .unwrap();
+
+    let req = ReportRequest {
+        from: Some(date("2026-01-01")),
+        to: Some(date("2026-12-31")),
+        group_by: Some("office_provider".to_string()),
+        ..ReportRequest::default()
+    };
+    let report = catalog::run_report(db, &reader, "provider_collections", &req).unwrap();
+    assert_eq!(report.rows.len(), 2);
+
+    // Total 1_000 split 1:2 -> 333 and 667 (largest remainder goes to north_proc: 20_000/30_000).
+    let main_row = report
+        .rows
+        .iter()
+        .find(|r| r.key == format!("{PRAKARI_OFFICE}:{PRAKARI_PROVIDER}"))
+        .expect("main row");
+    assert_eq!(main_row.cells[2], Cell::Number(10_000));
+    assert_eq!(main_row.cells[4], Cell::Number(333));
+    assert_eq!(main_row.cells[5], Cell::Number(9_667));
+
+    let north_row = report
+        .rows
+        .iter()
+        .find(|r| r.key == format!("{north_office}:{second_provider}"))
+        .expect("north row");
+    assert_eq!(north_row.cells[2], Cell::Number(20_000));
+    assert_eq!(north_row.cells[4], Cell::Number(667));
+    assert_eq!(north_row.cells[5], Cell::Number(19_333));
+
+    assert_eq!(
+        report.totals,
+        Some(vec![
+            Cell::Empty,
+            Cell::Empty,
+            Cell::Number(30_000),
+            Cell::Number(0),
+            Cell::Number(1_000),
+            Cell::Number(29_000),
+        ])
+    );
+
+    // Filtering by office_id scopes cleanly to just that office's share of the refund.
+    let north_only = catalog::run_report(
+        db,
+        &reader,
+        "provider_collections",
+        &ReportRequest {
+            office_id: Some(north_office.clone()),
+            ..req
+        },
+    )
+    .unwrap();
+    assert_eq!(north_only.rows.len(), 1);
+    assert_eq!(north_only.rows[0].cells[4], Cell::Number(667));
+}
+
+#[test]
+fn provider_collections_drills_tie_to_summary_audit_patients_and_reject_invalid_tokens() {
+    let (books, north_office) = setup_two_locations();
+    let db = &books.db;
+    let reader = Reader {
+        user_id: PRAKARI_ACTOR,
+    };
+
+    let second_provider = "01JA000000000000000000M071";
+    execute(
+        db,
+        "INSERT INTO provider (id, practice_id, name, provider_role) \
+         VALUES (?1, ?2, 'Dr. Lee', 'dentist')",
+        [second_provider, PRAKARI_PRACTICE],
+    );
+    insert_prakari_provider_office(db, second_provider, &north_office, "2020-01-01", None);
+    execute(
+        db,
+        "INSERT OR IGNORE INTO account (id, practice_id, role, name) \
+         VALUES ('01JA000000000000000000M0B1', ?1, 'bank', 'Operating Bank')",
+        [PRAKARI_PRACTICE],
+    );
+    execute(
+        db,
+        "INSERT INTO role (id, name, assignable_by_manager) VALUES ('role-ml-drill-refund', 'Refund Mgr', 1)",
+        [],
+    );
+    execute(
+        db,
+        "INSERT INTO role_permission (role_id, permission) VALUES ('role-ml-drill-refund', 'money.refund')",
+        [],
+    );
+    execute(
+        db,
+        "INSERT INTO user_role (id, user_id, role_id, office_id, effective_from) \
+         VALUES ('01JA000000000000000000M097', ?1, 'role-ml-drill-refund', NULL, '2020-01-01')",
+        [PRAKARI_ACTOR],
+    );
+
+    let main_proc = clinical::complete_procedure(
+        db,
+        &request("drill-pr-main", "drill-pr-main"),
+        &CompletedProcedure {
+            chart_id: &books.chart_id,
+            procedure_code_id: CROWN_CODE,
+            service_date: date("2026-06-10"),
+            office_id: PRAKARI_OFFICE,
+            provider_id: PRAKARI_PROVIDER,
+            appointment_id: None,
+            target: tooth_target("14"),
+            plan_item_id: None,
+            material: None,
+            alloy: None,
+            missing_tooth_override: None,
+        },
+    )
+    .unwrap()
+    .procedure_id;
+    charges::post_charge(db, &request("drill-c1", "drill-c1"), &main_proc).unwrap();
+
+    let north_proc = clinical::complete_procedure(
+        db,
+        &request("drill-pr-north", "drill-pr-north"),
+        &CompletedProcedure {
+            chart_id: &books.chart_id,
+            procedure_code_id: CROWN_CODE,
+            service_date: date("2026-06-11"),
+            office_id: &north_office,
+            provider_id: second_provider,
+            appointment_id: None,
+            target: tooth_target("19"),
+            plan_item_id: None,
+            material: None,
+            alloy: None,
+            missing_tooth_override: None,
+        },
+    )
+    .unwrap()
+    .procedure_id;
+    charges::post_charge(db, &request("drill-c2", "drill-c2"), &north_proc).unwrap();
+
+    let rcpt = receipts::post_receipt(
+        db,
+        &request("drill-rcpt", "drill-rcpt"),
+        &NewReceipt {
+            office_id: PRAKARI_OFFICE,
+            payer_person_id: &books.person_id,
+            amount_cents: 31_000,
+            method: "card",
+            source: None,
+            allocations: &[
+                NewAllocation {
+                    procedure_id: &main_proc,
+                    amount_cents: 10_000,
+                },
+                NewAllocation {
+                    procedure_id: &north_proc,
+                    amount_cents: 20_000,
+                },
+            ],
+        },
+    )
+    .unwrap();
+    receipts::refund_receipt(
+        db,
+        &request("drill-refund", "drill-refund"),
+        &rcpt,
+        1_000,
+        Tender::Check,
+        "Split overpayment refund",
+    )
+    .unwrap();
+
+    for group_by in ["office_provider", "provider", "office"] {
+        let req = ReportRequest {
+            from: Some(date("2026-01-01")),
+            to: Some(date("2026-12-31")),
+            group_by: Some(group_by.to_string()),
+            ..ReportRequest::default()
+        };
+        let summary = catalog::run_report(db, &reader, "provider_collections", &req).unwrap();
+        assert_eq!(summary.totals_drill, Some("all".to_string()));
+        assert_eq!(summary.rows.len(), 2);
+        let prefix = format!("{group_by}:");
+        for row in &summary.rows {
+            let token = row.drill.as_deref().expect("summary drill token");
+            assert!(
+                token.starts_with(&prefix),
+                "unexpected drill token {token} for {group_by}"
+            );
+            let drill = catalog::run_report(
+                db,
+                &reader,
+                "provider_collections",
+                &ReportRequest {
+                    drill: Some(token.to_string()),
+                    ..req.clone()
+                },
+            )
+            .unwrap();
+            assert!(drill.drilled);
+            assert_eq!(drill.totals_drill, None);
+            assert!(drill.columns[1].phi);
+            assert_eq!(
+                drill
+                    .columns
+                    .iter()
+                    .map(|c| c.key.as_str())
+                    .collect::<Vec<_>>(),
+                vec![
+                    "date",
+                    "patient",
+                    "office",
+                    "provider",
+                    "kind",
+                    "collections",
+                    "adjustments",
+                    "refunds",
+                    "net",
+                ]
+            );
+            let money_start = row.cells.len() - 4;
+            assert_eq!(&drill.totals.unwrap()[5..9], &row.cells[money_start..]);
+            assert!(
+                drill
+                    .rows
+                    .iter()
+                    .all(|r| r.patient_id.as_deref() == Some(books.patient_id.as_str()))
+            );
+        }
+
+        let all_drill = catalog::run_report(
+            db,
+            &reader,
+            "provider_collections",
+            &ReportRequest {
+                drill: Some("all".to_string()),
+                ..req
+            },
+        )
+        .unwrap();
+        let sum_totals = summary.totals.unwrap();
+        let sum_start = sum_totals.len() - 4;
+        assert_eq!(&all_drill.totals.unwrap()[5..9], &sum_totals[sum_start..]);
+    }
+
+    let audited: Vec<String> = db
+        .conn()
+        .prepare(
+            "SELECT DISTINCT patient_id FROM audit_event \
+             WHERE action = 'provider_collections' AND patient_id IS NOT NULL",
+        )
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    assert_eq!(audited, vec![books.patient_id.clone()]);
+
+    for bad in [
+        "",
+        "unknown",
+        "office:",
+        "provider:",
+        "office_provider:only_one",
+    ] {
+        assert!(matches!(
+            catalog::run_report(
+                db,
+                &reader,
+                "provider_collections",
+                &ReportRequest {
+                    from: Some(date("2026-01-01")),
+                    to: Some(date("2026-12-31")),
+                    drill: Some(bad.to_string()),
+                    ..ReportRequest::default()
+                },
+            ),
+            Err(ReportError::Invalid("drill"))
+        ));
+    }
 }

@@ -1,6 +1,7 @@
 use std::collections::BTreeSet;
 
 use chrono::{FixedOffset, TimeZone};
+use prakari::access_review::{self, AdjustmentKind, ReviewMonth};
 use prakari::charges;
 use prakari::claims;
 use prakari::commands::{CommandError, Reader};
@@ -13,6 +14,8 @@ use prakari::messaging::{
 use prakari::permissions::Permission;
 use prakari::receipts::{self, LedgerRowKind, RowAction, Tender};
 use prakari::registration::{self, CoverageOrdinal, NewCoverage, SubscriberRelationship};
+use prakari::reports::catalog;
+use prakari::reports::model::{Cell, ReportRequest};
 use prakari::schedule::{
     self, BookingError, CancelReason, NewAppointment, ResourceSegment, VisitAction,
 };
@@ -1285,4 +1288,269 @@ fn unknown_appointment_deposit_refuses_with_unknown_appointment_and_practice_pol
     assert_eq!(policies.late_cancel_fee_cents, 0);
     assert_eq!(policies.long_visit_threshold_minutes, 120);
     assert_eq!(policies.long_visit_deposit_cents, 0);
+}
+
+#[test]
+fn late_cancel_fee_posts_and_waives_on_fee_income_leaving_production_zero_while_ar_and_access_review_stay_exact()
+ {
+    let mut books = books();
+    let denver_now = FixedOffset::west_opt(7 * 3600)
+        .unwrap()
+        .with_ymd_and_hms(2026, 11, 3, 9, 0, 0)
+        .unwrap();
+    books.db.set_clock(Clock::Fixed(denver_now));
+    let db = &books.db;
+
+    insert_prakari_operatory(db, "op-fi", PRAKARI_OFFICE);
+    insert_prakari_provider(db, "dr-fi");
+    make_dentist(db, "dr-fi");
+    insert_prakari_provider_office(db, "dr-fi", PRAKARI_OFFICE, "2026-01-01", None);
+    for weekday in 0..=6 {
+        insert_prakari_availability_rule(
+            db,
+            &WeeklyRule {
+                office_id: PRAKARI_OFFICE,
+                operatory_id: Some("op-fi"),
+                provider_id: None,
+                weekday,
+                start_time: "08:00",
+                end_time: "18:00",
+                effective_from: "2026-01-01",
+                effective_to: None,
+            },
+        );
+        insert_prakari_availability_rule(
+            db,
+            &WeeklyRule {
+                office_id: PRAKARI_OFFICE,
+                operatory_id: None,
+                provider_id: Some("dr-fi"),
+                weekday,
+                start_time: "08:00",
+                end_time: "18:00",
+                effective_from: "2026-01-01",
+                effective_to: None,
+            },
+        );
+    }
+    waitlist_policy::set_practice_policies(
+        db,
+        &request("pol-fi", "pol-fi"),
+        &PracticePolicies {
+            late_cancel_hours: 24,
+            late_cancel_fee_cents: 7_500,
+            late_cancel_fee_code: "D9986".to_string(),
+            long_visit_threshold_minutes: 120,
+            long_visit_deposit_cents: 0,
+            forbid_delete_finalized_perio: false,
+        },
+    )
+    .unwrap();
+
+    let appt_id = book_slot(
+        db,
+        "fi-visit",
+        &books.patient_id,
+        "op-fi",
+        "dr-fi",
+        "2026-11-03T13:00:00",
+        "2026-11-03T14:00:00",
+    );
+    let cancelled = schedule::cancel_appointment_detail(
+        db,
+        &request("fi-cancel", "fi-cancel"),
+        &appt_id,
+        Some(CancelReason::ScheduleConflict),
+    )
+    .unwrap();
+    let fee_id = cancelled.late_cancel_fee_id.unwrap();
+
+    // Production report must remain 0 gross, 0 adjustments, 0 net.
+    let nov = ReportRequest {
+        from: Some(date("2026-11-01")),
+        to: Some(date("2026-11-30")),
+        ..ReportRequest::default()
+    };
+    let prod = catalog::run_report(db, &READER, "production", &nov).unwrap();
+    assert!(prod.rows.is_empty());
+    assert_eq!(
+        prod.totals,
+        Some(vec![
+            Cell::Empty,
+            Cell::Number(0),
+            Cell::Number(0),
+            Cell::Number(0)
+        ])
+    );
+
+    // Patient balance and AR aging still reflect the $75.00 fee receivable.
+    let ledger = receipts::patient_ledger(db, &READER, &books.patient_id).unwrap();
+    assert_eq!(ledger.balance_cents, 7_500);
+    let aging = catalog::run_report(db, &READER, "ar_aging", &ReportRequest::default()).unwrap();
+    assert_eq!(aging.rows[0].cells[1], Cell::Number(7_500));
+    assert_eq!(aging.rows[0].cells[4], Cell::Number(7_500));
+
+    // Waive the fee and verify production stays zero, AR clears, and access_review lists the waiver.
+    common::insert_user(db, "mgr-fi", "Manager");
+    assign_template(db, "mgr-fi", "om", None);
+    let waived = waitlist_policy::waive_late_cancel_fee(
+        db,
+        &request_by("mgr-fi", "fi-waive", "fi-waive"),
+        &fee_id,
+        "One-time courtesy",
+    )
+    .unwrap();
+
+    let prod_after = catalog::run_report(db, &READER, "production", &nov).unwrap();
+    assert!(prod_after.rows.is_empty());
+    assert_eq!(
+        prod_after.totals,
+        Some(vec![
+            Cell::Empty,
+            Cell::Number(0),
+            Cell::Number(0),
+            Cell::Number(0)
+        ])
+    );
+    let aging_after =
+        catalog::run_report(db, &READER, "ar_aging", &ReportRequest::default()).unwrap();
+    assert_eq!(aging_after.rows[0].cells[4], Cell::Number(0));
+
+    common::insert_user(db, "own-fi", "Owner");
+    assign_template(db, "own-fi", "own", None);
+    let review = access_review::monthly_write_off_review(
+        db,
+        &Reader { user_id: "own-fi" },
+        ReviewMonth::new(2026, 11).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(review.len(), 1);
+    assert_eq!(review[0].entry_id, waived.waive_journal_entry_id.unwrap());
+    assert_eq!(review[0].kind, AdjustmentKind::PatientAdjustment);
+    assert_eq!(review[0].amount_cents, 7_500);
+}
+
+#[test]
+fn office_cancelled_suppresses_late_cancel_fee_and_dst_uses_utc_elapsed_hours() {
+    let mut books = books();
+    let march_before_dst = FixedOffset::west_opt(7 * 3600)
+        .unwrap()
+        .with_ymd_and_hms(2026, 3, 7, 8, 30, 0)
+        .unwrap();
+    books.db.set_clock(Clock::Fixed(march_before_dst));
+
+    insert_prakari_operatory(&books.db, "op-oc", PRAKARI_OFFICE);
+    insert_prakari_provider(&books.db, "dr-oc");
+    make_dentist(&books.db, "dr-oc");
+    insert_prakari_provider_office(&books.db, "dr-oc", PRAKARI_OFFICE, "2026-01-01", None);
+    for weekday in 0..=6 {
+        insert_prakari_availability_rule(
+            &books.db,
+            &WeeklyRule {
+                office_id: PRAKARI_OFFICE,
+                operatory_id: Some("op-oc"),
+                provider_id: None,
+                weekday,
+                start_time: "08:00",
+                end_time: "18:00",
+                effective_from: "2026-01-01",
+                effective_to: None,
+            },
+        );
+        insert_prakari_availability_rule(
+            &books.db,
+            &WeeklyRule {
+                office_id: PRAKARI_OFFICE,
+                operatory_id: None,
+                provider_id: Some("dr-oc"),
+                weekday,
+                start_time: "08:00",
+                end_time: "18:00",
+                effective_from: "2026-01-01",
+                effective_to: None,
+            },
+        );
+    }
+    waitlist_policy::set_practice_policies(
+        &books.db,
+        &request("pol-oc", "pol-oc"),
+        &PracticePolicies {
+            late_cancel_hours: 24,
+            late_cancel_fee_cents: 7_500,
+            late_cancel_fee_code: "D9986".to_string(),
+            long_visit_threshold_minutes: 120,
+            long_visit_deposit_cents: 0,
+            forbid_delete_finalized_perio: false,
+        },
+    )
+    .unwrap();
+
+    // 1. Office-initiated cancel inside 24h posts zero fee and zero journal entries.
+    let office_visit = book_slot(
+        &books.db,
+        "oc-visit-1",
+        &books.patient_id,
+        "op-oc",
+        "dr-oc",
+        "2026-03-07T14:00:00",
+        "2026-03-07T15:00:00",
+    );
+    let office_cancel = schedule::cancel_appointment_detail(
+        &books.db,
+        &request("oc-cancel-1", "oc-cancel-1"),
+        &office_visit,
+        Some(CancelReason::OfficeCancelled),
+    )
+    .unwrap();
+    assert_eq!(office_cancel.late_cancel_fee_id, None);
+    assert_eq!(office_cancel.late_cancel_fee_cents, None);
+    assert_eq!(count(&books.db, "SELECT COUNT(*) FROM late_cancel_fee"), 0);
+    assert_eq!(count(&books.db, "SELECT COUNT(*) FROM journal_entry"), 0);
+
+    // 2. Spring-forward DST edge: 2026-03-07 08:30 MST -> 2026-03-08 09:00 MDT is 24.5h local,
+    //    but only 23.5h UTC elapsed -> posts late cancel fee on ScheduleConflict.
+    let spring_visit = book_slot(
+        &books.db,
+        "oc-visit-spring",
+        &books.patient_id,
+        "op-oc",
+        "dr-oc",
+        "2026-03-08T09:00:00",
+        "2026-03-08T10:00:00",
+    );
+    let spring_cancel = schedule::cancel_appointment_detail(
+        &books.db,
+        &request("oc-cancel-spring", "oc-cancel-spring"),
+        &spring_visit,
+        Some(CancelReason::ScheduleConflict),
+    )
+    .unwrap();
+    assert!(spring_cancel.late_cancel_fee_id.is_some());
+    assert_eq!(spring_cancel.late_cancel_fee_cents, Some(7_500));
+
+    // 3. Fall-back DST edge: 2026-11-01 09:30 MDT -> 2026-11-02 09:00 MST is 23.5h local,
+    //    but 24.5h UTC elapsed -> must NOT post late cancel fee.
+    let nov_before_fallback = FixedOffset::west_opt(6 * 3600)
+        .unwrap()
+        .with_ymd_and_hms(2026, 11, 1, 9, 30, 0)
+        .unwrap();
+    books.db.set_clock(Clock::Fixed(nov_before_fallback));
+    let fall_visit = book_slot(
+        &books.db,
+        "oc-visit-fall",
+        &books.patient_id,
+        "op-oc",
+        "dr-oc",
+        "2026-11-02T09:00:00",
+        "2026-11-02T10:00:00",
+    );
+    let fall_cancel = schedule::cancel_appointment_detail(
+        &books.db,
+        &request("oc-cancel-fall", "oc-cancel-fall"),
+        &fall_visit,
+        Some(CancelReason::ScheduleConflict),
+    )
+    .unwrap();
+    assert_eq!(fall_cancel.late_cancel_fee_id, None);
+    assert_eq!(count(&books.db, "SELECT COUNT(*) FROM late_cancel_fee"), 1);
 }

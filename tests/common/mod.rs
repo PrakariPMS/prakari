@@ -343,6 +343,7 @@ pub const CODE: &str = "01JA0000000000000000000170";
 pub const UNDEPOSITED_FUNDS: &str = "01JA0000000000000000000116";
 pub const PATIENT_CREDIT: &str = "01JA0000000000000000000117";
 pub const OPENING_BALANCE_EQUITY: &str = "01JA0000000000000000000118";
+pub const FEE_INCOME: &str = "01JA0000000000000000000129";
 pub const FIXTURE_COMMAND: &str = "01JA0000000000000000000180";
 pub const PRACTICE_FEE: i64 = 10_000;
 
@@ -399,6 +400,7 @@ pub fn books() -> Books {
     for (id, role) in [
         (RECEIVABLE, "accounts_receivable"),
         (PRODUCTION, "production"),
+        (FEE_INCOME, "fee_income"),
         (SALES_TAX_PAYABLE, "sales_tax_payable"),
         (DISCOUNT, "discount"),
         (WRITE_OFF, "contractual_write_off"),

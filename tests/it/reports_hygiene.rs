@@ -2001,3 +2001,145 @@ fn id_order<'a>(ids: impl IntoIterator<Item = &'a String>) -> Vec<&'a str> {
     ids.sort();
     ids
 }
+
+#[test]
+fn unreleased_provider_blockouts_reduce_available_hygiene_minutes_while_released_do_not() {
+    let mut books = books();
+    set_provider_role(&books.db, GRACE, "dentist");
+    named_hygienist(&books.db, HANA, HANA_NAME);
+    insert_prakari_operatory(&books.db, OPERATORY, NORTH);
+    insert_prakari_provider_office(&books.db, GRACE, NORTH, "2026-01-01", None);
+    insert_prakari_provider_office(&books.db, HANA, NORTH, "2026-01-01", None);
+    // Thursday 2026-10-08 (weekday = 4): HANA available 09:00-15:00 (360 min).
+    insert_prakari_availability_rule(
+        &books.db,
+        &WeeklyRule {
+            office_id: NORTH,
+            provider_id: None,
+            operatory_id: Some(OPERATORY),
+            weekday: 4,
+            start_time: "08:00",
+            end_time: "17:00",
+            effective_from: "2026-10-01",
+            effective_to: None,
+        },
+    );
+    insert_prakari_availability_rule(
+        &books.db,
+        &WeeklyRule {
+            office_id: NORTH,
+            provider_id: Some(HANA),
+            operatory_id: None,
+            weekday: 4,
+            start_time: "09:00",
+            end_time: "15:00",
+            effective_from: "2026-10-01",
+            effective_to: None,
+        },
+    );
+    at_noon(&mut books, "2026-10-08");
+    let (p1, _) = admit(&books, "blk1", "Bela", "Block");
+    complete_window(
+        &books,
+        "blk1-v",
+        &p1,
+        chair(NORTH, OPERATORY, Some(HANA)),
+        "2026-10-08",
+        "09:00",
+        "10:00",
+    );
+
+    let req = ReportRequest {
+        from: Some(date("2026-10-08")),
+        to: Some(date("2026-10-08")),
+        ..ReportRequest::default()
+    };
+    let before = shown(&books, &req);
+    assert_eq!(
+        row_by_key(&before, UTILIZATION).cells,
+        vec![
+            Cell::Text("Chair utilization".to_string()),
+            Cell::Text("16.7%".to_string()),
+            Cell::Text("60 completed hygiene minutes".to_string()),
+            Cell::Text("360 available hygiene minutes".to_string()),
+        ]
+    );
+
+    let block_cmd = "01JA0000000000000000000B01";
+    execute(
+        &books.db,
+        "INSERT INTO command (id, user_id, operation, idempotency_key, request_hash, result, received_at) \
+         VALUES (?1, ?2, 'create_blockout', 'blockout-1', 'blockout-1', '', '2026-10-08T00:00:00.000Z')",
+        [block_cmd, PRAKARI_ACTOR],
+    );
+    // Unreleased 2-hour blockout (10:00-12:00) reduces available minutes from 360 to 240.
+    let active_range = prakari::local_time::resolve_range(
+        &books.db,
+        NORTH,
+        &LocalRange {
+            starts_local: Some("2026-10-08T10:00:00"),
+            ends_local: Some("2026-10-08T12:00:00"),
+            start_utc_offset: None,
+            end_utc_offset: None,
+        },
+    )
+    .unwrap();
+    execute(
+        &books.db,
+        "INSERT INTO resource_reservation \
+         (office_id, role, provider_id, starts_at, ends_at, created_command_id) \
+         VALUES (?1, 'hygienist', ?2, ?3, ?4, ?5)",
+        [
+            NORTH,
+            HANA,
+            &prakari::dates::instant_text(active_range.starts_at),
+            &prakari::dates::instant_text(active_range.ends_at),
+            block_cmd,
+        ],
+    );
+    // Released 1-hour blockout (13:00-14:00) must NOT reduce available minutes.
+    let released_range = prakari::local_time::resolve_range(
+        &books.db,
+        NORTH,
+        &LocalRange {
+            starts_local: Some("2026-10-08T13:00:00"),
+            ends_local: Some("2026-10-08T14:00:00"),
+            start_utc_offset: None,
+            end_utc_offset: None,
+        },
+    )
+    .unwrap();
+    execute(
+        &books.db,
+        "INSERT INTO resource_reservation \
+         (office_id, role, provider_id, starts_at, ends_at, released_at, created_command_id, released_command_id) \
+         VALUES (?1, 'hygienist', ?2, ?3, ?4, '2026-10-08T16:00:00.000Z', ?5, ?5)",
+        [
+            NORTH,
+            HANA,
+            &prakari::dates::instant_text(released_range.starts_at),
+            &prakari::dates::instant_text(released_range.ends_at),
+            block_cmd,
+        ],
+    );
+
+    let after = shown(&books, &req);
+    assert_eq!(
+        row_by_key(&after, UTILIZATION).cells,
+        vec![
+            Cell::Text("Chair utilization".to_string()),
+            Cell::Text("25.0%".to_string()),
+            Cell::Text("60 completed hygiene minutes".to_string()),
+            Cell::Text("240 available hygiene minutes".to_string()),
+        ]
+    );
+    assert_eq!(
+        row_by_key(&after, PATIENTS_PER_HOUR).cells,
+        vec![
+            Cell::Text("Patients per available hygiene hour".to_string()),
+            Cell::Text("0.25 / hr".to_string()),
+            Cell::Text("1 completed hygiene visit".to_string()),
+            Cell::Text("4.0 available hygiene hours".to_string()),
+        ]
+    );
+}
