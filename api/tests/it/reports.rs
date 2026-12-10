@@ -948,7 +948,9 @@ async fn reactivation_serves_five_labelled_columns_with_the_patient_column_marke
             {"key": "last_visit", "label": "Last visit", "kind": "date", "basis": null, "phi": false},
             {"key": "last_provider", "label": "Last provider", "kind": "text", "basis": null, "phi": false},
             {"key": "lifetime_production", "label": "Lifetime production", "kind": "money", "basis": "fees posted to production for this patient, all dates", "phi": false},
-            {"key": "unscheduled_treatment", "label": "Unscheduled treatment", "kind": "money", "basis": "fees of accepted plan items not completed and not on a booked visit", "phi": false}
+            {"key": "unscheduled_treatment", "label": "Unscheduled treatment", "kind": "money", "basis": "fees of accepted plan items not completed and not on a booked visit", "phi": false},
+            {"key": "last_outreach", "label": "Last outreach", "kind": "date", "basis": null, "phi": false},
+            {"key": "last_outcome", "label": "Outreach outcome", "kind": "text", "basis": null, "phi": false}
         ])
     );
     let rows = report["rows"].as_array().unwrap();
@@ -962,10 +964,15 @@ async fn reactivation_serves_five_labelled_columns_with_the_patient_column_marke
             visit,
             "Dr. Naomi Abernathy",
             145_000,
-            35_000
+            35_000,
+            null,
+            null
         ])
     );
-    assert_eq!(report["totals"], json!([null, null, null, 145_000, 35_000]));
+    assert_eq!(
+        report["totals"],
+        json!([null, null, null, 145_000, 35_000, null, null])
+    );
     assert_eq!(world.audit_rows().await, before + 2);
     let patient_id = rows[0]["patient_id"].as_str().unwrap().to_string();
     let practice_id: String = world
@@ -1276,6 +1283,7 @@ async fn associate_dentist_sees_only_own_production_and_drill_while_financial_re
             "schedule_calls",
             "referrals",
             "overdue_tasks",
+            "clinical_quality",
         ]
     );
     let hygienist_index = world.get("/api/reports", &hygienist).await;
@@ -1299,6 +1307,7 @@ async fn associate_dentist_sees_only_own_production_and_drill_while_financial_re
             "schedule_calls",
             "referrals",
             "overdue_tasks",
+            "clinical_quality",
         ]
     );
     let unlinked_index = world.get("/api/reports", &unlinked).await;
@@ -1791,7 +1800,7 @@ async fn format_csv_strips_phi_columns_without_phi_export_and_keeps_them_with_ph
     assert_eq!(billing_lines.len(), 2);
     assert_eq!(
         billing_lines[0],
-        "Last visit,Last provider,Lifetime production,Unscheduled treatment"
+        "Last visit,Last provider,Lifetime production,Unscheduled treatment,Last outreach,Outreach outcome"
     );
     assert!(!billing_text.contains("Brandvold"));
 
@@ -1805,7 +1814,7 @@ async fn format_csv_strips_phi_columns_without_phi_export_and_keeps_them_with_ph
     assert_eq!(owner_lines.len(), 2);
     assert_eq!(
         owner_lines[0],
-        "Patient,Last visit,Last provider,Lifetime production,Unscheduled treatment"
+        "Patient,Last visit,Last provider,Lifetime production,Unscheduled treatment,Last outreach,Outreach outcome"
     );
     assert!(owner_lines[1].starts_with("\"Brandvold, Odette\","));
 
@@ -1926,7 +1935,7 @@ async fn exports_report_is_indexed_for_security_audit_view_and_flags_over_limit_
     assert_eq!(rows[1]["cells"][3], 1);
     assert_eq!(
         rows[1]["cells"][4],
-        "Patient, Last visit, Last provider, Lifetime production, Unscheduled treatment"
+        "Patient, Last visit, Last provider, Lifetime production, Unscheduled treatment, Last outreach, Outreach outcome"
     );
     assert_eq!(rows[1]["cells"][5], "Yes");
     assert_eq!(rows[1]["cells"][6], "Yes");

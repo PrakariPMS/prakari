@@ -122,7 +122,7 @@ export type LastContactPayload = { contacted_on: string, outcome: ContactOutcome
 
 export type ContactOutcomePayload = "will_call" | "left_message" | "no_answer" | "declined" | "booked";
 
-export type ContactPurposePayload = "recall" | "treatment";
+export type ContactPurposePayload = "recall" | "treatment" | "reactivation";
 
 export type OutreachReasonPayload = "moved" | "deceased" | "do_not_contact" | "declined_recall";
 
@@ -1262,7 +1262,7 @@ export type RetireSavedWorklistRequest = { idempotency_key: string, };
 
 export type WorklistBatchTargetPayload = { "kind": "saved", worklist_id: string, } | { "kind": "built_in", report_name: string, filters: SavedWorklistFiltersPayload, };
 
-export type BatchContactPurposePayload = "recall" | "treatment";
+export type BatchContactPurposePayload = "recall" | "treatment" | "reactivation";
 
 export type BatchContactOutcomePayload = "will_call" | "left_message" | "no_answer" | "declined" | "booked";
 

@@ -1222,6 +1222,7 @@ fn run_record_recall_contact(
     let purpose = match args.purpose.as_str() {
         "recall" => ContactPurpose::Recall,
         "treatment" => ContactPurpose::Treatment,
+        "reactivation" => ContactPurpose::Reactivation,
         other => {
             return Err(ToolCallError::InvalidParams(format!(
                 "Invalid contact purpose '{other}'."

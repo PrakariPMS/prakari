@@ -67,7 +67,10 @@ impl OutreachReason {
     }
 
     pub(crate) fn refuses_contact_about(self, purpose: ContactPurpose) -> bool {
-        purpose == ContactPurpose::Recall || self != OutreachReason::DeclinedRecall
+        matches!(
+            purpose,
+            ContactPurpose::Recall | ContactPurpose::Reactivation
+        ) || self != OutreachReason::DeclinedRecall
     }
 }
 
@@ -89,6 +92,7 @@ impl FromSql for OutreachReason {
 pub enum ContactPurpose {
     Recall,
     Treatment,
+    Reactivation,
 }
 
 impl ToSql for ContactPurpose {
@@ -96,6 +100,7 @@ impl ToSql for ContactPurpose {
         Ok(match self {
             ContactPurpose::Recall => "recall",
             ContactPurpose::Treatment => "treatment",
+            ContactPurpose::Reactivation => "reactivation",
         }
         .into())
     }

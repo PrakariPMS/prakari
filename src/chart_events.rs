@@ -9,6 +9,8 @@ pub(crate) mod plan;
 pub(crate) mod procedure;
 mod targets;
 
+use std::collections::BTreeSet;
+
 use chrono::NaiveDateTime;
 use rusqlite::{OptionalExtension, params, params_from_iter};
 
@@ -903,6 +905,26 @@ pub(crate) fn stream_events_of_types(
         .query_map(params![stream_type.as_str(), types_json], |row| {
             Ok((row.get(0)?, row.get(1)?, row.get(2)?))
         })?
+        .collect()
+}
+
+pub(crate) fn stream_ids_with_event_between(
+    db: &Db,
+    stream_type: StreamType,
+    event_type: &str,
+    from_utc: &str,
+    to_utc: &str,
+) -> rusqlite::Result<BTreeSet<String>> {
+    let mut statement = db.conn().prepare(
+        "SELECT DISTINCT stream_id FROM chart_event \
+         WHERE stream_type = ?1 AND type = ?2 AND recorded_at >= ?3 AND recorded_at <= ?4 \
+         ORDER BY stream_id",
+    )?;
+    statement
+        .query_map(
+            params![stream_type.as_str(), event_type, from_utc, to_utc],
+            |row| row.get(0),
+        )?
         .collect()
 }
 

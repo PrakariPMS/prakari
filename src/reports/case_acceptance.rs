@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use chrono::{NaiveDate, NaiveDateTime};
+use chrono::{Days, NaiveDate, NaiveDateTime};
 use rusqlite::{OptionalExtension, params};
 
 use crate::chart_events::{self, StreamType};
@@ -176,22 +176,6 @@ fn definitions() -> Vec<Definition> {
         text: text.to_string(),
     })
     .collect()
-}
-
-fn plan_ids(db: &Db) -> rusqlite::Result<BTreeSet<String>> {
-    let mut statement = db.conn().prepare("SELECT id FROM command ORDER BY id")?;
-    let commands: Vec<String> = statement
-        .query_map([], |row| row.get(0))?
-        .collect::<rusqlite::Result<_>>()?;
-    let mut ids = BTreeSet::new();
-    for command_id in commands {
-        for created in
-            chart_events::streams_created_by(db, &command_id, &[StreamType::TreatmentPlan])?
-        {
-            ids.insert(created.stream_id);
-        }
-    }
-    Ok(ids)
 }
 
 fn chart_patient_and_office(db: &Db, chart_id: &str) -> rusqlite::Result<(String, String)> {
@@ -381,8 +365,16 @@ fn cohort(
     office_id: Option<&str>,
     period: &Period,
 ) -> Result<Vec<CohortItem>, ReportError> {
+    let from_utc = format!("{}T00:00:00Z", date_text(period.from - Days::new(2)));
+    let to_utc = format!("{}T23:59:59Z", date_text(period.to + Days::new(3)));
     let mut items = Vec::new();
-    for plan_id in plan_ids(db)? {
+    for plan_id in chart_events::stream_ids_with_event_between(
+        db,
+        StreamType::TreatmentPlan,
+        ITEM_ADDED_EVENT,
+        &from_utc,
+        &to_utc,
+    )? {
         collect_plan_items(db, &plan_id, held, office_id, period, &mut items)?;
     }
     Ok(items)

@@ -36,15 +36,17 @@ const DRILL: &str = "drill";
 enum Kind {
     Recall,
     Treatment,
+    Reactivation,
 }
 
-const KINDS: [Kind; 2] = [Kind::Recall, Kind::Treatment];
+const KINDS: [Kind; 3] = [Kind::Recall, Kind::Treatment, Kind::Reactivation];
 
 impl Kind {
     fn token(self) -> &'static str {
         match self {
             Kind::Recall => "recall",
             Kind::Treatment => "treatment",
+            Kind::Reactivation => "reactivation",
         }
     }
 
@@ -52,6 +54,7 @@ impl Kind {
         match self {
             Kind::Recall => "Overdue for hygiene",
             Kind::Treatment => "Unscheduled treatment",
+            Kind::Reactivation => "Reactivation",
         }
     }
 

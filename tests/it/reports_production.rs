@@ -1003,6 +1003,9 @@ fn the_catalog_is_exactly_these_reports_with_their_keys_groups_and_permissions()
         ("schedule_utilization", '7', "production", Permission::ReportProduction),
         ("outstanding_claims", '8', "money", Permission::ReportFinancial),
         ("recall_completion", '9', "production", Permission::ReportProduction),
+        ("patient_retention", '0', "schedule", Permission::ReportProduction),
+        ("inquiry_conversion", 'A', "schedule", Permission::ReportProduction),
+        ("clinical_quality", 'B', "clinical", Permission::ChartView),
     ];
     assert_eq!(catalog, expected);
 }
@@ -1178,6 +1181,7 @@ fn an_associate_with_own_production_sees_only_linked_provider_in_summary_and_dri
             "schedule_calls",
             "referrals",
             "overdue_tasks",
+            "clinical_quality",
         ]
     );
 

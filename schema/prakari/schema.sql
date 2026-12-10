@@ -727,7 +727,7 @@ CREATE TABLE recall_contact (
   id            TEXT PRIMARY KEY,
   position      INTEGER NOT NULL UNIQUE CHECK (position >= 1),
   patient_id    TEXT NOT NULL REFERENCES patient (id),
-  purpose       TEXT NOT NULL CHECK (purpose IN ('recall', 'treatment')),
+  purpose       TEXT NOT NULL CHECK (purpose IN ('recall', 'treatment', 'reactivation')),
   outcome       TEXT NOT NULL CHECK (outcome IN ('will_call', 'left_message', 'no_answer', 'declined', 'booked')),
   contacted_on  TEXT NOT NULL,
   recorded_at   TEXT NOT NULL,

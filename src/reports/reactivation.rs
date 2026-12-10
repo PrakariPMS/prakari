@@ -5,11 +5,12 @@ use rusqlite::{OptionalExtension, params};
 
 use crate::chart_summary;
 use crate::commands::Reader;
-use crate::dates::{self, date_text};
+use crate::dates::{self, SqlDate, date_text};
 use crate::db::Db;
 use crate::history::ACTIVE_STATUS;
 use crate::lists;
 use crate::local_time;
+use crate::outreach::{ContactOutcome, ContactPurpose};
 use crate::permissions::Permission;
 use crate::visit_state::AppointmentStatus;
 
@@ -55,6 +56,8 @@ struct Listed {
     last_provider: Option<String>,
     lifetime_production: i64,
     unscheduled_treatment: i64,
+    last_outreach: Option<NaiveDate>,
+    last_outcome: Option<ContactOutcome>,
 }
 
 fn column(key: &str, label: &str, kind: ColumnKind, basis: Option<&str>, phi: bool) -> Column {
@@ -92,6 +95,20 @@ fn columns() -> Vec<Column> {
             Some(UNSCHEDULED_BASIS),
             false,
         ),
+        column(
+            "last_outreach",
+            "Last outreach",
+            ColumnKind::Date,
+            None,
+            false,
+        ),
+        column(
+            "last_outcome",
+            "Outreach outcome",
+            ColumnKind::Text,
+            None,
+            false,
+        ),
     ]
 }
 
@@ -108,6 +125,10 @@ fn definitions() -> Vec<Definition> {
         (
             "Unscheduled treatment",
             "Fees of accepted plan items not completed and not on a booked visit.",
+        ),
+        (
+            "Last outreach",
+            "Most recent reactivation outreach contact recorded for this patient.",
         ),
     ]
     .into_iter()
@@ -233,6 +254,23 @@ fn unscheduled_treatment(db: &Db, chart_id: &str) -> Result<i64, ReportError> {
         .sum())
 }
 
+fn latest_reactivation_contact(
+    db: &Db,
+    patient_id: &str,
+) -> Result<Option<(NaiveDate, ContactOutcome)>, ReportError> {
+    let found: Option<(SqlDate, ContactOutcome)> = db
+        .conn()
+        .query_row(
+            "SELECT contacted_on, outcome FROM recall_contact \
+             WHERE patient_id = ?1 AND purpose = ?2 \
+             ORDER BY contacted_on DESC, position DESC LIMIT 1",
+            params![patient_id, ContactPurpose::Reactivation],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    Ok(found.map(|(day, outcome)| (day.0, outcome)))
+}
+
 fn in_scope(candidate: &Candidate, held: &BTreeSet<String>, office_id: Option<&str>) -> bool {
     held.contains(&candidate.home_office_id)
         && office_id.is_none_or(|office_id| candidate.home_office_id == office_id)
@@ -260,6 +298,7 @@ fn listed_rows(
         if last_visit > cutoff || lists::has_future_appointment(db, &candidate.chart_id, now)? {
             continue;
         }
+        let outreach = latest_reactivation_contact(db, &candidate.patient_id)?;
         rows.push(Listed {
             lifetime_production: production.get(&candidate.patient_id).copied().unwrap_or(0),
             unscheduled_treatment: unscheduled_treatment(db, &candidate.chart_id)?,
@@ -267,6 +306,8 @@ fn listed_rows(
             patient_id: candidate.patient_id,
             patient: candidate.patient,
             last_visit,
+            last_outreach: outreach.map(|(day, _)| day),
+            last_outcome: outreach.map(|(_, outcome)| outcome),
         });
     }
     rows.sort_by(|left, right| {
@@ -289,6 +330,12 @@ fn row(listed: Listed) -> Row {
             listed.last_provider.map_or(Cell::Empty, Cell::Text),
             Cell::Number(listed.lifetime_production),
             Cell::Number(listed.unscheduled_treatment),
+            listed
+                .last_outreach
+                .map_or(Cell::Empty, |day| Cell::Text(date_text(day))),
+            listed.last_outcome.map_or(Cell::Empty, |outcome| {
+                Cell::Text(super::recall_outreach::outcome_label(outcome).to_string())
+            }),
         ],
         drill: None,
         patient_id: Some(patient_id),
@@ -302,6 +349,8 @@ fn totals(rows: &[Listed]) -> Vec<Cell> {
         Cell::Empty,
         Cell::Number(rows.iter().map(|row| row.lifetime_production).sum()),
         Cell::Number(rows.iter().map(|row| row.unscheduled_treatment).sum()),
+        Cell::Empty,
+        Cell::Empty,
     ]
 }
 

@@ -10,6 +10,7 @@ use super::PRACTICE_TABLE;
 use super::aged_unbilled;
 use super::ar_aging;
 use super::case_acceptance;
+use super::clinical_quality;
 use super::close_exceptions;
 use super::close_history;
 use super::contracted_fees;
@@ -18,6 +19,7 @@ use super::denials;
 use super::emergency_visits;
 use super::exports;
 use super::hygiene;
+use super::inquiry_conversion;
 use super::lab_cases;
 use super::model::{Cell, Column, ColumnKind, Report, ReportDef, ReportError, ReportRequest, Row};
 use super::month_close;
@@ -26,6 +28,7 @@ use super::no_shows;
 use super::outstanding_claims;
 use super::overdue_tasks;
 use super::patient_audit;
+use super::patient_retention;
 use super::payer_variance;
 use super::payment_plans;
 use super::perio_stage_changes;
@@ -85,6 +88,9 @@ pub const REPORTS: &[&ReportDef] = &[
     &schedule_utilization::DEF,
     &outstanding_claims::DEF,
     &recall_completion::DEF,
+    &patient_retention::DEF,
+    &inquiry_conversion::DEF,
+    &clinical_quality::DEF,
 ];
 
 pub const DAY_END_REPORTS: &[&ReportDef] = &[&close_history::DEF, &month_close::DEF];

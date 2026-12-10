@@ -1,11 +1,12 @@
 use crate::common::*;
 use chrono::{Datelike, FixedOffset, TimeZone};
 use prakari::charges;
+use prakari::commands::CommandError;
 use prakari::db::Clock;
 use prakari::journal::{self, NewEntry, NewLine};
 use prakari::local_time::LocalRange;
-use prakari::outreach::{self, ContactOutcome, ContactPurpose};
-use prakari::patients::{self, NewPatient, NewPerson};
+use prakari::outreach::{self, ContactOutcome, ContactPurpose, OutreachReason};
+use prakari::patients::{self, NewPatient, NewPerson, PersonError};
 use prakari::permissions::Permission;
 use prakari::reports::catalog;
 use prakari::reports::model::{Cell, Report, ReportRequest};
@@ -152,10 +153,13 @@ fn a_recall_contact_accepts_each_of_the_five_outcomes_and_refuses_any_other() {
 }
 
 #[test]
-fn a_recall_contact_accepts_each_of_the_two_purposes_and_refuses_any_other() {
+fn a_recall_contact_accepts_each_of_the_three_purposes_and_refuses_any_other() {
     let books = books();
     command_row(&books, "command-1");
-    for (position, purpose) in ["recall", "treatment"].into_iter().enumerate() {
+    for (position, purpose) in ["recall", "treatment", "reactivation"]
+        .into_iter()
+        .enumerate()
+    {
         insert_contact(
             &books,
             &format!("contact-{purpose}"),
@@ -170,15 +174,15 @@ fn a_recall_contact_accepts_each_of_the_two_purposes_and_refuses_any_other() {
     let error = insert_contact(
         &books,
         "contact-guessed",
-        3,
-        "reactivation",
+        4,
+        "marketing",
         "will_call",
         &books.patient_id,
         "command-1",
     )
     .unwrap_err();
     assert!(error.to_string().contains(CHECK_FAILED), "{error}");
-    assert_eq!(contact_count(&books), 2);
+    assert_eq!(contact_count(&books), 3);
 }
 
 #[test]
@@ -598,10 +602,16 @@ fn shown(report: &Report) -> Vec<(String, [i64; 4])> {
     rows
 }
 
-fn figures(recall: [i64; 4], treatment: [i64; 4], total: [i64; 4]) -> Vec<(String, [i64; 4])> {
+fn figures(
+    recall: [i64; 4],
+    treatment: [i64; 4],
+    reactivation: [i64; 4],
+    total: [i64; 4],
+) -> Vec<(String, [i64; 4])> {
     vec![
         (OVERDUE_FOR_HYGIENE.to_string(), recall),
         (UNSCHEDULED_TREATMENT.to_string(), treatment),
+        ("Reactivation".to_string(), reactivation),
         (TOTAL.to_string(), total),
     ]
 }
@@ -777,7 +787,7 @@ fn recall_and_treatment_calls_are_counted_against_the_visits_booked_in_the_thirt
     let everyone = effectiveness_for(&books, None);
     assert_eq!(
         shown(&everyone),
-        figures([9, 4, 1, net], [1, 1, 0, 0], [10, 5, 1, net])
+        figures([9, 4, 1, net], [1, 1, 0, 0], [0, 0, 0, 0], [10, 5, 1, net])
     );
     let period = everyone.period.as_ref().unwrap();
     assert_eq!(
@@ -786,10 +796,66 @@ fn recall_and_treatment_calls_are_counted_against_the_visits_booked_in_the_thirt
     );
     assert_eq!(
         shown(&effectiveness_for(&books, Some(PRAKARI_ACTOR))),
-        figures([8, 4, 1, net], [1, 1, 0, 0], [9, 5, 1, net])
+        figures([8, 4, 1, net], [1, 1, 0, 0], [0, 0, 0, 0], [9, 5, 1, net])
     );
     assert_eq!(
         shown(&effectiveness_for(&books, Some(OTHER_CALLER))),
-        figures([1, 0, 0, 0], [0, 0, 0, 0], [1, 0, 0, 0])
+        figures([1, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0], [1, 0, 0, 0])
+    );
+}
+
+#[test]
+fn declined_recall_blocks_reactivation_outreach_and_effectiveness_tracks_reactivation_returns() {
+    let mut books = outreach_books();
+    let ada = books.patient_id.clone();
+    let bea = patient_named(&books, "bea", "Bea");
+    outreach::set_outreach_stop(
+        &books.db,
+        &request("stop-ada", "stop-ada"),
+        &ada,
+        Some(OutreachReason::DeclinedRecall),
+    )
+    .unwrap();
+    let blocked = outreach::record_recall_contact(
+        &books.db,
+        &request("call-ada-reac", "call-ada-reac"),
+        &ada,
+        ContactPurpose::Reactivation,
+        ContactOutcome::WillCall,
+    );
+    assert!(matches!(
+        blocked,
+        Err(CommandError::Person(PersonError::OutreachStopped {
+            reason: OutreachReason::DeclinedRecall,
+            ..
+        }))
+    ));
+
+    at_local(&mut books, "2026-10-05");
+    outreach::record_recall_contact(
+        &books.db,
+        &request("call-bea-reac", "call-bea-reac"),
+        &bea,
+        ContactPurpose::Reactivation,
+        ContactOutcome::Booked,
+    )
+    .unwrap();
+    let bea_visit = book_visit(&mut books, &bea, "2026-10-05", "2026-10-20");
+    mark_completed(&books, &bea_visit);
+    let bea_person: String = books
+        .db
+        .conn()
+        .query_row("SELECT person_id FROM patient WHERE id = ?1", [&bea], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    set_responsible(&books.db, "bea-resp", &bea, &bea_person, "2020-01-01");
+    complete_procedure_on(&mut books, &bea, "2026-10-20");
+
+    at_local(&mut books, "2026-11-12");
+    let report = effectiveness_for(&books, None);
+    assert_eq!(
+        shown(&report),
+        figures([0, 0, 0, 0], [0, 0, 0, 0], [1, 1, 1, FEE], [1, 1, 1, FEE])
     );
 }

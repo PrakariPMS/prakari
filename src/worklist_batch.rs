@@ -1147,6 +1147,7 @@ fn compute_preview_hash(
             canonical.push_str(match purpose {
                 ContactPurpose::Recall => "recall",
                 ContactPurpose::Treatment => "treatment",
+                ContactPurpose::Reactivation => "reactivation",
             });
             canonical.push(':');
             canonical.push_str(outcome.as_str());

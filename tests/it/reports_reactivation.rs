@@ -6,7 +6,7 @@ use prakari::commands::Reader;
 use prakari::db::Clock;
 use prakari::journal;
 use prakari::local_time::LocalRange;
-use prakari::outreach::{self, OutreachReason};
+use prakari::outreach::{self, ContactOutcome, ContactPurpose, OutreachReason};
 use prakari::patients::{self, NewPatient, NewPerson};
 use prakari::permissions::Permission;
 use prakari::plans::{self, ExpectedFigures, PlanTarget, PlanVersion, PlannedItem};
@@ -392,6 +392,20 @@ fn a_patient_last_seen_over_eighteen_months_ago_is_listed_with_visit_provider_pr
                 Some("fees of accepted plan items not completed and not on a booked visit"),
                 false,
             ),
+            column(
+                "last_outreach",
+                "Last outreach",
+                ColumnKind::Date,
+                None,
+                false,
+            ),
+            column(
+                "last_outcome",
+                "Outreach outcome",
+                ColumnKind::Text,
+                None,
+                false,
+            ),
         ]
     );
     assert_eq!(report.period, None);
@@ -415,6 +429,10 @@ fn a_patient_last_seen_over_eighteen_months_ago_is_listed_with_visit_provider_pr
                 "Unscheduled treatment",
                 "Fees of accepted plan items not completed and not on a booked visit.",
             ),
+            (
+                "Last outreach",
+                "Most recent reactivation outreach contact recorded for this patient.",
+            ),
         ]
     );
     assert_eq!(ids(&report), vec![books.patient_id.as_str()]);
@@ -431,6 +449,8 @@ fn a_patient_last_seen_over_eighteen_months_ago_is_listed_with_visit_provider_pr
             Cell::Text("Dr. Grace".to_string()),
             Cell::Number(LIFETIME),
             Cell::Number(OPEN_FEE),
+            Cell::Empty,
+            Cell::Empty,
         ]
     );
     assert_eq!(
@@ -441,8 +461,24 @@ fn a_patient_last_seen_over_eighteen_months_ago_is_listed_with_visit_provider_pr
             Cell::Empty,
             Cell::Number(LIFETIME),
             Cell::Number(OPEN_FEE),
+            Cell::Empty,
+            Cell::Empty,
         ])
     );
+
+    // Record a reactivation outreach contact -> surfaced in last_outreach & last_outcome.
+    outreach::record_recall_contact(
+        &books.db,
+        &request("reac-outreach-1", "reac-outreach-1"),
+        &books.patient_id,
+        ContactPurpose::Reactivation,
+        ContactOutcome::LeftMessage,
+    )
+    .unwrap();
+    let updated = listed(&books);
+    let updated_row = row_for(&updated, &books.patient_id);
+    assert_eq!(updated_row.cells[5], Cell::Text("2026-11-10".to_string()));
+    assert_eq!(updated_row.cells[6], Cell::Text("Left message".to_string()));
 }
 
 #[test]
@@ -617,6 +653,8 @@ fn rows_run_oldest_last_visit_first_and_money_totals_sum_the_rows() {
             Cell::Text("Dr. Grace".to_string()),
             Cell::Number(11_100),
             Cell::Number(2_100),
+            Cell::Empty,
+            Cell::Empty,
         ]
     );
     assert_eq!(cents(&report.rows[1].cells[3]), 22_200);
@@ -631,6 +669,8 @@ fn rows_run_oldest_last_visit_first_and_money_totals_sum_the_rows() {
             Cell::Empty,
             Cell::Number(11_100 + 22_200 + 33_300),
             Cell::Number(2_100 + 4_300 + 6_500),
+            Cell::Empty,
+            Cell::Empty,
         ])
     );
 }

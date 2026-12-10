@@ -46,6 +46,7 @@ impl From<WorklistBatchTargetPayload> for WorklistBatchTarget {
 pub enum BatchContactPurposePayload {
     Recall,
     Treatment,
+    Reactivation,
 }
 
 impl From<BatchContactPurposePayload> for ContactPurpose {
@@ -53,6 +54,7 @@ impl From<BatchContactPurposePayload> for ContactPurpose {
         match value {
             BatchContactPurposePayload::Recall => ContactPurpose::Recall,
             BatchContactPurposePayload::Treatment => ContactPurpose::Treatment,
+            BatchContactPurposePayload::Reactivation => ContactPurpose::Reactivation,
         }
     }
 }

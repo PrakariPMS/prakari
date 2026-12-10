@@ -208,7 +208,12 @@ fn validate_hygienist_provider(
     Ok(name)
 }
 
-fn load(db: &Db, provider_id: Option<&str>) -> Result<Vec<Stored>, ReportError> {
+fn load(
+    db: &Db,
+    office_id: Option<&str>,
+    provider_id: Option<&str>,
+    period: &Period,
+) -> Result<Vec<Stored>, ReportError> {
     let mut statement = db.conn().prepare(
         "SELECT appointment.id, appointment.office_id, appointment.chart_id, chart.patient_id, \
                 person.first_name, person.last_name, appointment.starts_local, \
@@ -218,25 +223,32 @@ fn load(db: &Db, provider_id: Option<&str>) -> Result<Vec<Stored>, ReportError> 
          JOIN patient ON patient.id = chart.patient_id \
          JOIN person ON person.id = patient.person_id \
          WHERE appointment.status = ?1 \
+           AND substr(appointment.starts_local, 1, 10) BETWEEN ?4 AND ?5 \
+           AND (?6 IS NULL OR appointment.office_id = ?6) \
            AND EXISTS ( \
              SELECT 1 FROM resource_reservation \
              WHERE resource_reservation.appointment_id = appointment.id \
                AND resource_reservation.role = ?2 \
                AND (?3 IS NULL OR resource_reservation.provider_id = ?3))",
     )?;
+    let from = dates::date_text(period.from);
+    let to = dates::date_text(period.to);
     let rows = statement
-        .query_map(params![COMPLETED, HYGIENIST, provider_id], |row| {
-            Ok(Stored {
-                appointment_id: row.get(0)?,
-                office_id: row.get(1)?,
-                chart_id: row.get(2)?,
-                patient_id: row.get(3)?,
-                first_name: row.get(4)?,
-                last_name: row.get(5)?,
-                starts_local: row.get(6)?,
-                ends_local: row.get(7)?,
-            })
-        })?
+        .query_map(
+            params![COMPLETED, HYGIENIST, provider_id, from, to, office_id],
+            |row| {
+                Ok(Stored {
+                    appointment_id: row.get(0)?,
+                    office_id: row.get(1)?,
+                    chart_id: row.get(2)?,
+                    patient_id: row.get(3)?,
+                    first_name: row.get(4)?,
+                    last_name: row.get(5)?,
+                    starts_local: row.get(6)?,
+                    ends_local: row.get(7)?,
+                })
+            },
+        )?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(rows)
 }
@@ -313,7 +325,7 @@ fn hygiene_visits(
     period: &Period,
 ) -> Result<Vec<Visit>, ReportError> {
     let mut visits = Vec::new();
-    for row in load(db, provider_id)? {
+    for row in load(db, office_id, provider_id, period)? {
         let visit_on = date_of(&row.starts_local)?;
         if !in_scope(held, office_id, period, &row.office_id, visit_on) {
             continue;
@@ -395,6 +407,8 @@ fn failed_appointment_counts(
         "SELECT appointment.office_id, appointment.starts_local, appointment.status \
          FROM appointment \
          WHERE appointment.status IN (?1, ?2, ?3, ?4) \
+           AND substr(appointment.starts_local, 1, 10) BETWEEN ?7 AND ?8 \
+           AND (?9 IS NULL OR appointment.office_id = ?9) \
            AND NOT EXISTS ( \
              SELECT 1 FROM appointment replacement \
              WHERE replacement.replaces_appointment_id = appointment.id) \
@@ -404,6 +418,8 @@ fn failed_appointment_counts(
                AND resource_reservation.role = ?5 \
                AND (?6 IS NULL OR resource_reservation.provider_id = ?6))",
     )?;
+    let from = dates::date_text(period.from);
+    let to = dates::date_text(period.to);
     let rows = statement
         .query_map(
             params![
@@ -412,7 +428,10 @@ fn failed_appointment_counts(
                 CANCELLED,
                 NO_SHOW,
                 HYGIENIST,
-                provider_id
+                provider_id,
+                from,
+                to,
+                office_id
             ],
             |row| {
                 Ok((

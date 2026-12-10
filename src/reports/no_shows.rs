@@ -277,6 +277,8 @@ fn selected_appointments(
          JOIN patient ON patient.id = chart.patient_id \
          JOIN person ON person.id = patient.person_id \
          WHERE appointment.status IN (?1, ?2, ?3) \
+           AND substr(appointment.starts_local, 1, 10) BETWEEN ?7 AND ?8 \
+           AND (?9 IS NULL OR appointment.office_id = ?9) \
            AND NOT EXISTS ( \
                SELECT 1 FROM appointment replacement \
                WHERE replacement.replaces_appointment_id = appointment.id) \
@@ -287,6 +289,8 @@ fn selected_appointments(
            AND (?5 IS NULL OR appointment.appointment_type_id = ?5) \
            AND (?6 IS NULL OR chart.patient_id = ?6)",
     )?;
+    let from = dates::date_text(period.from);
+    let to = dates::date_text(period.to);
     let rows = statement
         .query_map(
             params![
@@ -296,6 +300,9 @@ fn selected_appointments(
                 request.provider_id.as_deref(),
                 request.appointment_type_id.as_deref(),
                 request.patient_id.as_deref(),
+                from,
+                to,
+                request.office_id.as_deref(),
             ],
             |row| {
                 let starts_local: String = row.get(4)?;

@@ -724,6 +724,7 @@ impl From<ContactOutcomePayload> for ContactOutcome {
 pub enum ContactPurposePayload {
     Recall,
     Treatment,
+    Reactivation,
 }
 
 impl From<ContactPurposePayload> for ContactPurpose {
@@ -731,6 +732,7 @@ impl From<ContactPurposePayload> for ContactPurpose {
         match purpose {
             ContactPurposePayload::Recall => ContactPurpose::Recall,
             ContactPurposePayload::Treatment => ContactPurpose::Treatment,
+            ContactPurposePayload::Reactivation => ContactPurpose::Reactivation,
         }
     }
 }
