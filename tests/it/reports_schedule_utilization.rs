@@ -125,6 +125,7 @@ fn shown(books: &Books, request: &ReportRequest) -> Report {
     run_as(books, &READER, request).unwrap()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn book_dentist(
     books: &Books,
     key: &str,
@@ -159,6 +160,7 @@ fn book_dentist(
     .appointment_id
 }
 
+#[allow(clippy::too_many_arguments)]
 fn book_hygienist(
     books: &Books,
     key: &str,
@@ -193,6 +195,7 @@ fn book_hygienist(
     .appointment_id
 }
 
+#[allow(clippy::too_many_arguments)]
 fn book_double(
     books: &Books,
     key: &str,
