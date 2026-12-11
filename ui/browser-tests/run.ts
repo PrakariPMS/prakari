@@ -3,7 +3,7 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { TEST_LOGIN, TEST_PASSWORD } from './credentials.ts';
-import { CdpBrowserHost, findBrowserBinary } from './cdp.ts';
+import { CdpBrowserHost } from './cdp.ts';
 import {
   BROWSER_TARGET,
   demoOfficeArgs,
@@ -19,7 +19,7 @@ import { pinnedEnv } from './environment.ts';
 import { portFree, resolvePorts, type PortAllocation, type PortPair } from './ports.ts';
 import { acquireSlot, currentBranch, gitCommonDirectory, slotCount } from './slots.ts';
 import { watchServerExit } from './server-exit.ts';
-import { interrupt, stopServers } from './shutdown.ts';
+import { stopServers } from './shutdown.ts';
 import {
   failureKeepWarning,
   failureOutputLine,
@@ -47,7 +47,6 @@ let allocation: PortAllocation | undefined;
 let releaseSlot: () => void = () => {};
 let allocating: Promise<PortAllocation> | undefined;
 let commonDirectory: string | null = null;
-const openedSessions = new Set<string>();
 const DATABASE_DIRECTORY = BROWSER_TARGET;
 
 const uiDir = join(import.meta.dirname, '..');
@@ -58,10 +57,6 @@ type Server = TrackedServer;
 const servers: Server[] = [];
 const browserHosts: CdpBrowserHost[] = [];
 let stopping = false;
-
-function usingCdp(): boolean {
-  return process.env.PRAKARI_BROWSER_TRANSPORT !== 'agent-browser' && findBrowserBinary() !== null;
-}
 
 function logDirectory(): string {
   const directory =
@@ -137,18 +132,6 @@ function trackTestChild(
   owner.push(tests);
 }
 
-function closeSession(session: string): Promise<void> {
-  if (usingCdp()) return Promise.resolve();
-  const child = spawn('agent-browser', ['--session', session, 'close'], {
-    env: pinnedEnv(process.env),
-    stdio: 'ignore',
-  });
-  return new Promise<void>((resolve) => {
-    child.on('error', () => resolve());
-    child.on('exit', () => resolve());
-  });
-}
-
 async function closeAllBrowserHosts(): Promise<void> {
   const hosts = browserHosts.splice(0, browserHosts.length);
   await Promise.all(hosts.map((host) => host.close().catch(() => undefined)));
@@ -160,7 +143,7 @@ async function shutdown(code: number): Promise<void> {
   try {
     if (allocating) allocation = await allocating;
     await closeAllBrowserHosts();
-    await interrupt(servers, openedSessions, closeSession);
+    await stopServers(servers);
   } finally {
     await allocation?.release();
     releaseSlot();
@@ -320,7 +303,7 @@ async function runShard(worker: number, pair: PortPair, shard: string[]): Promis
     return demo;
   };
 
-  if (usingCdp() && shard.length > 0 && !stopping) {
+  if (shard.length > 0 && !stopping) {
     browserHost = await CdpBrowserHost.start(15_000, pinnedEnv(process.env));
     browserHosts.push(browserHost);
   }
@@ -399,7 +382,6 @@ async function runFile(
     logs.demo = demo.logPath;
     if (!stopping) {
       const suffix = `-${pair.demo}-${process.pid}`;
-      openedSessions.add(`${sessionName(file)}${suffix}`);
       const outputPath = join(logDirectory(), `prakari-output-${sessionName(file)}${suffix}.log`);
       logs.tests = outputPath;
       const extraEnv: Record<string, string> = {
@@ -407,7 +389,6 @@ async function runFile(
         PRAKARI_DATABASE_URL: originOf(pair.database),
         PRAKARI_SHARE_DIR: shareDirectory,
         PRAKARI_DEMO_SHARE_DIR: demoShareDirectory,
-        PRAKARI_SESSION_SUFFIX: suffix,
       };
       if (cdpBrowserUrl !== null) extraEnv.PRAKARI_CDP_BROWSER_URL = cdpBrowserUrl;
       code = await runCaptured('node', ['--test', '--test-concurrency=1', file], uiDir, browserTestEnv(process.env, extraEnv), outputPath, (child) => trackTestChild(own, pair, file, outputPath, child));
@@ -441,7 +422,7 @@ try {
     stopping = true;
     try {
       await closeAllBrowserHosts();
-      await interrupt(servers, openedSessions, closeSession);
+      await stopServers(servers);
     } finally {
       await allocation?.release();
     }

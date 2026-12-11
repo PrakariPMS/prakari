@@ -70,29 +70,7 @@ impl From<ReceiptError> for CloseError {
     }
 }
 
-impl From<ZoneError> for CloseError {
-    fn from(failure: ZoneError) -> Self {
-        CloseError::Zone(failure)
-    }
-}
-
-impl From<rusqlite::Error> for CloseError {
-    fn from(failure: rusqlite::Error) -> Self {
-        CloseError::Database(failure)
-    }
-}
-
-impl From<CloseError> for CommandError {
-    fn from(failure: CloseError) -> Self {
-        match failure {
-            CloseError::Journal(failure) => failure.into(),
-            CloseError::Receipt(failure) => failure.into(),
-            CloseError::Zone(failure) => failure.into(),
-            CloseError::Database(failure) => CommandError::Database(failure),
-            other => CommandError::Close(other),
-        }
-    }
-}
+crate::commands::command_error_impl!(CloseError => Close, zone: zone_wrap, into: [Journal, Receipt, Zone]);
 
 pub fn blockers(db: &Db, through: NaiveDate) -> Result<Vec<Item>, CloseError> {
     let mut items = Vec::new();

@@ -1,4 +1,4 @@
-import type { ChartEntryPayload, ChartNotePayload, HistoryDatePayload, MaterialPayload, OpenPlannedItemPayload, ProcedureCodePayload } from '../api/types.ts';
+import type { ChartEntryPayload, ChartNotePayload, HistoryDatePayload, Material, OpenPlannedItemPayload, ProcedureCodePayload } from '../api/types.ts';
 import { localDateOf } from '../menu/notes.ts';
 import { findingLabel, findingName } from './findingLabels.ts';
 import { notesAsStood } from './notesCard.ts';
@@ -61,7 +61,7 @@ function withSurfaces(text: string, surfaces: string | null): string {
   return surfaces ? `${text} · ${surfaces}` : text;
 }
 
-export function materialName(material: MaterialPayload | null): string | null {
+export function materialName(material: Material | null): string | null {
   if (material === null || material === UNKNOWN_MATERIAL) return null;
   const words = material.replaceAll('_', ' ');
   return words.charAt(0).toUpperCase() + words.slice(1);

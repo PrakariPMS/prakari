@@ -1,10 +1,9 @@
 use prakari::dates::{SqlDate, parse_date};
-use prakari::messaging::{MessagingChannel, MessagingPurpose};
 use prakari::outreach::{ContactOutcome, ContactPurpose};
 use prakari::tasks::TaskPriority;
 use prakari::worklist_batch::{
-    BatchActionSpec, BatchPreviewRow, BatchSkipReason, BatchSkippedRow, WorklistBatchPolicy,
-    WorklistBatchPreview, WorklistBatchResult, WorklistBatchTarget,
+    BatchActionSpec, BatchPreviewRow, BatchSkippedRow, WorklistBatchPolicy, WorklistBatchPreview,
+    WorklistBatchResult, WorklistBatchTarget,
 };
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
@@ -81,43 +80,9 @@ impl From<BatchContactOutcomePayload> for ContactOutcome {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "snake_case")]
-pub enum BatchMessageChannelPayload {
-    Sms,
-    Email,
-    Phone,
-}
+pub use prakari::messaging::MessagingChannel as BatchMessageChannelPayload;
 
-impl From<BatchMessageChannelPayload> for MessagingChannel {
-    fn from(value: BatchMessageChannelPayload) -> Self {
-        match value {
-            BatchMessageChannelPayload::Sms => MessagingChannel::Sms,
-            BatchMessageChannelPayload::Email => MessagingChannel::Email,
-            BatchMessageChannelPayload::Phone => MessagingChannel::Phone,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "snake_case")]
-pub enum BatchMessagePurposePayload {
-    AppointmentReminders,
-    Recall,
-    Marketing,
-}
-
-impl From<BatchMessagePurposePayload> for MessagingPurpose {
-    fn from(value: BatchMessagePurposePayload) -> Self {
-        match value {
-            BatchMessagePurposePayload::AppointmentReminders => {
-                MessagingPurpose::AppointmentReminders
-            }
-            BatchMessagePurposePayload::Recall => MessagingPurpose::Recall,
-            BatchMessagePurposePayload::Marketing => MessagingPurpose::Marketing,
-        }
-    }
-}
+pub use prakari::messaging::MessagingPurpose as BatchMessagePurposePayload;
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -161,8 +126,8 @@ impl BatchActionSpecPayload {
                 purpose,
                 payload,
             } => Ok(BatchActionSpec::QueueMessage {
-                channel: channel.into(),
-                purpose: purpose.into(),
+                channel,
+                purpose,
                 payload,
             }),
             BatchActionSpecPayload::CreateStaffTask {
@@ -197,33 +162,7 @@ impl BatchActionSpecPayload {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "snake_case")]
-pub enum BatchSkipReasonPayload {
-    MissingPatient,
-    DuplicatePatient,
-    Deceased,
-    OutreachStop,
-    ConsentRevoked,
-    NoConsent,
-    MissingContactPoint,
-    ChannelPreference,
-}
-
-impl From<BatchSkipReason> for BatchSkipReasonPayload {
-    fn from(value: BatchSkipReason) -> Self {
-        match value {
-            BatchSkipReason::MissingPatient => BatchSkipReasonPayload::MissingPatient,
-            BatchSkipReason::DuplicatePatient => BatchSkipReasonPayload::DuplicatePatient,
-            BatchSkipReason::Deceased => BatchSkipReasonPayload::Deceased,
-            BatchSkipReason::OutreachStop => BatchSkipReasonPayload::OutreachStop,
-            BatchSkipReason::ConsentRevoked => BatchSkipReasonPayload::ConsentRevoked,
-            BatchSkipReason::NoConsent => BatchSkipReasonPayload::NoConsent,
-            BatchSkipReason::MissingContactPoint => BatchSkipReasonPayload::MissingContactPoint,
-            BatchSkipReason::ChannelPreference => BatchSkipReasonPayload::ChannelPreference,
-        }
-    }
-}
+pub use prakari::worklist_batch::BatchSkipReason as BatchSkipReasonPayload;
 
 #[derive(Debug, Clone, Serialize, TS)]
 pub struct BatchPreviewRowPayload {
@@ -261,7 +200,7 @@ impl From<BatchSkippedRow> for BatchSkippedRowPayload {
             row_key: value.row_key,
             patient_id: value.patient_id,
             patient_name: value.patient_name,
-            reason: value.reason.into(),
+            reason: value.reason,
             detail: value.detail,
         }
     }

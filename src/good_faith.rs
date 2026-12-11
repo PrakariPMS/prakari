@@ -2,6 +2,8 @@ use std::collections::BTreeSet;
 
 use chrono::NaiveDate;
 use rusqlite::{OptionalExtension, params};
+use serde::Serialize;
+use ts_rs::TS;
 
 use crate::chart_events;
 use crate::commands::{self, CommandError, CommandRequest, ReadTarget, Reader};
@@ -41,29 +43,11 @@ pub enum GoodFaithError {
     Database(rusqlite::Error),
 }
 
-impl From<rusqlite::Error> for GoodFaithError {
-    fn from(failure: rusqlite::Error) -> Self {
-        GoodFaithError::Database(failure)
-    }
-}
+crate::commands::command_error_impl!(GoodFaithError => GoodFaith, zone: zone_wrap, into: [Zone]);
 
-impl From<ZoneError> for GoodFaithError {
-    fn from(failure: ZoneError) -> Self {
-        GoodFaithError::Zone(failure)
-    }
-}
-
-impl From<GoodFaithError> for CommandError {
-    fn from(failure: GoodFaithError) -> Self {
-        match failure {
-            GoodFaithError::Database(failure) => CommandError::Database(failure),
-            GoodFaithError::Zone(failure) => CommandError::from(failure),
-            other => CommandError::GoodFaith(other),
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(rename = "GoodFaithLineKindPayload")]
 pub enum LineKind {
     Visit,
     Separate,

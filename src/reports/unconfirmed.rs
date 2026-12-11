@@ -13,8 +13,8 @@ use crate::permissions::Permission;
 use crate::registration;
 
 use super::model::{
-    Cell, Column, ColumnKind, DefaultPeriod, Definition, Report, ReportDef, ReportError,
-    ReportGroup, ReportRequest, Row,
+    Cell, Column, DefaultPeriod, Definition, Report, ReportDef, ReportError, ReportGroup,
+    ReportRequest, Row,
 };
 
 const NAME: &str = "unconfirmed";
@@ -215,26 +215,16 @@ fn provider_names(db: &Db, appointment_id: &str) -> rusqlite::Result<Option<Stri
     Ok((!names.is_empty()).then(|| names.join(", ")))
 }
 
-pub(super) fn column(key: &str, label: &str, phi: bool) -> Column {
-    Column {
-        key: key.to_string(),
-        label: label.to_string(),
-        kind: ColumnKind::Text,
-        basis: None,
-        phi,
-    }
-}
-
 fn columns() -> Vec<Column> {
     vec![
-        column("patient", "Patient", true),
-        column("visit", "Visit", false),
-        column("provider", "Provider", false),
-        column("type", "Type", false),
-        column("call", "Call", true),
-        column("phone", "Phone", true),
-        column("preference", "Reminder preference", false),
-        column("confirmation", "Confirmation", false),
+        Column::phi_text("patient", "Patient"),
+        Column::text("visit", "Visit"),
+        Column::text("provider", "Provider"),
+        Column::text("type", "Type"),
+        Column::phi_text("call", "Call"),
+        Column::phi_text("phone", "Phone"),
+        Column::text("preference", "Reminder preference"),
+        Column::text("confirmation", "Confirmation"),
     ]
 }
 

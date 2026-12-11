@@ -1,74 +1,14 @@
 use api::app::{AppState, Mode, router};
 use api::startup;
-use axum::Router;
-use axum::body::{Body, to_bytes};
-use axum::http::{Method, Request, StatusCode, header};
+use axum::http::StatusCode;
 use prakari::demo::{DEMO_MANAGER_USER_ID, DEMO_OFFICE_ID, DEMO_STOCK_FRONT_DESK_USER_ID};
-use serde_json::{Value, json};
-use tower::ServiceExt;
+use serde_json::json;
+
+use crate::common::{get, post_json as post, send, sign_in};
 
 const DENTIST_USER_ID: &str = "01JD0000000000000000000012";
 const ASSISTANT_USER_ID: &str = "01JD0000000000000000000018";
 const OWNER_USER_ID: &str = "01JD0000000000000000000013";
-
-struct Reply {
-    status: StatusCode,
-    body: Vec<u8>,
-}
-
-impl Reply {
-    fn json(&self) -> Value {
-        serde_json::from_slice(&self.body).unwrap()
-    }
-}
-
-async fn send(app: &Router, request: Request<Body>) -> (Reply, Option<String>) {
-    let response = app.clone().oneshot(request).await.unwrap();
-    let status = response.status();
-    let set_cookie = response.headers().get(header::SET_COOKIE).map(|value| {
-        value
-            .to_str()
-            .unwrap()
-            .split(';')
-            .next()
-            .unwrap()
-            .to_string()
-    });
-    let body = to_bytes(response.into_body(), usize::MAX)
-        .await
-        .unwrap()
-        .to_vec();
-    (Reply { status, body }, set_cookie)
-}
-
-fn get(path: &str, cookie: Option<&str>) -> Request<Body> {
-    let mut builder = Request::builder().method(Method::GET).uri(path);
-    if let Some(cookie) = cookie {
-        builder = builder.header(header::COOKIE, cookie);
-    }
-    builder.body(Body::empty()).unwrap()
-}
-
-fn post(path: &str, cookie: Option<&str>, body: Value) -> Request<Body> {
-    let mut builder = Request::builder()
-        .method(Method::POST)
-        .uri(path)
-        .header(header::CONTENT_TYPE, "application/json");
-    if let Some(cookie) = cookie {
-        builder = builder.header(header::COOKIE, cookie);
-    }
-    builder.body(Body::from(body.to_string())).unwrap()
-}
-
-async fn sign_in(app: &Router, user_id: &str) -> String {
-    let (reply, cookie) = send(
-        app,
-        post("/api/session", None, json!({ "user_id": user_id })),
-    )
-    .await;
-    assert_eq!(reply.status, StatusCode::OK);
-    cookie.unwrap()
-}
 
 #[tokio::test]
 async fn referral_provider_and_outgoing_referral_routes_enforce_permissions_and_full_lifecycle() {
@@ -100,14 +40,14 @@ async fn referral_provider_and_outgoing_referral_routes_enforce_permissions_and_
     let assistant = sign_in(&app, ASSISTANT_USER_ID).await;
     let front_desk = sign_in(&app, DEMO_STOCK_FRONT_DESK_USER_ID).await;
 
-    let (listed, _) = send(&app, get("/api/referral-providers", Some(&dentist))).await;
+    let listed = send(&app, get("/api/referral-providers", Some(&dentist))).await;
     assert_eq!(listed.status, StatusCode::OK);
     let providers = listed.json();
     let arr = providers.as_array().unwrap();
     assert!(arr.iter().any(|row| row["name"] == "Dr. Nadia Okafor"));
     assert!(arr.iter().any(|row| row["name"] == "Dr. Samuel Reyes"));
 
-    let (denied_setup, _) = send(
+    let denied_setup = send(
         &app,
         post(
             "/api/referral-providers",
@@ -123,7 +63,7 @@ async fn referral_provider_and_outgoing_referral_routes_enforce_permissions_and_
     .await;
     assert_eq!(denied_setup.status, StatusCode::FORBIDDEN);
 
-    let (created_rp, _) = send(
+    let created_rp = send(
         &app,
         post(
             "/api/referral-providers",
@@ -142,7 +82,7 @@ async fn referral_provider_and_outgoing_referral_routes_enforce_permissions_and_
     assert_eq!(created_rp.status, StatusCode::OK);
     let recipient_id = created_rp.json()["id"].as_str().unwrap().to_string();
 
-    let (denied_create, _) = send(
+    let denied_create = send(
         &app,
         post(
             &format!("/api/charts/{chart_id}/referrals"),
@@ -160,7 +100,7 @@ async fn referral_provider_and_outgoing_referral_routes_enforce_permissions_and_
     .await;
     assert_eq!(denied_create.status, StatusCode::FORBIDDEN);
 
-    let (created_ref, _) = send(
+    let created_ref = send(
         &app,
         post(
             &format!("/api/charts/{chart_id}/referrals"),
@@ -181,7 +121,7 @@ async fn referral_provider_and_outgoing_referral_routes_enforce_permissions_and_
     assert_eq!(created_ref.status, StatusCode::CREATED);
     let referral_id = created_ref.json()["id"].as_str().unwrap().to_string();
 
-    let (sched_reply, _) = send(
+    let sched_reply = send(
         &app,
         post(
             &format!("/api/charts/{chart_id}/referrals/{referral_id}/status"),
@@ -197,12 +137,12 @@ async fn referral_provider_and_outgoing_referral_routes_enforce_permissions_and_
     assert_eq!(sched_reply.status, StatusCode::OK);
     assert_eq!(sched_reply.json()["status"], "scheduled");
 
-    let (worklist, _) = send(&app, get("/api/reports/referrals", Some(&dentist))).await;
+    let worklist = send(&app, get("/api/reports/referrals", Some(&dentist))).await;
     assert_eq!(worklist.status, StatusCode::OK);
     let rows = worklist.json()["rows"].as_array().unwrap().clone();
     assert!(rows.iter().any(|row| row["key"] == referral_id));
 
-    let (report_reply, _) = send(
+    let report_reply = send(
         &app,
         post(
             &format!("/api/charts/{chart_id}/referrals/{referral_id}/report"),
@@ -218,7 +158,7 @@ async fn referral_provider_and_outgoing_referral_routes_enforce_permissions_and_
     assert_eq!(report_reply.status, StatusCode::OK);
     assert_eq!(report_reply.json()["status"], "completed");
 
-    let (after_complete, _) = send(&app, get("/api/reports/referrals", Some(&dentist))).await;
+    let after_complete = send(&app, get("/api/reports/referrals", Some(&dentist))).await;
     assert_eq!(after_complete.status, StatusCode::OK);
     assert!(
         !after_complete.json()["rows"]
@@ -238,7 +178,7 @@ async fn incoming_referral_registration_and_consult_report_routes_work_end_to_en
     let dentist = sign_in(&app, DENTIST_USER_ID).await;
     let front_desk = sign_in(&app, DEMO_STOCK_FRONT_DESK_USER_ID).await;
 
-    let (providers_reply, _) = send(&app, get("/api/referral-providers", Some(&manager))).await;
+    let providers_reply = send(&app, get("/api/referral-providers", Some(&manager))).await;
     assert_eq!(providers_reply.status, StatusCode::OK);
     let referring = providers_reply
         .json()
@@ -254,7 +194,7 @@ async fn incoming_referral_registration_and_consult_report_routes_work_end_to_en
         .unwrap()
         .to_string();
 
-    let (registered, _) = send(
+    let registered = send(
         &app,
         post(
             "/api/patients",
@@ -280,7 +220,7 @@ async fn incoming_referral_registration_and_consult_report_routes_work_end_to_en
         .unwrap()
         .to_string();
 
-    let (reg_view, _) = send(
+    let reg_view = send(
         &app,
         get(
             &format!("/api/patients/{patient_id}/registration"),
@@ -300,7 +240,7 @@ async fn incoming_referral_registration_and_consult_report_routes_work_end_to_en
         .unwrap()
         .to_string();
 
-    let (denied_consult, _) = send(
+    let denied_consult = send(
         &app,
         post(
             &format!("/api/patients/{patient_id}/incoming-referrals/{incoming_id}/consult-report"),
@@ -314,7 +254,7 @@ async fn incoming_referral_registration_and_consult_report_routes_work_end_to_en
     .await;
     assert_eq!(denied_consult.status, StatusCode::FORBIDDEN);
 
-    let (sent_consult, _) = send(
+    let sent_consult = send(
         &app,
         post(
             &format!("/api/patients/{patient_id}/incoming-referrals/{incoming_id}/consult-report"),
@@ -329,7 +269,7 @@ async fn incoming_referral_registration_and_consult_report_routes_work_end_to_en
     assert_eq!(sent_consult.status, StatusCode::OK);
     assert!(sent_consult.json()["sent_on"].as_str().is_some());
 
-    let (listed_incoming, _) = send(
+    let listed_incoming = send(
         &app,
         get(
             &format!("/api/patients/{patient_id}/incoming-referrals"),

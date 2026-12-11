@@ -1,8 +1,7 @@
 use api::app::{AppState, Mode, router};
 use api::startup;
 use axum::Router;
-use axum::body::{Body, to_bytes};
-use axum::http::{Method, Request, StatusCode, header};
+use axum::http::{Method, StatusCode};
 use prakari::api_clients::{self, NewApiClient};
 use prakari::commands::CommandRequest;
 use prakari::demo::DEMO_OFFICE_ID;
@@ -11,28 +10,25 @@ use prakari::permissions::Permission;
 use prakari::schedule;
 use prakari::workflows;
 use serde_json::{Value, json};
-use tower::ServiceExt;
+
+use crate::common::{request_with_headers, send};
 
 async fn mcp_call(app: &Router, token: &str, method: &str, params: Value) -> Value {
-    let req = Request::builder()
-        .method(Method::POST)
-        .uri("/mcp")
-        .header(header::CONTENT_TYPE, "application/json")
-        .header(header::AUTHORIZATION, format!("Bearer {token}"))
-        .body(Body::from(
-            json!({
-                "jsonrpc": "2.0",
-                "id": 1,
-                "method": method,
-                "params": params
-            })
-            .to_string(),
-        ))
-        .unwrap();
-    let response = app.clone().oneshot(req).await.unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-    serde_json::from_slice(&body).unwrap()
+    let auth = format!("Bearer {token}");
+    let req = request_with_headers(
+        Method::POST,
+        "/mcp",
+        &[("authorization", &auth)],
+        Some(json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": method,
+            "params": params
+        })),
+    );
+    let reply = send(app, req).await;
+    assert_eq!(reply.status, StatusCode::OK);
+    reply.json()
 }
 
 async fn call_tool(app: &Router, token: &str, name: &str, arguments: Value) -> Value {

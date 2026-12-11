@@ -58,20 +58,7 @@ pub enum PracticePreferenceError {
     Database(rusqlite::Error),
 }
 
-impl From<rusqlite::Error> for PracticePreferenceError {
-    fn from(failure: rusqlite::Error) -> Self {
-        PracticePreferenceError::Database(failure)
-    }
-}
-
-impl From<PracticePreferenceError> for CommandError {
-    fn from(failure: PracticePreferenceError) -> Self {
-        match failure {
-            PracticePreferenceError::Database(inner) => CommandError::Database(inner),
-            other => CommandError::PracticePreference(other),
-        }
-    }
-}
+crate::commands::command_error_impl!(PracticePreferenceError => PracticePreference);
 
 pub fn set_command_menu_overlay(
     db: &Db,

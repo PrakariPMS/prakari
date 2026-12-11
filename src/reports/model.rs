@@ -1,6 +1,8 @@
 use std::collections::BTreeSet;
 
 use chrono::{Datelike, Days, Months, NaiveDate, NaiveDateTime};
+use serde::Serialize;
+use ts_rs::TS;
 
 use crate::commands::{CommandError, Reader};
 use crate::dates::month_day_text;
@@ -8,7 +10,9 @@ use crate::db::Db;
 use crate::local_time::{self, ZoneError};
 use crate::permissions::Permission;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(rename = "ReportColumnKindPayload")]
 pub enum ColumnKind {
     Text,
     Date,
@@ -24,6 +28,42 @@ pub struct Column {
     pub kind: ColumnKind,
     pub basis: Option<String>,
     pub phi: bool,
+}
+
+impl Column {
+    pub fn new(key: &str, label: &str, kind: ColumnKind, basis: Option<&str>, phi: bool) -> Self {
+        Self {
+            key: key.to_string(),
+            label: label.to_string(),
+            kind,
+            basis: basis.map(str::to_string),
+            phi,
+        }
+    }
+
+    pub fn text(key: &str, label: &str) -> Self {
+        Self::new(key, label, ColumnKind::Text, None, false)
+    }
+
+    pub fn phi_text(key: &str, label: &str) -> Self {
+        Self::new(key, label, ColumnKind::Text, None, true)
+    }
+
+    pub fn date(key: &str, label: &str) -> Self {
+        Self::new(key, label, ColumnKind::Date, None, false)
+    }
+
+    pub fn count(key: &str, label: &str, basis: Option<&str>) -> Self {
+        Self::new(key, label, ColumnKind::Count, basis, false)
+    }
+
+    pub fn money(key: &str, label: &str, basis: &str) -> Self {
+        Self::new(key, label, ColumnKind::Money, Some(basis), false)
+    }
+
+    pub fn percent(key: &str, label: &str, basis: &str) -> Self {
+        Self::new(key, label, ColumnKind::Percent, Some(basis), false)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

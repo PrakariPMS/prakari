@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { WaitlistBoardPayload, WaitlistEntryPayload, WaitlistOfferPayload } from './api/types';
+  import OverlayCard from './OverlayCard.svelte';
   import { visitCardRange } from './time';
 
   export type WaitlistRowRef =
@@ -52,18 +53,13 @@
   }
 </script>
 
-<div class="layer" data-testid="waitlist-card" role="dialog" aria-label="Waitlist">
-  <button class="scrim" type="button" aria-label="Close" onclick={onclose}></button>
-  <div class="panel">
-    <div class="head">
-      <div>
-        <h2>Waitlist · {officeName}</h2>
-        <p class="muted" data-testid="waitlist-summary">
-          {board.entries.length} waiting · {activeOfferCount} active {activeOfferCount === 1 ? 'offer' : 'offers'}
-        </p>
-      </div>
-      <button class="close" type="button" aria-label="Close" onclick={onclose}>×</button>
-    </div>
+<OverlayCard testid="waitlist-card" ariaLabel="Waitlist" width="920px" {onclose}>
+  {#snippet heading()}
+    <h2>Waitlist · {officeName}</h2>
+    <p class="muted" data-testid="waitlist-summary">
+      {board.entries.length} waiting · {activeOfferCount} active {activeOfferCount === 1 ? 'offer' : 'offers'}
+    </p>
+  {/snippet}
 
     <h3>Cancelled-slot offers</h3>
     {#if board.offers.length === 0}
@@ -162,93 +158,14 @@
         <kbd>y</kbd> Accept offer · <kbd>d</kbd> Decline offer · <kbd>r</kbd> Remove · <kbd>j</kbd>/<kbd>k</kbd> Row · <kbd>Esc</kbd> Close
       </p>
     </div>
-  </div>
-</div>
+</OverlayCard>
 
 <style>
-  .layer {
-    position: fixed;
-    inset: 0;
-    z-index: 40;
-    display: flex;
-    justify-content: center;
-    align-items: flex-start;
-    padding: 8vh 16px 16px;
-  }
-
-  .scrim {
-    position: absolute;
-    inset: 0;
-    border: 0;
-    padding: 0;
-    background: color-mix(in srgb, var(--ink) 35%, transparent);
-    cursor: default;
-  }
-
-  .panel {
-    position: relative;
-    z-index: 1;
-    width: min(920px, 100%);
-    max-height: calc(100vh - 12vh - 16px);
-    overflow: auto;
-    padding: 0 16px 16px;
-    background: var(--surface);
-    border: 1px solid var(--hairline);
-    border-radius: var(--radius-panel);
-    box-shadow: var(--shadow);
-    font-size: var(--text-base);
-  }
-
-  .head {
-    display: flex;
-    align-items: flex-start;
-    justify-content: space-between;
-    padding: 16px 0 8px;
-  }
-
-  h2 {
-    margin: 0;
-    font-size: var(--text-lg);
-    font-weight: 650;
-  }
-
   h3 {
     margin: 16px 0 6px;
     font-size: var(--text-base);
     font-weight: 600;
     color: var(--secondary);
-  }
-
-  .close {
-    width: 32px;
-    height: 32px;
-    border: 0;
-    border-radius: 8px;
-    background: transparent;
-    color: var(--secondary);
-    font-size: var(--text-xl);
-    line-height: 1;
-  }
-
-  table {
-    width: 100%;
-    border-collapse: collapse;
-  }
-
-  th,
-  td {
-    padding: 6px 8px;
-    text-align: left;
-    border-bottom: 1px solid var(--hairline);
-  }
-
-  th {
-    color: var(--secondary);
-    font-weight: 600;
-  }
-
-  tr.highlighted td {
-    background: var(--hairline);
   }
 
   .actions {
@@ -281,9 +198,5 @@
 
   .keys {
     margin: 0;
-  }
-
-  .muted {
-    color: var(--secondary);
   }
 </style>

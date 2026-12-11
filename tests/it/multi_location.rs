@@ -6,6 +6,7 @@ use prakari::clinical::{self, AnatomicalTargetInput, CompletedProcedure};
 use prakari::commands::{CommandError, Reader};
 use prakari::day_book::{self, DayBookError};
 use prakari::fee_catalog::{self, NewFee};
+use prakari::journal;
 use prakari::local_time::LocalRange;
 use prakari::organization::{self, NewBuilding, NewOffice, OfficeBillingConfig, SetupError};
 use prakari::patients::{self, PeopleTextQuery, PersonQuery};
@@ -1578,4 +1579,318 @@ fn provider_collections_drills_tie_to_summary_audit_patients_and_reject_invalid_
             Err(ReportError::Invalid("drill"))
         ));
     }
+}
+
+#[test]
+fn provider_collections_reduces_collections_on_reversed_receipt_and_unapplied_allocation() {
+    let (books, north_office) = setup_two_locations();
+    let db = &books.db;
+    let reader = Reader {
+        user_id: PRAKARI_ACTOR,
+    };
+
+    let second_provider = "01JA000000000000000000M0P9";
+    execute(
+        db,
+        "INSERT INTO provider (id, practice_id, name, provider_role) \
+         VALUES (?1, ?2, 'Dr. Rev', 'dentist')",
+        [second_provider, PRAKARI_PRACTICE],
+    );
+    insert_prakari_provider_office(db, second_provider, &north_office, "2020-01-01", None);
+    execute(
+        db,
+        "INSERT INTO role (id, name, assignable_by_manager) VALUES ('role-ml-rev', 'Rev Mgr', 1)",
+        [],
+    );
+    execute(
+        db,
+        "INSERT INTO role_permission (role_id, permission) VALUES ('role-ml-rev', 'money.reverse_own')",
+        [],
+    );
+    execute(
+        db,
+        "INSERT INTO user_role (id, user_id, role_id, office_id, effective_from) \
+         VALUES ('01JA000000000000000000M096', ?1, 'role-ml-rev', NULL, '2020-01-01')",
+        [PRAKARI_ACTOR],
+    );
+
+    // Unevenly dividing figures (PK-534d) across two offices and two providers.
+    let uneven_code = "01JA000000000000000000M019";
+    insert_code(db, uneven_code, "X2741");
+    insert_fee(db, PRACTICE_SCHEDULE, uneven_code, Some(66_666));
+
+    let proc_main = clinical::complete_procedure(
+        db,
+        &request("rev-proc-main", "rev-proc-main"),
+        &CompletedProcedure {
+            chart_id: &books.chart_id,
+            procedure_code_id: uneven_code,
+            service_date: date("2026-06-10"),
+            office_id: PRAKARI_OFFICE,
+            provider_id: PRAKARI_PROVIDER,
+            appointment_id: None,
+            target: tooth_target("14"),
+            plan_item_id: None,
+            material: None,
+            alloy: None,
+            missing_tooth_override: None,
+        },
+    )
+    .unwrap()
+    .procedure_id;
+    charges::post_charge(db, &request("rev-chg-main", "rev-chg-main"), &proc_main).unwrap();
+
+    let proc_north_1 = clinical::complete_procedure(
+        db,
+        &request("rev-proc-north-1", "rev-proc-north-1"),
+        &CompletedProcedure {
+            chart_id: &books.chart_id,
+            procedure_code_id: uneven_code,
+            service_date: date("2026-06-11"),
+            office_id: &north_office,
+            provider_id: second_provider,
+            appointment_id: None,
+            target: tooth_target("19"),
+            plan_item_id: None,
+            material: None,
+            alloy: None,
+            missing_tooth_override: None,
+        },
+    )
+    .unwrap()
+    .procedure_id;
+    charges::post_charge(
+        db,
+        &request("rev-chg-north-1", "rev-chg-north-1"),
+        &proc_north_1,
+    )
+    .unwrap();
+
+    let proc_north_2 = clinical::complete_procedure(
+        db,
+        &request("rev-proc-north-2", "rev-proc-north-2"),
+        &CompletedProcedure {
+            chart_id: &books.chart_id,
+            procedure_code_id: uneven_code,
+            service_date: date("2026-06-12"),
+            office_id: &north_office,
+            provider_id: second_provider,
+            appointment_id: None,
+            target: tooth_target("30"),
+            plan_item_id: None,
+            material: None,
+            alloy: None,
+            missing_tooth_override: None,
+        },
+    )
+    .unwrap()
+    .procedure_id;
+    charges::post_charge(
+        db,
+        &request("rev-chg-north-2", "rev-chg-north-2"),
+        &proc_north_2,
+    )
+    .unwrap();
+
+    let receipt_entry_id = |receipt_id: &str| -> String {
+        db.conn()
+            .query_row(
+                "SELECT je.id FROM journal_entry je \
+                 JOIN receipt r ON r.command_id = je.command_id \
+                 WHERE r.id = ?1",
+                [receipt_id],
+                |row| row.get(0),
+            )
+            .unwrap()
+    };
+    let allocation_id = |receipt_id: &str, procedure_id: &str| -> String {
+        db.conn()
+            .query_row(
+                "SELECT id FROM allocation WHERE receipt_id = ?1 AND procedure_id = ?2",
+                [receipt_id, procedure_id],
+                |row| row.get(0),
+            )
+            .unwrap()
+    };
+
+    // 1. Receipt with two uneven allocations; unapply the main-office allocation (11_111).
+    let rcpt_unapply = receipts::post_receipt(
+        db,
+        &request("rev-rcpt-unapply", "rev-rcpt-unapply"),
+        &NewReceipt {
+            office_id: PRAKARI_OFFICE,
+            payer_person_id: &books.person_id,
+            amount_cents: 33_333,
+            method: "card",
+            source: None,
+            allocations: &[
+                NewAllocation {
+                    procedure_id: &proc_main,
+                    amount_cents: 11_111,
+                },
+                NewAllocation {
+                    procedure_id: &proc_north_1,
+                    amount_cents: 22_222,
+                },
+            ],
+        },
+    )
+    .unwrap();
+    let alloc_main_1 = allocation_id(&rcpt_unapply, &proc_main);
+    receipts::unapply_allocation(
+        db,
+        &request("rev-unapply-1", "rev-unapply-1"),
+        &alloc_main_1,
+        "Posted to wrong procedure",
+    )
+    .unwrap();
+
+    // 2. Receipt with two uneven allocations reversed in full via journal::reverse_entry_today.
+    let rcpt_reversed = receipts::post_receipt(
+        db,
+        &request("rev-rcpt-full", "rev-rcpt-full"),
+        &NewReceipt {
+            office_id: PRAKARI_OFFICE,
+            payer_person_id: &books.person_id,
+            amount_cents: 44_444,
+            method: "card",
+            source: None,
+            allocations: &[
+                NewAllocation {
+                    procedure_id: &proc_main,
+                    amount_cents: 17_777,
+                },
+                NewAllocation {
+                    procedure_id: &proc_north_2,
+                    amount_cents: 26_667,
+                },
+            ],
+        },
+    )
+    .unwrap();
+    let rcpt_reversed_entry = receipt_entry_id(&rcpt_reversed);
+    journal::reverse_entry_today(
+        db,
+        &request("rev-entry-full", "rev-entry-full"),
+        &rcpt_reversed_entry,
+    )
+    .unwrap();
+
+    // 3. Receipt with an unapplied receipt-time allocation, then reversed (reverses both entries).
+    let rcpt_both = receipts::post_receipt(
+        db,
+        &request("rev-rcpt-both", "rev-rcpt-both"),
+        &NewReceipt {
+            office_id: PRAKARI_OFFICE,
+            payer_person_id: &books.person_id,
+            amount_cents: 19_999,
+            method: "card",
+            source: None,
+            allocations: &[
+                NewAllocation {
+                    procedure_id: &proc_main,
+                    amount_cents: 7_777,
+                },
+                NewAllocation {
+                    procedure_id: &proc_north_2,
+                    amount_cents: 12_222,
+                },
+            ],
+        },
+    )
+    .unwrap();
+    let alloc_main_both = allocation_id(&rcpt_both, &proc_main);
+    receipts::unapply_allocation(
+        db,
+        &request("rev-unapply-both", "rev-unapply-both"),
+        &alloc_main_both,
+        "Unapply before voiding",
+    )
+    .unwrap();
+    let rcpt_both_entry = receipt_entry_id(&rcpt_both);
+    journal::reverse_entry_today(
+        db,
+        &request("rev-entry-both", "rev-entry-both"),
+        &rcpt_both_entry,
+    )
+    .unwrap();
+
+    // 4. Standing payment on main office so both providers have distinct non-zero totals.
+    receipts::post_receipt(
+        db,
+        &request("rev-rcpt-standing", "rev-rcpt-standing"),
+        &NewReceipt {
+            office_id: PRAKARI_OFFICE,
+            payer_person_id: &books.person_id,
+            amount_cents: 14_815,
+            method: "card",
+            source: None,
+            allocations: &[NewAllocation {
+                procedure_id: &proc_main,
+                amount_cents: 14_815,
+            }],
+        },
+    )
+    .unwrap();
+
+    let req = ReportRequest {
+        from: Some(date("2026-01-01")),
+        to: Some(date("2026-12-31")),
+        group_by: Some("office_provider".to_string()),
+        ..ReportRequest::default()
+    };
+    let report = catalog::run_report(db, &reader, "provider_collections", &req).unwrap();
+    assert_eq!(report.rows.len(), 2);
+
+    let main_row = report
+        .rows
+        .iter()
+        .find(|r| r.key == format!("{PRAKARI_OFFICE}:{PRAKARI_PROVIDER}"))
+        .expect("main row");
+    assert_eq!(main_row.cells[2], Cell::Number(14_815));
+    assert_eq!(main_row.cells[3], Cell::Number(0));
+    assert_eq!(main_row.cells[4], Cell::Number(0));
+    assert_eq!(main_row.cells[5], Cell::Number(14_815));
+
+    let north_row = report
+        .rows
+        .iter()
+        .find(|r| r.key == format!("{north_office}:{second_provider}"))
+        .expect("north row");
+    assert_eq!(north_row.cells[2], Cell::Number(22_222));
+    assert_eq!(north_row.cells[3], Cell::Number(0));
+    assert_eq!(north_row.cells[4], Cell::Number(0));
+    assert_eq!(north_row.cells[5], Cell::Number(22_222));
+
+    assert_eq!(
+        report.totals,
+        Some(vec![
+            Cell::Empty,
+            Cell::Empty,
+            Cell::Number(37_037),
+            Cell::Number(0),
+            Cell::Number(0),
+            Cell::Number(37_037),
+        ])
+    );
+
+    let all_drill = catalog::run_report(
+        db,
+        &reader,
+        "provider_collections",
+        &ReportRequest {
+            drill: Some("all".to_string()),
+            ..req
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        &all_drill.totals.unwrap()[5..9],
+        &[
+            Cell::Number(37_037),
+            Cell::Number(0),
+            Cell::Number(0),
+            Cell::Number(37_037),
+        ]
+    );
 }

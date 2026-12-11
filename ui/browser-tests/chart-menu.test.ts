@@ -107,7 +107,7 @@ test('an existing root canal and a planned root canal on one tooth are both draw
   await expect(page.getByTestId('glyph-27-root_canal~planned')).toHaveAttribute('data-legend', 'planned');
   await expect(page.getByTestId('glyph-27-root_canal')).toHaveCount(1);
   await expect(page.getByTestId('glyph-27-root_canal')).toHaveAttribute('data-legend', 'existing');
-  assert.deepEqual((await page.run(['errors'])).errors ?? [], []);
+  assert.deepEqual(page.pageErrors(), []);
 }, true);
 
 test('a user without chart.record sees tooth rows dimmed, and arrow keys move the tooth menu highlight, Escape returns focus to the chart, Enter on Missing records it, and choosing Missing by mouse records it with Undo', async (ids) => {

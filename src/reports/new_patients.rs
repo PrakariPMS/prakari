@@ -13,6 +13,7 @@ use crate::permissions::Permission;
 use crate::schedule::BOOKED_EVENT;
 use crate::visit_state::AppointmentStatus;
 
+use super::common::basis_points_cell;
 use super::model::{
     AppliedFilter, Cell, Column, ColumnKind, DefaultPeriod, Definition, Filter, GroupByOption,
     Period, Report, ReportDef, ReportError, ReportGroup, ReportRequest, Row,
@@ -32,7 +33,6 @@ const GROUP_PROVIDER: &str = "provider";
 const GROUP_PROVIDER_LABEL: &str = "By provider";
 const DENTIST: &str = "dentist";
 const HYGIENIST: &str = "hygienist";
-const RATE_SCALE: i128 = 10_000;
 const PRODUCTION_SIDES: [(&LineSelection, i64); 3] = [
     (&PRODUCTION_LINES, 1),
     (&WRITE_OFF_LINES, -1),
@@ -97,31 +97,21 @@ enum Target {
     NoProvider,
 }
 
-fn column(key: &str, label: &str, kind: ColumnKind, basis: Option<&str>, phi: bool) -> Column {
-    Column {
-        key: key.to_string(),
-        label: label.to_string(),
-        kind,
-        basis: basis.map(str::to_string),
-        phi,
-    }
-}
-
 fn summary_columns(grouping: Grouping) -> Vec<Column> {
     let first = match grouping {
-        Grouping::Source => column("source", "Source", ColumnKind::Text, None, false),
-        Grouping::Provider => column("provider", "Provider", ColumnKind::Text, None, false),
+        Grouping::Source => Column::text("source", "Source"),
+        Grouping::Provider => Column::text("provider", "Provider"),
     };
     vec![
         first,
-        column(
+        Column::new(
             "new_patients",
             "New patients",
             ColumnKind::Count,
             None,
             false,
         ),
-        column(
+        Column::new(
             "net_production",
             "Net production",
             ColumnKind::Money,
@@ -130,21 +120,21 @@ fn summary_columns(grouping: Grouping) -> Vec<Column> {
             ),
             false,
         ),
-        column(
+        Column::new(
             "avg_production",
             "Avg / new patient",
             ColumnKind::Money,
             Some("net production divided by new patients"),
             false,
         ),
-        column(
+        Column::new(
             "pre_appointed",
             "Pre-appointed",
             ColumnKind::Count,
             Some("follow-up non-cancelled visit booked on or before the first visit date"),
             false,
         ),
-        column(
+        Column::new(
             "pre_appointed_rate",
             "Pre-appointed %",
             ColumnKind::Percent,
@@ -156,24 +146,24 @@ fn summary_columns(grouping: Grouping) -> Vec<Column> {
 
 fn drill_columns() -> Vec<Column> {
     vec![
-        column("patient", "Patient", ColumnKind::Text, None, true),
-        column("first_visit", "First visit", ColumnKind::Date, None, false),
-        column("provider", "Provider", ColumnKind::Text, None, false),
-        column(
+        Column::new("patient", "Patient", ColumnKind::Text, None, true),
+        Column::new("first_visit", "First visit", ColumnKind::Date, None, false),
+        Column::new("provider", "Provider", ColumnKind::Text, None, false),
+        Column::new(
             "net_production",
             "Net production",
             ColumnKind::Money,
             None,
             false,
         ),
-        column(
+        Column::new(
             "pre_appointed",
             "Pre-appointed",
             ColumnKind::Text,
             None,
             false,
         ),
-        column(
+        Column::new(
             "also_mentioned",
             "Also mentioned",
             ColumnKind::Text,
@@ -458,15 +448,6 @@ fn avg_cents(total_cents: i64, count: i64) -> Cell {
     Cell::Number(rounded as i64)
 }
 
-fn rate_basis_points(count: i64, total: i64) -> Cell {
-    if total <= 0 {
-        return Cell::Empty;
-    }
-    Cell::Number(
-        ((i128::from(count) * RATE_SCALE + i128::from(total) / 2) / i128::from(total)) as i64,
-    )
-}
-
 #[derive(Default)]
 struct GroupAgg<'a> {
     label: &'a str,
@@ -484,7 +465,7 @@ fn summary_row(id: &str, prefix: &str, agg: &GroupAgg<'_>) -> Row {
             Cell::Number(agg.net_cents),
             avg_cents(agg.net_cents, agg.count),
             Cell::Number(agg.pre_appointed),
-            rate_basis_points(agg.pre_appointed, agg.count),
+            basis_points_cell(agg.pre_appointed, agg.count),
         ],
         drill: Some(format!("{prefix}{id}")),
         patient_id: None,
@@ -568,7 +549,7 @@ fn summary_totals(newcomers: &[Newcomer]) -> Vec<Cell> {
         Cell::Number(net_cents),
         avg_cents(net_cents, count),
         Cell::Number(pre_appointed),
-        rate_basis_points(pre_appointed, count),
+        basis_points_cell(pre_appointed, count),
     ]
 }
 

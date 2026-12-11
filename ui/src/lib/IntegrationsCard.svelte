@@ -1,4 +1,5 @@
 <script lang="ts">
+  import OverlayCard from './OverlayCard.svelte';
   import { auditTableLabel, integrationKindLabel } from './labels';
   import type { IntegrationPayload, OutboundMessagingStatusPayload } from './api/types';
 
@@ -48,30 +49,32 @@
   );
 </script>
 
-<div class="layer" data-testid="integrations-card" role="dialog" aria-label="Integrations">
-  <button class="scrim" type="button" aria-label="Close" onclick={onclose}></button>
-  <div class="panel">
-    <div class="head">
-      <div>
-        <h2>Integrations</h2>
-        <p class="muted" data-testid="integrations-summary">
-          {integrations.length} configured · {failingCount} failing
-        </p>
-      </div>
-      <div class="head-actions">
-        {#if onexportdiagnostics}
-          <button
-            type="button"
-            class="action"
-            data-testid="export-diagnostics-btn"
-            onclick={onexportdiagnostics}
-          >
-            Export diagnostics
-          </button>
-        {/if}
-        <button class="close" type="button" aria-label="Close" onclick={onclose}>×</button>
-      </div>
-    </div>
+<OverlayCard
+  testid="integrations-card"
+  ariaLabel="Integrations"
+  width="1040px"
+  layout="flex"
+  layerPadding="8vh 16px 64px"
+  {onclose}
+>
+  {#snippet heading()}
+    <h2>Integrations</h2>
+    <p class="muted" data-testid="integrations-summary">
+      {integrations.length} configured · {failingCount} failing
+    </p>
+  {/snippet}
+  {#snippet headerActions()}
+    {#if onexportdiagnostics}
+      <button
+        type="button"
+        class="action"
+        data-testid="export-diagnostics-btn"
+        onclick={onexportdiagnostics}
+      >
+        Export diagnostics
+      </button>
+    {/if}
+  {/snippet}
 
     <div class="body-scroll">
       {#if outboundMessaging !== null}
@@ -246,59 +249,9 @@
         <span><kbd>Esc</kbd> Close</span>
       </div>
     </div>
-  </div>
-</div>
+</OverlayCard>
 
 <style>
-  .layer {
-    position: fixed;
-    inset: 0;
-    z-index: 40;
-    display: flex;
-    align-items: flex-start;
-    justify-content: center;
-    padding: 8vh 16px 64px;
-  }
-
-  .scrim {
-    position: absolute;
-    inset: 0;
-    border: 0;
-    padding: 0;
-    background: color-mix(in srgb, var(--ink) 35%, transparent);
-    cursor: default;
-  }
-
-  .panel {
-    position: relative;
-    z-index: 1;
-    width: min(1040px, 100%);
-    max-height: calc(100vh - 8vh - 80px);
-    display: flex;
-    flex-direction: column;
-    gap: 12px;
-    padding: 16px;
-    background: var(--surface);
-    color: var(--ink);
-    border: 1px solid var(--hairline);
-    border-radius: var(--radius-panel);
-    box-shadow: var(--shadow);
-    font-size: var(--text-base);
-  }
-
-  .head {
-    display: flex;
-    align-items: flex-start;
-    justify-content: space-between;
-    gap: 12px;
-  }
-
-  .head h2 {
-    margin: 0;
-    font-size: var(--text-lg);
-    font-weight: 650;
-  }
-
   .body-scroll {
     overflow-y: auto;
     min-height: 0;
@@ -333,44 +286,18 @@
     font-size: var(--text-sm);
   }
 
-  table {
-    width: 100%;
-    border-collapse: collapse;
-  }
-
   th,
   td {
-    text-align: left;
-    padding: 6px 8px;
-    border-bottom: 1px solid var(--hairline);
     vertical-align: top;
   }
 
   th {
-    color: var(--secondary);
     font-size: var(--text-sm);
-    font-weight: 600;
-  }
-
-  tr.highlighted td {
-    background: var(--hairline);
   }
 
   .actions {
     display: flex;
     gap: 6px;
-  }
-
-  .close {
-    width: 32px;
-    height: 32px;
-    border: 0;
-    border-radius: 8px;
-    background: transparent;
-    color: var(--secondary);
-    font-size: var(--text-xl);
-    line-height: 1;
-    cursor: pointer;
   }
 
   .action {
@@ -405,12 +332,6 @@
   .outbound-banner.paused {
     border-color: var(--warn-ink);
     background: var(--warn-bg);
-  }
-
-  .head-actions {
-    display: flex;
-    align-items: center;
-    gap: var(--space-2);
   }
 
   .outbound-info {

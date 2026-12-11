@@ -3,7 +3,7 @@ use api::session::{self, Sessions};
 use api::startup;
 use api::store::Store;
 use axum::Router;
-use axum::body::{Body, to_bytes};
+use axum::body::Body;
 use axum::http::{Method, Request, StatusCode, header};
 use prakari::access::{self, NewOverride, RoleAssignment};
 use prakari::commands::CommandRequest;
@@ -12,7 +12,10 @@ use prakari::db::SYSTEM_USER_ID;
 use prakari::demo::{DEMO_MANAGER_USER_ID, DEMO_STOCK_FRONT_DESK_USER_ID, DEMO_USER_ID};
 use prakari::permissions::{OverrideEffect, Permission};
 use serde_json::{Value, json};
-use tower::ServiceExt;
+
+use crate::common::{
+    authed_get as get, authed_post_json as post_json, send, sign_in as cookie_for,
+};
 
 const OWNER: &str = "01JD0000000000000000000013";
 const BILLING: &str = "01JD0000000000000000000014";
@@ -29,30 +32,6 @@ const DEACTIVATION_NOT_TODAY: &str =
 const UNACKNOWLEDGED_CONFLICTS: &str =
     "They would come back holding roles that conflict. Acknowledge the conflict first.";
 
-struct Reply {
-    status: StatusCode,
-    cookie: Option<String>,
-    body: Vec<u8>,
-}
-
-async fn send(app: &Router, request: Request<Body>) -> Reply {
-    let response = app.clone().oneshot(request).await.unwrap();
-    let status = response.status();
-    let cookie = response
-        .headers()
-        .get(header::SET_COOKIE)
-        .map(|value| value.to_str().unwrap().to_string());
-    let body = to_bytes(response.into_body(), usize::MAX)
-        .await
-        .unwrap()
-        .to_vec();
-    Reply {
-        status,
-        cookie,
-        body,
-    }
-}
-
 async fn demo() -> (Router, Sessions) {
     let sessions = Sessions::default();
     let store = startup::every_day_demo_store().unwrap();
@@ -61,16 +40,6 @@ async fn demo() -> (Router, Sessions) {
         None,
     );
     (app, sessions)
-}
-
-async fn cookie_for(app: &Router, user_id: &str) -> String {
-    let sent = send(app, sign_in(user_id)).await;
-    assert_eq!(sent.status, StatusCode::OK);
-    sent.cookie.unwrap().split(';').next().unwrap().to_string()
-}
-
-fn sign_in(user_id: &str) -> Request<Body> {
-    sign_in_with_agent(user_id, None)
 }
 
 fn sign_in_with_agent(user_id: &str, user_agent: Option<&str>) -> Request<Body> {
@@ -89,26 +58,7 @@ fn sign_in_with_agent(user_id: &str, user_agent: Option<&str>) -> Request<Body> 
 async fn cookie_for_agent(app: &Router, user_id: &str, user_agent: &str) -> String {
     let sent = send(app, sign_in_with_agent(user_id, Some(user_agent))).await;
     assert_eq!(sent.status, StatusCode::OK);
-    sent.cookie.unwrap().split(';').next().unwrap().to_string()
-}
-
-fn get(path: &str, cookie: &str) -> Request<Body> {
-    Request::builder()
-        .method(Method::GET)
-        .uri(path)
-        .header(header::COOKIE, cookie)
-        .body(Body::empty())
-        .unwrap()
-}
-
-fn post_json(path: &str, cookie: &str, body: Value) -> Request<Body> {
-    Request::builder()
-        .method(Method::POST)
-        .uri(path)
-        .header(header::CONTENT_TYPE, "application/json")
-        .header(header::COOKIE, cookie)
-        .body(Body::from(body.to_string()))
-        .unwrap()
+    sent.session_pair()
 }
 
 fn action(user_id: &str, verb: &str) -> String {

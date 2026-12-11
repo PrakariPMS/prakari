@@ -5,6 +5,8 @@ use chrono::{Days, Duration, Months, NaiveDate, NaiveDateTime, NaiveTime, TimeZo
 use chrono_tz::Tz;
 use rusqlite::types::Type;
 use rusqlite::{OptionalExtension, params};
+use serde::Serialize;
+use ts_rs::TS;
 
 use crate::availability::{self, AvailabilityColumn, Segment};
 use crate::chart_events::{self, StreamType};
@@ -61,11 +63,7 @@ pub enum DayBookError {
     Database(rusqlite::Error),
 }
 
-impl From<rusqlite::Error> for DayBookError {
-    fn from(failure: rusqlite::Error) -> Self {
-        DayBookError::Database(failure)
-    }
-}
+crate::commands::command_error_impl!(db: DayBookError);
 
 impl From<CommandError> for DayBookError {
     fn from(failure: CommandError) -> Self {
@@ -73,11 +71,7 @@ impl From<CommandError> for DayBookError {
     }
 }
 
-impl From<ZoneError> for DayBookError {
-    fn from(failure: ZoneError) -> Self {
-        DayBookError::Zone(failure)
-    }
-}
+crate::commands::command_error_impl!(zone_wrap: DayBookError);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OpenHours {
@@ -2190,7 +2184,9 @@ fn zone_bands(
     Ok(zones)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(rename = "GapCandidateSourcePayload")]
 pub enum GapCandidateSource {
     Asap,
     Unscheduled,

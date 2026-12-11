@@ -39,8 +39,12 @@ use crate::registration::{CoverageOrdinal, PlanKind};
 use chrono::NaiveDate;
 use rusqlite::OptionalExtension;
 use rusqlite::params;
+use serde::Serialize;
+use ts_rs::TS;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(rename = "ClaimActionPayload")]
 pub enum ClaimAction {
     Submit,
     Attach,

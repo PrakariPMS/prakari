@@ -40,7 +40,7 @@ const chip = () => page.getByTestId('current-patient');
 const chipName = () => page.getByTestId('current-patient-name');
 
 async function hashIs(expected: string): Promise<void> {
-  await page.run(['wait', '--fn', `window.location.hash === ${JSON.stringify(expected)}`]);
+  await page.waitForFunction(`window.location.hash === ${JSON.stringify(expected)}`);
 }
 
 async function currentHash(): Promise<string> {

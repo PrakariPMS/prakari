@@ -3,11 +3,18 @@ use std::collections::{BTreeMap, BTreeSet};
 use chrono::{Datelike, NaiveDate};
 use rusqlite::types::Type;
 use rusqlite::{OptionalExtension, Row, params};
+use serde::Serialize;
+use ts_rs::TS;
 
 use crate::chart_events::{self, StreamType};
-use crate::clinical::finding_lifecycle::ENTERED_IN_ERROR_STATUS as FINDING_ENTERED_IN_ERROR;
+use crate::clinical::finding_lifecycle::{
+    self, ENTERED_IN_ERROR_STATUS as FINDING_ENTERED_IN_ERROR, FindingContext, FindingEvent,
+    FindingState,
+};
 use crate::clinical::procedure_lifecycle::{
-    COMPLETED_STATUS, ENTERED_IN_ERROR_EVENT, ENTERED_IN_ERROR_STATUS as PROCEDURE_ENTERED_IN_ERROR,
+    self, COMPLETED_STATUS, ENTERED_IN_ERROR_EVENT,
+    ENTERED_IN_ERROR_STATUS as PROCEDURE_ENTERED_IN_ERROR, ProcedureContext, ProcedureEvent,
+    ProcedureState,
 };
 use crate::clinical::{AnatomicalTargetInput, ClinicalError, TargetProjection, owned_targets};
 use crate::clinical_corrections;
@@ -57,7 +64,9 @@ pub enum EntryId {
     PlanItem(String),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(rename = "LegendPayload")]
 pub enum Legend {
     Existing,
     Completed,
@@ -65,7 +74,9 @@ pub enum Legend {
     Planned,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(rename = "LayerKindPayload")]
 pub enum LayerKind {
     Restoration,
     Sealant,
@@ -1051,7 +1062,9 @@ fn split_show_primary_result(result: &str) -> Option<(String, bool)> {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(rename = "ChartEntryStreamPayload")]
 pub enum ChartEntryStream {
     Procedure,
     Finding,
@@ -1073,6 +1086,29 @@ impl ChartEntryStream {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChartEntryAction {
+    Procedure(ProcedureEvent),
+    Finding(FindingEvent),
+}
+
+pub(crate) fn procedure_event_allowed_for_kind(event: ProcedureEvent, is_extraction: bool) -> bool {
+    event != ProcedureEvent::ReviseCause || is_extraction
+}
+
+fn allowed_procedure_actions(status: &str, is_extraction: bool) -> Vec<ProcedureEvent> {
+    let state = ProcedureState::parse(status);
+    procedure_lifecycle::allowed_actions(state, &ProcedureContext)
+        .into_iter()
+        .filter(|event| procedure_event_allowed_for_kind(*event, is_extraction))
+        .collect()
+}
+
+fn allowed_finding_actions(status: &str) -> Vec<FindingEvent> {
+    let state = FindingState::parse(status);
+    finding_lifecycle::allowed_actions(state, &FindingContext)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChartEntryRef {
     pub id: String,
@@ -1092,6 +1128,44 @@ pub struct ChartEntryRef {
     pub undoable_by_reader: bool,
     pub undo_command_id: Option<String>,
     pub is_extraction: bool,
+}
+
+impl ChartEntryRef {
+    pub fn allowed_actions(&self) -> Vec<ChartEntryAction> {
+        match self.stream {
+            ChartEntryStream::Procedure => {
+                allowed_procedure_actions(&self.status, self.is_extraction)
+                    .into_iter()
+                    .map(ChartEntryAction::Procedure)
+                    .collect()
+            }
+            ChartEntryStream::Finding => allowed_finding_actions(&self.status)
+                .into_iter()
+                .map(ChartEntryAction::Finding)
+                .collect(),
+        }
+    }
+
+    pub fn enter_in_error_refusal(&self) -> Option<String> {
+        match self.stream {
+            ChartEntryStream::Procedure => {
+                let state = ProcedureState::parse(&self.status);
+                procedure_lifecycle::transition(
+                    state,
+                    ProcedureEvent::EnterInError,
+                    &ProcedureContext,
+                )
+                .err()
+                .map(|refusal| refusal.to_string())
+            }
+            ChartEntryStream::Finding => {
+                let state = FindingState::parse(&self.status);
+                finding_lifecycle::transition(state, FindingEvent::EnterInError, &FindingContext)
+                    .err()
+                    .map(|refusal| refusal.to_string())
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1757,4 +1831,75 @@ fn entry_dates(db: &Db, chart_id: &str) -> rusqlite::Result<BTreeSet<NaiveDate>>
             },
         )?
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_entry(stream: ChartEntryStream, status: &str, is_extraction: bool) -> ChartEntryRef {
+        ChartEntryRef {
+            id: "e1".to_string(),
+            stream,
+            command_id: "c1".to_string(),
+            tooth: Some("14".to_string()),
+            surfaces: None,
+            region_kind: None,
+            region: None,
+            kind: if is_extraction {
+                "extraction".to_string()
+            } else {
+                "D2391".to_string()
+            },
+            material: None,
+            label: "Sample".to_string(),
+            status: status.to_string(),
+            date: NaiveDate::from_ymd_opt(2026, 3, 15).unwrap(),
+            provider: None,
+            position: 1,
+            undoable_by_reader: false,
+            undo_command_id: None,
+            is_extraction,
+        }
+    }
+
+    #[test]
+    fn procedure_revise_cause_offered_only_for_completed_extraction() {
+        let extraction = sample_entry(ChartEntryStream::Procedure, COMPLETED_STATUS, true);
+        let non_extraction = sample_entry(ChartEntryStream::Procedure, COMPLETED_STATUS, false);
+        let in_error = sample_entry(
+            ChartEntryStream::Procedure,
+            PROCEDURE_ENTERED_IN_ERROR,
+            true,
+        );
+
+        assert!(
+            extraction
+                .allowed_actions()
+                .contains(&ChartEntryAction::Procedure(ProcedureEvent::ReviseCause))
+        );
+        assert!(
+            !non_extraction
+                .allowed_actions()
+                .contains(&ChartEntryAction::Procedure(ProcedureEvent::ReviseCause))
+        );
+        assert!(extraction.enter_in_error_refusal().is_none());
+        assert!(in_error.allowed_actions().is_empty());
+        assert!(in_error.enter_in_error_refusal().is_some());
+    }
+
+    #[test]
+    fn finding_actions_and_refusal_follow_finding_lifecycle() {
+        let recorded = sample_entry(ChartEntryStream::Finding, "recorded", false);
+        let in_error = sample_entry(ChartEntryStream::Finding, FINDING_ENTERED_IN_ERROR, false);
+
+        assert!(
+            recorded
+                .allowed_actions()
+                .contains(&ChartEntryAction::Finding(FindingEvent::Resolve))
+        );
+        assert!(recorded.enter_in_error_refusal().is_none());
+        assert!(in_error.allowed_actions().is_empty());
+        assert!(in_error.enter_in_error_refusal().is_some());
+    }
 }

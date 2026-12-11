@@ -4,6 +4,7 @@
   import { shortDate } from './time';
   import { CARD_STALE_NOTICE, claimDetail, claimRows, highlightedClaim, problemRows, unclaimedGroups } from './menu/claims';
   import { formatCents } from './menu/ledger';
+  import OverlayCard from './OverlayCard.svelte';
   import PatientIdentityBanner from './PatientIdentityBanner.svelte';
 
   type Props = {
@@ -26,13 +27,14 @@
   const problems = $derived(shown === null ? [] : problemRows(shown));
 </script>
 
-<div class="layer" data-testid="claims-card" role="dialog" aria-label="Patient claims">
-  <button class="scrim" type="button" aria-label="Close" onclick={onclose}></button>
-  <div class="panel">
-    <div class="head">
-      <h2 data-testid="claims-name">{name}</h2>
-      <button class="close" type="button" aria-label="Close" onclick={onclose}>×</button>
-    </div>
+<OverlayCard
+  testid="claims-card"
+  ariaLabel="Patient claims"
+  title={name}
+  titleTestid="claims-name"
+  headAlign="center"
+  {onclose}
+>
     <PatientIdentityBanner {name} {birthDate} {chartNumber} />
     {#if stale}
       <p class="stale-notice" data-testid="card-stale" role="alert">{CARD_STALE_NOTICE}</p>
@@ -165,56 +167,9 @@
       </table>
     {/if}
     <p class="keys muted"><kbd>n</kbd> New claim · <kbd>t</kbd> Attach · <kbd>s</kbd> Submit · <kbd>f</kbd> Fix · <kbd>e</kbd> Post EOB · <kbd>b</kbd> Payer took money back · <kbd>c</kbd> Close · <kbd>r</kbd> Payer refused · <kbd>a</kbd> Amend · <kbd>j</kbd>/<kbd>k</kbd> Move · <kbd>Esc</kbd> Close</p>
-  </div>
-</div>
+</OverlayCard>
 
 <style>
-  .layer {
-    position: fixed;
-    inset: 0;
-    z-index: 40;
-    display: flex;
-    justify-content: center;
-    align-items: flex-start;
-    padding: 8vh 16px 16px;
-  }
-
-  .scrim {
-    position: absolute;
-    inset: 0;
-    border: 0;
-    padding: 0;
-    background: rgba(18, 21, 28, 0.35);
-    cursor: default;
-  }
-
-  .panel {
-    position: relative;
-    z-index: 1;
-    width: min(880px, 100%);
-    max-height: calc(100vh - 12vh - 16px);
-    overflow: auto;
-    padding: 0 16px 16px;
-    background: var(--surface);
-    border: 1px solid var(--hairline);
-    border-radius: var(--radius-panel);
-    box-shadow: 0 16px 40px rgba(16, 24, 40, 0.16);
-    font-size: 13px;
-  }
-
-  .head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    padding: 16px 0 8px;
-  }
-
-  h2 {
-    margin: 0;
-    font-size: 16px;
-    font-weight: 650;
-  }
-
   h3,
   h4 {
     margin: 16px 0 6px;
@@ -231,49 +186,13 @@
     margin-top: 10px;
   }
 
-  .close {
-    width: 32px;
-    height: 32px;
-    border: 0;
-    border-radius: 8px;
-    background: transparent;
-    color: var(--secondary);
-    font-size: 20px;
-    line-height: 1;
-  }
-
   p {
     margin: 0;
-  }
-
-  .stale-notice {
-    margin: 0 0 var(--space-3);
-    padding: var(--space-2) var(--space-3);
-    border: 1px solid var(--alert-border);
-    border-radius: var(--radius-card);
-    background: var(--alert-bg);
-    color: var(--alert);
-    font-weight: 500;
-  }
-
-  .keys {
-    margin-top: 16px;
-  }
-
-  .muted {
-    color: var(--secondary);
-  }
-
-  table {
-    width: 100%;
-    border-collapse: collapse;
   }
 
   th,
   td {
     padding: 4px 8px;
-    text-align: left;
-    border-bottom: 1px solid var(--hairline);
   }
 
   .basis[data-kind='unknown'] {
@@ -281,11 +200,6 @@
     font-size: var(--text-sm);
     font-weight: 600;
     border-bottom: 1px dashed var(--muted);
-  }
-
-  th {
-    color: var(--secondary);
-    font-weight: 600;
   }
 
   .claims {

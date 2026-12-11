@@ -11,8 +11,8 @@ use crate::permissions::Permission;
 use crate::visit_state::AppointmentStatus;
 
 use super::model::{
-    Cell, Column, ColumnKind, DefaultPeriod, Definition, Period, Report, ReportDef, ReportError,
-    ReportGroup, ReportRequest, Row,
+    Cell, Column, DefaultPeriod, Definition, Period, Report, ReportDef, ReportError, ReportGroup,
+    ReportRequest, Row,
 };
 
 const NAME: &str = "emergency_visits";
@@ -165,25 +165,15 @@ fn status_label(status: AppointmentStatus) -> &'static str {
     }
 }
 
-fn column(key: &str, label: &str, kind: ColumnKind, phi: bool) -> Column {
-    Column {
-        key: key.to_string(),
-        label: label.to_string(),
-        kind,
-        basis: None,
-        phi,
-    }
-}
-
 fn columns() -> Vec<Column> {
     vec![
-        column("date", "Date", ColumnKind::Date, false),
-        column("time", "Time", ColumnKind::Text, false),
-        column("patient", "Patient", ColumnKind::Text, true),
-        column("provider", "Provider", ColumnKind::Text, false),
-        column("chair", "Chair", ColumnKind::Text, false),
-        column("status", "Status", ColumnKind::Text, false),
-        column("visits", "Visits", ColumnKind::Count, false),
+        Column::date("date", "Date"),
+        Column::text("time", "Time"),
+        Column::phi_text("patient", "Patient"),
+        Column::text("provider", "Provider"),
+        Column::text("chair", "Chair"),
+        Column::text("status", "Status"),
+        Column::count("visits", "Visits", None),
     ]
 }
 

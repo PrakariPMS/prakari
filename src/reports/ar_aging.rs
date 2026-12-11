@@ -7,13 +7,13 @@ use crate::commands::Reader;
 use crate::dates::{SqlDate, date_text};
 use crate::db::Db;
 use crate::local_time;
-use crate::patients;
 use crate::permissions::Permission;
 use crate::receipts::{self, OpenReceivable};
 
+use super::common::{office_in_scope, patient_name};
 use super::model::{
-    Cell, Column, ColumnKind, DefaultPeriod, Definition, Filter, GroupByOption, Period, Report,
-    ReportDef, ReportError, ReportGroup, ReportRequest, Row,
+    Cell, Column, DefaultPeriod, Definition, Filter, GroupByOption, Period, Report, ReportDef,
+    ReportError, ReportGroup, ReportRequest, Row,
 };
 use super::production_collections;
 use super::{
@@ -105,10 +105,6 @@ fn bucket_index(today: NaiveDate, from: NaiveDate) -> usize {
     }
 }
 
-pub(super) fn in_scope(office_id: &str, held: &BTreeSet<String>, requested: Option<&str>) -> bool {
-    held.contains(office_id) && requested.is_none_or(|office| office == office_id)
-}
-
 pub(super) fn insurance_ar_cents(
     receivables: &[OpenReceivable],
     held: &BTreeSet<String>,
@@ -116,7 +112,7 @@ pub(super) fn insurance_ar_cents(
 ) -> i64 {
     receivables
         .iter()
-        .filter(|item| in_scope(&item.office_id, held, office_id))
+        .filter(|item| office_in_scope(&item.office_id, held, office_id))
         .map(|item| item.split.insurance_cents + item.split.insurance_estimate_cents)
         .sum()
 }
@@ -129,7 +125,7 @@ fn accumulate(
 ) -> [BucketTotals; 4] {
     let mut totals = [BucketTotals::default(); 4];
     for item in receivables {
-        if !in_scope(&item.office_id, held, office_id) {
+        if !office_in_scope(&item.office_id, held, office_id) {
             continue;
         }
         let service_bucket = bucket_index(today, item.aged_from);
@@ -248,7 +244,7 @@ fn credit_liability_balance(
     let mut total = 0i64;
     for row in rows {
         let (line_office, balance) = row?;
-        if in_scope(&line_office, held, office_id) {
+        if office_in_scope(&line_office, held, office_id) {
             total += balance;
         }
     }
@@ -265,7 +261,7 @@ fn balance_breakdown(
     let mut gross_debit_ar_cents = 0i64;
     let mut ar_credit_offsets_cents = 0i64;
     for item in receivables {
-        if !in_scope(&item.office_id, held, office_id) {
+        if !office_in_scope(&item.office_id, held, office_id) {
             continue;
         }
         let s = &item.split;
@@ -442,80 +438,26 @@ fn build_aging_definitions(
     })
 }
 
-fn column(key: &str, label: &str, kind: ColumnKind, basis: Option<&str>) -> Column {
-    Column {
-        key: key.to_string(),
-        label: label.to_string(),
-        kind,
-        basis: basis.map(str::to_string),
-        phi: false,
-    }
-}
-
 fn columns() -> Vec<Column> {
     vec![
-        column("bucket", "Age", ColumnKind::Text, None),
-        column("patient", "Patient", ColumnKind::Money, Some(PATIENT_BASIS)),
-        column(
-            "insurance",
-            "Insurance",
-            ColumnKind::Money,
-            Some(INSURANCE_BASIS),
-        ),
-        column(
-            "write_off",
-            "Write-off pending",
-            ColumnKind::Money,
-            Some(WRITE_OFF_BASIS),
-        ),
-        column("total", "Total", ColumnKind::Money, Some(TOTAL_BASIS)),
+        Column::text("bucket", "Age"),
+        Column::money("patient", "Patient", PATIENT_BASIS),
+        Column::money("insurance", "Insurance", INSURANCE_BASIS),
+        Column::money("write_off", "Write-off pending", WRITE_OFF_BASIS),
+        Column::money("total", "Total", TOTAL_BASIS),
     ]
 }
 
 fn drill_columns() -> Vec<Column> {
     vec![
-        Column {
-            key: "patient".to_string(),
-            label: "Patient".to_string(),
-            kind: ColumnKind::Text,
-            basis: None,
-            phi: true,
-        },
-        column("aged_from", "Aged from", ColumnKind::Date, None),
-        column("claim", "Claim", ColumnKind::Text, None),
-        column(
-            "patient_balance",
-            "Patient",
-            ColumnKind::Money,
-            Some(PATIENT_BASIS),
-        ),
-        column(
-            "insurance",
-            "Insurance",
-            ColumnKind::Money,
-            Some(INSURANCE_BASIS),
-        ),
-        column(
-            "write_off",
-            "Write-off pending",
-            ColumnKind::Money,
-            Some(WRITE_OFF_BASIS),
-        ),
-        column("total", "Total", ColumnKind::Money, Some(TOTAL_BASIS)),
+        Column::phi_text("patient", "Patient"),
+        Column::date("aged_from", "Aged from"),
+        Column::text("claim", "Claim"),
+        Column::money("patient_balance", "Patient", PATIENT_BASIS),
+        Column::money("insurance", "Insurance", INSURANCE_BASIS),
+        Column::money("write_off", "Write-off pending", WRITE_OFF_BASIS),
+        Column::money("total", "Total", TOTAL_BASIS),
     ]
-}
-
-fn patient_name(db: &Db, patient_id: &str) -> Result<String, ReportError> {
-    let (first, last): (String, String) = db
-        .conn()
-        .prepare_cached(
-            "SELECT person.first_name, person.last_name
-             FROM patient
-             JOIN person ON person.id = patient.person_id
-             WHERE patient.id = ?1",
-        )?
-        .query_row([patient_id], |row| Ok((row.get(0)?, row.get(1)?)))?;
-    Ok(patients::display_name(&first, &last))
 }
 
 fn claim_status_text(db: &Db, item: &OpenReceivable) -> Result<String, ReportError> {
@@ -617,7 +559,7 @@ fn build_drill(
     let mut entries = Vec::new();
     let mut totals = BucketTotals::default();
     for item in receivables {
-        if !in_scope(&item.office_id, held, office_id) {
+        if !office_in_scope(&item.office_id, held, office_id) {
             continue;
         }
         let Some((aged_from, bucket)) = drill_contribution(item, today, drill) else {

@@ -2,14 +2,17 @@ use api::app::{AppState, Mode, router};
 use api::startup;
 use api::store::Store;
 use axum::Router;
-use axum::body::{Body, to_bytes};
-use axum::http::{Method, Request, StatusCode, header};
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
 use prakari::demo::{
     DEMO_BILLING_USER_ID, DEMO_MANAGER_USER_ID, DEMO_OFFICE_ID, DEMO_STOCK_FRONT_DESK_USER_ID,
     DEMO_USER_ID,
 };
 use serde_json::{Value, json};
-use tower::ServiceExt;
+
+use crate::common::{
+    authed_get as get, authed_post_json as post_json, send, sign_in as cookie_for,
+};
 
 const UNKNOWN: &str = "01JD00000000000000000099ZZ";
 const DHMO_SCHEDULE: &str = "01JD0000000000000000000087";
@@ -18,77 +21,14 @@ const COMPOSITE_CODE: &str = "01JD0000000000000000000076";
 const DENTIST_PROVIDER: &str = "01JD0000000000000000000030";
 const CLINICIAN_USER: &str = "01JD0000000000000000000012";
 
-struct Reply {
-    status: StatusCode,
-    cookie: Option<String>,
-    body: Vec<u8>,
-}
-
-async fn send(app: &Router, request: Request<Body>) -> Reply {
-    let response = app.clone().oneshot(request).await.unwrap();
-    let status = response.status();
-    let cookie = response
-        .headers()
-        .get(header::SET_COOKIE)
-        .map(|value| value.to_str().unwrap().to_string());
-    let body = to_bytes(response.into_body(), usize::MAX)
-        .await
-        .unwrap()
-        .to_vec();
-    Reply {
-        status,
-        cookie,
-        body,
-    }
-}
-
 fn demo() -> (Router, Store) {
     let store = startup::every_day_demo_store().unwrap();
     let app = router(AppState::new(store.clone(), Mode::Demo), None);
     (app, store)
 }
 
-async fn cookie_for(app: &Router, user_id: &str) -> String {
-    let sent = send(
-        app,
-        Request::builder()
-            .method(Method::POST)
-            .uri("/api/session")
-            .header(header::CONTENT_TYPE, "application/json")
-            .body(Body::from(format!(r#"{{"user_id":"{user_id}"}}"#)))
-            .unwrap(),
-    )
-    .await;
-    assert_eq!(sent.status, StatusCode::OK);
-    sent.cookie.unwrap().split(';').next().unwrap().to_string()
-}
-
-fn get(path: &str, cookie: &str) -> Request<Body> {
-    Request::builder()
-        .method(Method::GET)
-        .uri(path)
-        .header(header::COOKIE, cookie)
-        .body(Body::empty())
-        .unwrap()
-}
-
-fn post_json(path: &str, cookie: &str, body: Value) -> Request<Body> {
-    Request::builder()
-        .method(Method::POST)
-        .uri(path)
-        .header(header::CONTENT_TYPE, "application/json")
-        .header(header::COOKIE, cookie)
-        .body(Body::from(body.to_string()))
-        .unwrap()
-}
-
 fn post_anon(path: &str, body: Value) -> Request<Body> {
-    Request::builder()
-        .method(Method::POST)
-        .uri(path)
-        .header(header::CONTENT_TYPE, "application/json")
-        .body(Body::from(body.to_string()))
-        .unwrap()
+    crate::common::post_json(path, None, body)
 }
 
 fn parse_json(bytes: &[u8]) -> Value {

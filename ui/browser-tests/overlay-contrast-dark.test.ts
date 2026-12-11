@@ -145,7 +145,7 @@ async function openChartInDark(userId: string, extraHeld: string[] = [], patient
   await page.open(`/#chart=${encodeURIComponent(await chartIdNamed(page, patient))}`);
   await expect(page.getByTestId('chart')).toBeVisible();
   await expect(page.getByTestId('chart-patient')).toHaveText(patient);
-  await page.run(['set', 'media', 'dark']);
+  await page.setMedia('dark');
 }
 
 function test(name: string, run: () => Promise<void>): void {
@@ -153,7 +153,7 @@ function test(name: string, run: () => Promise<void>): void {
     try {
       await guard(page, name, run);
     } finally {
-      await page.run(['set', 'media', 'light']);
+      await page.setMedia('light');
     }
   });
 }
@@ -170,11 +170,9 @@ async function openMenuPath(keys: string[]): Promise<void> {
     const title = await page.getByTestId('menu-title').text();
     await page.press(key);
     if (index === keys.length - 1) continue;
-    await page.run([
-      'wait',
-      '--fn',
+    await page.waitForFunction(
       `(document.querySelector('[data-testid="menu-title"]')?.textContent ?? null) !== ${JSON.stringify(title)}`,
-    ]);
+    );
   }
 }
 

@@ -99,10 +99,6 @@ fn create_sample_person(
 fn office_heartbeat_table_enforces_checks_immutability_and_indexes_every_foreign_key() {
     let db = setup_db("2026-11-25T15:00:00Z");
     assert_eq!(
-        index_columns(&db, "office_heartbeat", "office_heartbeat_office"),
-        vec!["office_id"]
-    );
-    assert_eq!(
         index_columns(&db, "office_heartbeat", "office_heartbeat_pc_recorded"),
         vec!["office_id", "office_pc_id", "recorded_at", "position"]
     );
@@ -126,6 +122,35 @@ fn office_heartbeat_table_enforces_checks_immutability_and_indexes_every_foreign
             .map(String::from)
             .collect()
     );
+    let mut idx_stmt = db
+        .conn()
+        .prepare(
+            "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'office_heartbeat'",
+        )
+        .unwrap();
+    let idx_names: Vec<String> = idx_stmt
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .unwrap();
+    let mut leading_cols = BTreeSet::new();
+    for name in idx_names {
+        let mut info = db
+            .conn()
+            .prepare(&format!(
+                "SELECT name FROM pragma_index_info('{name}') WHERE seqno = 0"
+            ))
+            .unwrap();
+        if let Ok(col) = info.query_row([], |row| row.get::<_, String>(0)) {
+            leading_cols.insert(col);
+        }
+    }
+    for fk in &fk_cols {
+        assert!(
+            leading_cols.contains(fk),
+            "office_heartbeat.{fk} must be covered as seqno = 0 of an index; leading={leading_cols:?}"
+        );
+    }
 
     let recorded = offline_clock::record_heartbeat(
         &db,

@@ -1,42 +1,20 @@
 use alloc::vec::Vec;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DeactivationState {
-    Active,
-    Deactivated,
-}
-
-impl DeactivationState {
-    pub const ALL: [DeactivationState; 2] =
-        [DeactivationState::Active, DeactivationState::Deactivated];
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            DeactivationState::Active => "active",
-            DeactivationState::Deactivated => "deactivated",
-        }
-    }
-
-    pub fn parse(text: &str) -> Option<DeactivationState> {
-        DeactivationState::ALL
-            .into_iter()
-            .find(|state| state.as_str() == text)
+closed_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum DeactivationState {
+        Active => "active",
+        Deactivated => "deactivated",
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DeactivationEvent {
-    Deactivate,
-    Undo,
-    Reactivate,
-}
-
-impl DeactivationEvent {
-    pub const ALL: [DeactivationEvent; 3] = [
-        DeactivationEvent::Deactivate,
-        DeactivationEvent::Undo,
-        DeactivationEvent::Reactivate,
-    ];
+closed_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum DeactivationEvent {
+        Deactivate,
+        Undo,
+        Reactivate,
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,47 +30,21 @@ impl DeactivationCtx {
     };
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DeactivationRefusal {
-    AlreadyDeactivated,
-    NotDeactivated,
-    NotTheDeactivator,
-    DeactivationNotToday,
-}
-
-impl core::fmt::Display for DeactivationRefusal {
-    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        formatter.write_str(match self {
-            Self::AlreadyDeactivated => "already deactivated",
-            Self::NotDeactivated => "not deactivated",
-            Self::NotTheDeactivator => "not the deactivator",
-            Self::DeactivationNotToday => "deactivation not today",
-        })
+closed_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum DeactivationRefusal: error {
+        AlreadyDeactivated => "already deactivated",
+        NotDeactivated => "not deactivated",
+        NotTheDeactivator => "not the deactivator",
+        DeactivationNotToday => "deactivation not today",
     }
 }
 
-impl core::error::Error for DeactivationRefusal {}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DeactivationClosure {
-    Undo,
-    Reactivate,
-}
-
-impl DeactivationClosure {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            DeactivationClosure::Undo => "undo",
-            DeactivationClosure::Reactivate => "reactivate",
-        }
-    }
-
-    pub fn parse(text: &str) -> Option<DeactivationClosure> {
-        match text {
-            "undo" => Some(DeactivationClosure::Undo),
-            "reactivate" => Some(DeactivationClosure::Reactivate),
-            _ => None,
-        }
+closed_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum DeactivationClosure {
+        Undo => "undo",
+        Reactivate => "reactivate",
     }
 }
 

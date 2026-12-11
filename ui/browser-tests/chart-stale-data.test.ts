@@ -775,7 +775,7 @@ test('a plan item whose summary re-read answers 500 shows its notice alone and m
     await expect(page.getByTestId('chart')).toBeVisible();
     assert.equal((await page.evalScript('globalThis.__pkPlanBefore500 === true')).result, true);
     assert.equal(acceptPosts((await page.fetchLog()).slice(cursor)).length, 1);
-    assert.deepEqual((await page.run(['errors'])).errors ?? [], []);
+    assert.deepEqual(page.pageErrors(), []);
     await page.setFetchRules([]);
     assert.equal((await liveItems()).find((item) => item.plan_item_id === planned.plan_item_id)?.decision?.decision, 'accepted');
   } finally {
@@ -807,7 +807,7 @@ test('a plan item whose summary re-read fails keeps its notice and says the char
     await expect(demoRole(page, 'Dentist')).toHaveCount(0);
     assert.equal((await page.evalScript('globalThis.__pkPlanBefore401 === true')).result, true);
     assert.equal(acceptPosts((await page.fetchLog()).slice(cursor)).length, 1);
-    assert.deepEqual((await page.run(['errors'])).errors ?? [], []);
+    assert.deepEqual(page.pageErrors(), []);
     await page.setFetchRules([]);
     assert.equal((await liveItems()).find((item) => item.plan_item_id === planned.plan_item_id)?.decision?.decision, 'accepted');
   } finally {
@@ -856,7 +856,7 @@ test('a referred plan item whose summary re-read succeeds and chart reload answe
       settled.some((entry) => entry.method === 'GET' && entry.url.includes('/entries') && entry.done && entry.status === 500),
       true,
     );
-    assert.deepEqual((await page.run(['errors'])).errors ?? [], []);
+    assert.deepEqual(page.pageErrors(), []);
     await page.setFetchRules([]);
     assert.equal(
       (await liveItems()).find((item) => item.plan_item_id === planned.plan_item_id)?.allowed_actions.includes('unrefer'),

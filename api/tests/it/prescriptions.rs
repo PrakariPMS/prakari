@@ -1,67 +1,11 @@
 use api::app::{AppState, Mode, router};
 use api::startup;
 use axum::Router;
-use axum::body::{Body, to_bytes};
-use axum::http::{Method, Request, StatusCode, header};
+use axum::http::StatusCode;
 use prakari::demo::{DEMO_MANAGER_USER_ID, DEMO_OFFICE_ID, DEMO_ROLE_USERS, EVERY_WEEKDAY};
 use serde_json::{Value, json};
-use tower::ServiceExt;
 
-struct Reply {
-    status: StatusCode,
-    body: Vec<u8>,
-    set_cookie: Option<String>,
-}
-
-impl Reply {
-    fn json(&self) -> Value {
-        serde_json::from_slice(&self.body).unwrap()
-    }
-
-    fn cookie(&self) -> String {
-        self.set_cookie
-            .as_deref()
-            .unwrap()
-            .split(';')
-            .next()
-            .unwrap()
-            .to_string()
-    }
-}
-
-async fn send(app: &Router, request: Request<Body>) -> Reply {
-    let response = app.clone().oneshot(request).await.unwrap();
-    let status = response.status();
-    let set_cookie = response
-        .headers()
-        .get(header::SET_COOKIE)
-        .and_then(|value| value.to_str().ok())
-        .map(str::to_string);
-    let body = to_bytes(response.into_body(), usize::MAX)
-        .await
-        .unwrap()
-        .to_vec();
-    Reply {
-        status,
-        body,
-        set_cookie,
-    }
-}
-
-async fn sign_in(app: &Router, user_id: &str) -> String {
-    let reply = send(
-        app,
-        Request::builder()
-            .method(Method::POST)
-            .uri("/api/session")
-            .header(header::CONTENT_TYPE, "application/json")
-            .body(Body::from(json!({ "user_id": user_id }).to_string()))
-            .unwrap(),
-    )
-    .await;
-    assert_eq!(reply.status, StatusCode::OK);
-    reply.cookie()
-}
+use crate::common::{Reply, send_get, send_post_json, sign_in};
 
 fn demo_user(template: &str) -> &'static str {
     DEMO_ROLE_USERS
@@ -72,30 +16,11 @@ fn demo_user(template: &str) -> &'static str {
 }
 
 async fn get(app: &Router, path: &str, cookie: &str) -> Reply {
-    send(
-        app,
-        Request::builder()
-            .method(Method::GET)
-            .uri(path)
-            .header(header::COOKIE, cookie)
-            .body(Body::empty())
-            .unwrap(),
-    )
-    .await
+    send_get(app, path, Some(cookie)).await
 }
 
 async fn post_json(app: &Router, path: &str, cookie: &str, body: Value) -> Reply {
-    send(
-        app,
-        Request::builder()
-            .method(Method::POST)
-            .uri(path)
-            .header(header::COOKIE, cookie)
-            .header(header::CONTENT_TYPE, "application/json")
-            .body(Body::from(body.to_string()))
-            .unwrap(),
-    )
-    .await
+    send_post_json(app, path, Some(cookie), body).await
 }
 
 async fn chart_for_name(app: &Router, cookie: &str, query: &str) -> (String, String) {

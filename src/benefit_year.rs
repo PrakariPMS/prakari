@@ -2,6 +2,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{Datelike, NaiveDate, NaiveDateTime};
 use rusqlite::{OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+use ts_rs::TS;
 
 use crate::claims::ClaimState;
 use crate::clinical::procedure_lifecycle::COMPLETED_STATUS;
@@ -48,7 +50,9 @@ impl AccumulatorScope {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(rename = "AnnualMaxSourcePayload")]
 pub enum AnnualMaxSource {
     Payer,
     EobCorrection,
@@ -97,27 +101,7 @@ pub enum AccumulatorError {
     Database(rusqlite::Error),
 }
 
-impl From<rusqlite::Error> for AccumulatorError {
-    fn from(failure: rusqlite::Error) -> Self {
-        AccumulatorError::Database(failure)
-    }
-}
-
-impl From<ZoneError> for AccumulatorError {
-    fn from(failure: ZoneError) -> Self {
-        AccumulatorError::Zone(failure)
-    }
-}
-
-impl From<AccumulatorError> for CommandError {
-    fn from(failure: AccumulatorError) -> Self {
-        match failure {
-            AccumulatorError::Database(failure) => CommandError::Database(failure),
-            AccumulatorError::Zone(failure) => failure.into(),
-            other => CommandError::Accumulator(other),
-        }
-    }
-}
+crate::commands::command_error_impl!(AccumulatorError => Accumulator, zone: zone_wrap, into: [Zone]);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct AccumulatorSummary {

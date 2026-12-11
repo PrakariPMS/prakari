@@ -3,6 +3,8 @@ use std::path::Path;
 
 use chrono::NaiveDate;
 use rusqlite::{OptionalExtension, params};
+use serde::Serialize;
+use ts_rs::TS;
 
 use crate::access::{self, AccessError};
 use crate::commands::{self, Change, CommandError, CommandRequest, ReadTarget, Reader};
@@ -151,11 +153,7 @@ impl SetupError {
     }
 }
 
-impl From<SetupError> for CommandError {
-    fn from(failure: SetupError) -> Self {
-        CommandError::Setup(failure)
-    }
-}
+crate::commands::command_error_impl!(direct: SetupError => Setup);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Termination {
@@ -176,7 +174,9 @@ impl Termination {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(rename = "OperatoryKindPayload")]
 pub enum OperatoryKind {
     Chair,
     NoteLane,

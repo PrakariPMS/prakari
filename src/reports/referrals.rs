@@ -12,8 +12,8 @@ use crate::permissions::Permission;
 use crate::referrals::{ReferralState, ReferralUrgency};
 
 use super::model::{
-    Cell, Column, ColumnKind, DefaultPeriod, Definition, Report, ReportDef, ReportError,
-    ReportGroup, ReportRequest, Row,
+    Cell, Column, DefaultPeriod, Definition, Report, ReportDef, ReportError, ReportGroup,
+    ReportRequest, Row,
 };
 
 const NAME: &str = "referrals";
@@ -48,27 +48,17 @@ struct OpenReferral {
     sent_on: NaiveDate,
 }
 
-fn column(key: &str, label: &str, kind: ColumnKind, phi: bool) -> Column {
-    Column {
-        key: key.to_string(),
-        label: label.to_string(),
-        kind,
-        basis: None,
-        phi,
-    }
-}
-
 fn columns() -> Vec<Column> {
     vec![
-        column("patient", "Patient", ColumnKind::Text, true),
-        column("specialist", "Specialist", ColumnKind::Text, false),
-        column("specialty", "Specialty", ColumnKind::Text, false),
-        column("tooth", "Tooth", ColumnKind::Text, false),
-        column("reason", "Reason", ColumnKind::Text, false),
-        column("urgency", "Urgency", ColumnKind::Text, false),
-        column("status", "Status", ColumnKind::Text, false),
-        column("sent_on", "Sent", ColumnKind::Date, false),
-        column("days_open", "Days open", ColumnKind::Count, false),
+        Column::phi_text("patient", "Patient"),
+        Column::text("specialist", "Specialist"),
+        Column::text("specialty", "Specialty"),
+        Column::text("tooth", "Tooth"),
+        Column::text("reason", "Reason"),
+        Column::text("urgency", "Urgency"),
+        Column::text("status", "Status"),
+        Column::date("sent_on", "Sent"),
+        Column::count("days_open", "Days open", None),
     ]
 }
 

@@ -1,7 +1,7 @@
 import type {
   CoreCommandPayload,
   LostToothPayload,
-  MissingReasonPayload,
+  MissingReason,
   StagingEvidencePayload,
 } from '../api/types.ts';
 import { recallDay } from '../chart/banner.ts';
@@ -144,7 +144,7 @@ async function runBoneLoss(flow: StagingEvidenceFlow, evidence: StagingEvidenceP
   );
 }
 
-function causeLabel(reason: MissingReasonPayload | null): string {
+function causeLabel(reason: MissingReason | null): string {
   return reason === null ? 'cause not recorded' : missingReasonLabel(reason);
 }
 
@@ -192,7 +192,7 @@ async function runToothLoss(flow: StagingEvidenceFlow, evidence: StagingEvidence
     `Set the cause of #${chosen.lost.tooth} to ${causeWord} for ${flow.patientName}?`,
   );
   await flow.post(
-    { command: 'revise_missing_reason', ...chosen.subject, missing_reason: cause as MissingReasonPayload, reason },
+    { command: 'revise_missing_reason', ...chosen.subject, missing_reason: cause as MissingReason, reason },
     `Set the cause of #${chosen.lost.tooth} to ${causeWord} for ${flow.patientName}`,
   );
 }

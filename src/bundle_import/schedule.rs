@@ -5,10 +5,8 @@ use chrono_tz::Tz;
 use rusqlite::{OptionalExtension, params};
 
 use crate::availability::AvailabilityColumn;
-use crate::bundle_import::core_entities::{
-    BundleOrganization, ENTITY_OPERATORY, ENTITY_PATIENT, ENTITY_PROVIDER, external_id_exists,
-    lookup_external_id,
-};
+use crate::bundle_import::batch::{BatchCtx, BatchSpec, lookup_external_id, lookup_procedure_code};
+use crate::bundle_import::core_entities::{BundleOrganization, ENTITY_OPERATORY, ENTITY_PROVIDER};
 use crate::bundle_import::types::*;
 use crate::bundle_import::validate::{
     parse_iso_date, parse_iso_local_datetime, parse_iso_time, parse_utc_timestamp,
@@ -17,7 +15,6 @@ use crate::commands::{self, CommandError, CommandRequest};
 use crate::dates::{SqlInstant, local_datetime_text};
 use crate::db::Db;
 use crate::ids::new_ulid;
-use crate::imports;
 use crate::local_time;
 use crate::permissions::{Access, Permission};
 use crate::schedule::{self, ReservationRole};
@@ -64,6 +61,13 @@ pub fn import_bundle_appointment_types(
     types: &[AppointmentTypeRow],
     exceptions: &mut Vec<ImportException>,
 ) -> Result<Summary, CommandError> {
+    const SPEC: BatchSpec = BatchSpec {
+        operation: IMPORT_APPOINTMENT_TYPES,
+        category: "appointment_type",
+        source_table: APPOINTMENT_TYPES_FILE,
+        skipped_key: keys::APPOINTMENT_TYPES_SKIPPED,
+        imported_key: keys::APPOINTMENT_TYPES,
+    };
     let mut summary = Summary::default();
     commands::run(
         db,
@@ -71,168 +75,164 @@ pub fn import_bundle_appointment_types(
         request,
         IMPORT,
         |db, command| {
+            let mut ctx = BatchCtx::new(
+                db,
+                request,
+                command,
+                organization,
+                &mut summary,
+                exceptions,
+                SPEC,
+            );
             for row in types {
-                if external_id_exists(
-                    db,
-                    &organization.source_system,
-                    ENTITY_APPOINTMENT_TYPE,
-                    &row.source_id,
-                )? {
-                    summary.add(keys::APPOINTMENT_TYPES_SKIPPED, 1);
-                    exceptions.push(ImportException {
-                        category: "appointment_type".to_string(),
-                        source_table: APPOINTMENT_TYPES_FILE.to_string(),
-                        source_id: row.source_id.clone(),
-                        reason: "duplicate appointment_type source_id skipped".to_string(),
-                    });
-                    continue;
-                }
-                let duplicate_name: Option<String> = db
-                    .conn()
-                    .query_row(
-                        "SELECT id FROM appointment_type WHERE practice_id = ?1 AND name = ?2",
-                        params![organization.practice_id, row.name],
-                        |r| r.get(0),
-                    )
-                    .optional()?;
-                if duplicate_name.is_some() {
-                    summary.add(keys::APPOINTMENT_TYPES_SKIPPED, 1);
-                    exceptions.push(ImportException {
-                        category: "appointment_type".to_string(),
-                        source_table: APPOINTMENT_TYPES_FILE.to_string(),
-                        source_id: row.source_id.clone(),
-                        reason: format!("duplicate appointment_type name '{}' skipped", row.name),
-                    });
-                    continue;
-                }
-                let default_minutes = match row.default_minutes {
-                    Some(minutes) if minutes > 0 && minutes % 5 == 0 => Some(minutes),
-                    Some(minutes) => {
-                        exceptions.push(ImportException {
-                            category: "appointment_type".to_string(),
-                            source_table: APPOINTMENT_TYPES_FILE.to_string(),
-                            source_id: row.source_id.clone(),
-                            reason: format!(
-                                "invalid default_minutes {minutes} (must be positive multiple of 5); imported as null"
-                            ),
-                        });
-                        None
-                    }
-                    None => None,
-                };
-                let exam_minutes = match row.exam_minutes {
-                    Some(minutes)
-                        if minutes > 0
-                            && minutes % 5 == 0
-                            && row.provider_role.as_deref() == Some("hygienist") =>
-                    {
-                        Some(minutes)
-                    }
-                    Some(minutes) => {
-                        exceptions.push(ImportException {
-                            category: "appointment_type".to_string(),
-                            source_table: APPOINTMENT_TYPES_FILE.to_string(),
-                            source_id: row.source_id.clone(),
-                            reason: format!(
-                                "invalid exam_minutes {minutes} (must be positive multiple of 5 for hygienist role); dropped"
-                            ),
-                        });
-                        None
-                    }
-                    None => None,
-                };
-                let procedure_code_id = match &row.procedure_code {
-                    Some(code) => {
-                        let found: Option<String> = db
-                            .conn()
-                            .query_row(
-                                "SELECT id FROM procedurecode WHERE practice_id = ?1 AND code = ?2",
-                                params![organization.practice_id, code],
-                                |r| r.get(0),
-                            )
-                            .optional()?;
-                        if found.is_none() {
-                            exceptions.push(ImportException {
-                                category: "appointment_type".to_string(),
-                                source_table: APPOINTMENT_TYPES_FILE.to_string(),
-                                source_id: row.source_id.clone(),
-                                reason: format!(
-                                    "unknown procedure_code '{code}'; imported as null"
-                                ),
-                            });
-                        }
-                        found
-                    }
-                    None => None,
-                };
-                let id = new_ulid(db)?;
-                db.conn().execute(
-                    "INSERT INTO appointment_type \
-                     (id, practice_id, name, color, is_hidden, is_emergency, provider_role, \
-                      default_minutes, exam_minutes, procedure_code_id) \
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-                    params![
-                        id,
-                        organization.practice_id,
-                        row.name,
-                        row.color,
-                        i64::from(row.is_hidden),
-                        i64::from(row.is_emergency),
-                        row.provider_role,
-                        default_minutes,
-                        exam_minutes,
-                        procedure_code_id,
-                    ],
-                )?;
-                let mut linked_operatories = BTreeSet::new();
-                for operatory_source_id in &row.operatory_source_ids {
-                    let Some(operatory_id) = lookup_external_id(
-                        db,
-                        &organization.source_system,
-                        ENTITY_OPERATORY,
-                        operatory_source_id,
-                    )?
-                    else {
-                        exceptions.push(ImportException {
-                            category: "appointment_type".to_string(),
-                            source_table: APPOINTMENT_TYPES_FILE.to_string(),
-                            source_id: row.source_id.clone(),
-                            reason: format!(
-                                "unmapped operatory_source_id '{operatory_source_id}' in operatory_source_ids"
-                            ),
-                        });
-                        continue;
-                    };
-                    if linked_operatories.insert(operatory_id.clone()) {
-                        db.conn().execute(
-                            "INSERT INTO appointment_type_operatory (appointment_type_id, operatory_id) \
-                             VALUES (?1, ?2)",
-                            params![id, operatory_id],
-                        )?;
-                    }
-                }
-                imports::record_external_identifier(
-                    db,
-                    &organization.source_system,
-                    ENTITY_APPOINTMENT_TYPE,
-                    &row.source_id,
-                    &id,
-                )?;
-                commands::audit_success(
-                    db,
-                    request,
-                    IMPORT_APPOINTMENT_TYPES,
-                    "appointment_type",
-                    &id,
-                    None,
-                    command,
-                )?;
-                summary.add(keys::APPOINTMENT_TYPES, 1);
+                import_one_appointment_type(&mut ctx, row)?;
             }
             Ok(format!("{} appointment types", types.len()))
         },
     )?;
     Ok(summary)
+}
+
+fn import_one_appointment_type(
+    ctx: &mut BatchCtx<'_>,
+    row: &AppointmentTypeRow,
+) -> rusqlite::Result<()> {
+    if ctx.skip_if_duplicate(ENTITY_APPOINTMENT_TYPE, &row.source_id, "appointment_type")? {
+        return Ok(());
+    }
+    let duplicate_name: Option<String> = ctx
+        .db
+        .conn()
+        .query_row(
+            "SELECT id FROM appointment_type WHERE practice_id = ?1 AND name = ?2",
+            params![ctx.org.practice_id, row.name],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if duplicate_name.is_some() {
+        ctx.skip(
+            &row.source_id,
+            format!("duplicate appointment_type name '{}' skipped", row.name),
+        );
+        return Ok(());
+    }
+    let default_minutes = resolve_default_minutes(ctx, row);
+    let exam_minutes = resolve_exam_minutes(ctx, row);
+    let procedure_code_id = resolve_type_procedure_code(ctx, row)?;
+    let id = new_ulid(ctx.db)?;
+    ctx.db.conn().execute(
+        "INSERT INTO appointment_type \
+         (id, practice_id, name, color, is_hidden, is_emergency, provider_role, \
+          default_minutes, exam_minutes, procedure_code_id) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+        params![
+            id,
+            ctx.org.practice_id,
+            row.name,
+            row.color,
+            i64::from(row.is_hidden),
+            i64::from(row.is_emergency),
+            row.provider_role,
+            default_minutes,
+            exam_minutes,
+            procedure_code_id,
+        ],
+    )?;
+    link_type_operatories(ctx, &id, row)?;
+    ctx.finish_row(
+        Some((ENTITY_APPOINTMENT_TYPE, &row.source_id)),
+        "appointment_type",
+        &id,
+        None,
+    )
+}
+
+fn resolve_default_minutes(ctx: &mut BatchCtx<'_>, row: &AppointmentTypeRow) -> Option<i64> {
+    match row.default_minutes {
+        Some(minutes) if minutes > 0 && minutes % 5 == 0 => Some(minutes),
+        Some(minutes) => {
+            ctx.warn(
+                &row.source_id,
+                format!(
+                    "invalid default_minutes {minutes} (must be positive multiple of 5); imported as null"
+                ),
+            );
+            None
+        }
+        None => None,
+    }
+}
+
+fn resolve_exam_minutes(ctx: &mut BatchCtx<'_>, row: &AppointmentTypeRow) -> Option<i64> {
+    match row.exam_minutes {
+        Some(minutes)
+            if minutes > 0
+                && minutes % 5 == 0
+                && row.provider_role.as_deref() == Some("hygienist") =>
+        {
+            Some(minutes)
+        }
+        Some(minutes) => {
+            ctx.warn(
+                &row.source_id,
+                format!(
+                    "invalid exam_minutes {minutes} (must be positive multiple of 5 for hygienist role); dropped"
+                ),
+            );
+            None
+        }
+        None => None,
+    }
+}
+
+fn resolve_type_procedure_code(
+    ctx: &mut BatchCtx<'_>,
+    row: &AppointmentTypeRow,
+) -> rusqlite::Result<Option<String>> {
+    let Some(code) = &row.procedure_code else {
+        return Ok(None);
+    };
+    let found = lookup_procedure_code(ctx.db, &ctx.org.practice_id, code)?.map(|(id, _)| id);
+    if found.is_none() {
+        ctx.warn(
+            &row.source_id,
+            format!("unknown procedure_code '{code}'; imported as null"),
+        );
+    }
+    Ok(found)
+}
+
+fn link_type_operatories(
+    ctx: &mut BatchCtx<'_>,
+    type_id: &str,
+    row: &AppointmentTypeRow,
+) -> rusqlite::Result<()> {
+    let mut linked_operatories = BTreeSet::new();
+    for operatory_source_id in &row.operatory_source_ids {
+        let Some(operatory_id) = lookup_external_id(
+            ctx.db,
+            &ctx.org.source_system,
+            ENTITY_OPERATORY,
+            operatory_source_id,
+        )?
+        else {
+            ctx.warn(
+                &row.source_id,
+                format!(
+                    "unmapped operatory_source_id '{operatory_source_id}' in operatory_source_ids"
+                ),
+            );
+            continue;
+        };
+        if linked_operatories.insert(operatory_id.clone()) {
+            ctx.db.conn().execute(
+                "INSERT INTO appointment_type_operatory (appointment_type_id, operatory_id) \
+                 VALUES (?1, ?2)",
+                params![type_id, operatory_id],
+            )?;
+        }
+    }
+    Ok(())
 }
 
 pub fn import_bundle_availability(
@@ -242,6 +242,13 @@ pub fn import_bundle_availability(
     rules: &[AvailabilityRuleRow],
     exceptions: &mut Vec<ImportException>,
 ) -> Result<Summary, CommandError> {
+    const SPEC: BatchSpec = BatchSpec {
+        operation: IMPORT_AVAILABILITY,
+        category: "availability",
+        source_table: AVAILABILITY_RULES_FILE,
+        skipped_key: keys::AVAILABILITY_SKIPPED,
+        imported_key: keys::AVAILABILITY_RULES,
+    };
     let mut summary = Summary::default();
     commands::run_refusable(
         db,
@@ -251,229 +258,28 @@ pub fn import_bundle_availability(
         None,
         |db, command| -> Result<String, CommandError> {
             let mut zones = OfficeZones::new();
+            let mut ctx = BatchCtx::new(
+                db,
+                request,
+                command,
+                organization,
+                &mut summary,
+                exceptions,
+                SPEC,
+            );
             for (index, row) in rules.iter().enumerate() {
                 let row_label = format!("row-{}", index + 1);
-                let Some(office_id) = organization.office_id(&row.office_source_id) else {
-                    summary.add(keys::AVAILABILITY_SKIPPED, 1);
-                    exceptions.push(ImportException {
-                        category: "availability".to_string(),
-                        source_table: AVAILABILITY_RULES_FILE.to_string(),
-                        source_id: row_label,
-                        reason: format!("unmapped office_source_id {}", row.office_source_id),
-                    });
+                let Some(office_id) =
+                    ctx.require_office(&row_label, "office_source_id", &row.office_source_id)
+                else {
                     continue;
                 };
                 match row.kind.as_str() {
                     "working_hours" => {
-                        let (column, resource_id, table) = match (
-                            row.provider_source_id.as_deref(),
-                            row.operatory_source_id.as_deref(),
-                        ) {
-                            (Some(provider_src), None) => {
-                                let Some(provider_id) = lookup_external_id(
-                                    db,
-                                    &organization.source_system,
-                                    ENTITY_PROVIDER,
-                                    provider_src,
-                                )?
-                                else {
-                                    summary.add(keys::AVAILABILITY_SKIPPED, 1);
-                                    exceptions.push(ImportException {
-                                        category: "availability".to_string(),
-                                        source_table: AVAILABILITY_RULES_FILE.to_string(),
-                                        source_id: row_label,
-                                        reason: format!(
-                                            "unmapped provider_source_id {provider_src}"
-                                        ),
-                                    });
-                                    continue;
-                                };
-                                (
-                                    Some(AvailabilityColumn::Provider),
-                                    Some(provider_id),
-                                    "provider",
-                                )
-                            }
-                            (None, Some(operatory_src)) => {
-                                let Some(operatory_id) = lookup_external_id(
-                                    db,
-                                    &organization.source_system,
-                                    ENTITY_OPERATORY,
-                                    operatory_src,
-                                )?
-                                else {
-                                    summary.add(keys::AVAILABILITY_SKIPPED, 1);
-                                    exceptions.push(ImportException {
-                                        category: "availability".to_string(),
-                                        source_table: AVAILABILITY_RULES_FILE.to_string(),
-                                        source_id: row_label,
-                                        reason: format!(
-                                            "unmapped operatory_source_id {operatory_src}"
-                                        ),
-                                    });
-                                    continue;
-                                };
-                                (
-                                    Some(AvailabilityColumn::Operatory),
-                                    Some(operatory_id),
-                                    "operatory",
-                                )
-                            }
-                            (None, None) => (None, None, "office"),
-                            (Some(_), Some(_)) => continue,
-                        };
-                        let weekday = row.weekday.unwrap_or(0);
-                        let repeat_weeks = row.repeat_weeks.unwrap_or(1);
-                        let effective_from = row.effective_from.as_deref().unwrap_or("0001-01-01");
-                        match (column, resource_id.as_deref()) {
-                            (Some(col), Some(res_id)) => {
-                                db.conn().execute(
-                                &format!(
-                                    "INSERT INTO availability_rule \
-                                     (office_id, {}, weekday, start_time, end_time, effective_from, effective_to, repeat_weeks) \
-                                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-                                    col.name()
-                                ),
-                                params![
-                                    office_id,
-                                    res_id,
-                                    weekday,
-                                    row.start_local,
-                                    row.end_local,
-                                    effective_from,
-                                    row.effective_to,
-                                    repeat_weeks,
-                                ],
-                            )?;
-                                commands::audit_success(
-                                    db,
-                                    request,
-                                    IMPORT_AVAILABILITY,
-                                    table,
-                                    res_id,
-                                    None,
-                                    command,
-                                )?;
-                            }
-                            _ => {
-                                db.conn().execute(
-                                "INSERT INTO availability_rule \
-                                 (office_id, weekday, start_time, end_time, effective_from, effective_to, repeat_weeks) \
-                                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                                params![
-                                    office_id,
-                                    weekday,
-                                    row.start_local,
-                                    row.end_local,
-                                    effective_from,
-                                    row.effective_to,
-                                    repeat_weeks,
-                                ],
-                            )?;
-                                commands::audit_success(
-                                    db,
-                                    request,
-                                    IMPORT_AVAILABILITY,
-                                    "office",
-                                    office_id,
-                                    None,
-                                    command,
-                                )?;
-                            }
-                        }
-                        summary.add(keys::AVAILABILITY_RULES, 1);
+                        import_working_hours_rule(&mut ctx, office_id, row, &row_label)?
                     }
                     "blockout" => {
-                        let Some(operatory_src) = row.operatory_source_id.as_deref() else {
-                            continue;
-                        };
-                        let Some(operatory_id) = lookup_external_id(
-                            db,
-                            &organization.source_system,
-                            ENTITY_OPERATORY,
-                            operatory_src,
-                        )?
-                        else {
-                            summary.add(keys::AVAILABILITY_SKIPPED, 1);
-                            exceptions.push(ImportException {
-                                category: "availability".to_string(),
-                                source_table: AVAILABILITY_RULES_FILE.to_string(),
-                                source_id: row_label,
-                                reason: format!("unmapped operatory_source_id {operatory_src}"),
-                            });
-                            continue;
-                        };
-                        let Some(date_raw) = row.date.as_deref() else {
-                            continue;
-                        };
-                        let Ok(date) =
-                            parse_iso_date(AVAILABILITY_RULES_FILE, None, "date", date_raw)
-                        else {
-                            continue;
-                        };
-                        let Ok(start_t) = parse_iso_time(
-                            AVAILABILITY_RULES_FILE,
-                            None,
-                            "start_local",
-                            &row.start_local,
-                        ) else {
-                            continue;
-                        };
-                        let Ok(end_t) = parse_iso_time(
-                            AVAILABILITY_RULES_FILE,
-                            None,
-                            "end_local",
-                            &row.end_local,
-                        ) else {
-                            continue;
-                        };
-                        let zone = zones.of(db, office_id)?;
-                        let starts = resolve_wall_time(zone, date.and_time(start_t));
-                        let ends = resolve_wall_time(zone, date.and_time(end_t));
-                        let (Some(starts), Some(ends)) = (starts, ends) else {
-                            summary.add(keys::AVAILABILITY_SKIPPED, 1);
-                            exceptions.push(ImportException {
-                                category: "availability".to_string(),
-                                source_table: AVAILABILITY_RULES_FILE.to_string(),
-                                source_id: row_label,
-                                reason: "unresolvable blockout wall time".to_string(),
-                            });
-                            continue;
-                        };
-                        if starts >= ends {
-                            summary.add(keys::AVAILABILITY_SKIPPED, 1);
-                            exceptions.push(ImportException {
-                                category: "availability".to_string(),
-                                source_table: AVAILABILITY_RULES_FILE.to_string(),
-                                source_id: row_label,
-                                reason:
-                                    "blockout ends before or at start after timezone resolution"
-                                        .to_string(),
-                            });
-                            continue;
-                        }
-                        insert_reservation(
-                            db,
-                            command.id(),
-                            &organization.source_system,
-                            None,
-                            office_id,
-                            ReservationRole::Operatory,
-                            &operatory_id,
-                            starts.naive_utc(),
-                            ends.naive_utc(),
-                            false,
-                        )?;
-                        commands::audit_success(
-                            db,
-                            request,
-                            IMPORT_AVAILABILITY,
-                            "operatory",
-                            &operatory_id,
-                            None,
-                            command,
-                        )?;
-                        summary.add(keys::AVAILABILITY_BLOCKOUTS, 1);
+                        import_blockout_rule(&mut ctx, &mut zones, office_id, row, &row_label)?;
                     }
                     _ => {}
                 }
@@ -484,6 +290,154 @@ pub fn import_bundle_availability(
     Ok(summary)
 }
 
+fn import_working_hours_rule(
+    ctx: &mut BatchCtx<'_>,
+    office_id: &str,
+    row: &AvailabilityRuleRow,
+    row_label: &str,
+) -> rusqlite::Result<()> {
+    let target = match (
+        row.provider_source_id.as_deref(),
+        row.operatory_source_id.as_deref(),
+    ) {
+        (Some(provider_src), None) => {
+            let Some(provider_id) = ctx.require_unmapped(
+                row_label,
+                ENTITY_PROVIDER,
+                provider_src,
+                "provider_source_id",
+            )?
+            else {
+                return Ok(());
+            };
+            Some((AvailabilityColumn::Provider, provider_id, "provider"))
+        }
+        (None, Some(operatory_src)) => {
+            let Some(operatory_id) = ctx.require_unmapped(
+                row_label,
+                ENTITY_OPERATORY,
+                operatory_src,
+                "operatory_source_id",
+            )?
+            else {
+                return Ok(());
+            };
+            Some((AvailabilityColumn::Operatory, operatory_id, "operatory"))
+        }
+        (None, None) => None,
+        (Some(_), Some(_)) => return Ok(()),
+    };
+    let weekday = row.weekday.unwrap_or(0);
+    let repeat_weeks = row.repeat_weeks.unwrap_or(1);
+    let effective_from = row.effective_from.as_deref().unwrap_or("0001-01-01");
+    match target {
+        Some((col, res_id, table)) => {
+            ctx.db.conn().execute(
+                &format!(
+                    "INSERT INTO availability_rule \
+                     (office_id, {}, weekday, start_time, end_time, effective_from, effective_to, repeat_weeks) \
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                    col.name()
+                ),
+                params![
+                    office_id,
+                    res_id,
+                    weekday,
+                    row.start_local,
+                    row.end_local,
+                    effective_from,
+                    row.effective_to,
+                    repeat_weeks,
+                ],
+            )?;
+            ctx.finish_row(None, table, &res_id, None)
+        }
+        None => {
+            ctx.db.conn().execute(
+                "INSERT INTO availability_rule \
+                 (office_id, weekday, start_time, end_time, effective_from, effective_to, repeat_weeks) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![
+                    office_id,
+                    weekday,
+                    row.start_local,
+                    row.end_local,
+                    effective_from,
+                    row.effective_to,
+                    repeat_weeks,
+                ],
+            )?;
+            ctx.finish_row(None, "office", office_id, None)
+        }
+    }
+}
+
+fn import_blockout_rule(
+    ctx: &mut BatchCtx<'_>,
+    zones: &mut OfficeZones,
+    office_id: &str,
+    row: &AvailabilityRuleRow,
+    row_label: &str,
+) -> Result<(), CommandError> {
+    let Some(operatory_src) = row.operatory_source_id.as_deref() else {
+        return Ok(());
+    };
+    let Some(operatory_id) = ctx.require_unmapped(
+        row_label,
+        ENTITY_OPERATORY,
+        operatory_src,
+        "operatory_source_id",
+    )?
+    else {
+        return Ok(());
+    };
+    let Some(date_raw) = row.date.as_deref() else {
+        return Ok(());
+    };
+    let (Ok(date), Ok(start_t), Ok(end_t)) = (
+        parse_iso_date(AVAILABILITY_RULES_FILE, None, "date", date_raw),
+        parse_iso_time(
+            AVAILABILITY_RULES_FILE,
+            None,
+            "start_local",
+            &row.start_local,
+        ),
+        parse_iso_time(AVAILABILITY_RULES_FILE, None, "end_local", &row.end_local),
+    ) else {
+        return Ok(());
+    };
+    let zone = zones.of(ctx.db, office_id)?;
+    let (Some(starts), Some(ends)) = (
+        resolve_wall_time(zone, date.and_time(start_t)),
+        resolve_wall_time(zone, date.and_time(end_t)),
+    ) else {
+        ctx.skip(row_label, "unresolvable blockout wall time");
+        return Ok(());
+    };
+    if starts >= ends {
+        ctx.skip(
+            row_label,
+            "blockout ends before or at start after timezone resolution",
+        );
+        return Ok(());
+    }
+    insert_reservation(
+        ctx.db,
+        ctx.command.id(),
+        &ctx.org.source_system,
+        None,
+        office_id,
+        ReservationRole::Operatory,
+        &operatory_id,
+        starts.naive_utc(),
+        ends.naive_utc(),
+        false,
+    )?;
+    ctx.audit("operatory", &operatory_id, None)?;
+    ctx.summary.add(keys::AVAILABILITY_BLOCKOUTS, 1);
+    Ok(())
+}
+
 pub fn import_bundle_appointments(
     db: &Db,
     request: &CommandRequest,
@@ -491,6 +445,13 @@ pub fn import_bundle_appointments(
     appointments: &[AppointmentRow],
     exceptions: &mut Vec<ImportException>,
 ) -> Result<Summary, CommandError> {
+    const SPEC: BatchSpec = BatchSpec {
+        operation: IMPORT_APPOINTMENTS,
+        category: "appointment",
+        source_table: APPOINTMENTS_FILE,
+        skipped_key: keys::APPOINTMENTS_SKIPPED,
+        imported_key: keys::APPOINTMENTS,
+    };
     let mut summary = Summary::default();
     commands::run_refusable(
         db,
@@ -500,289 +461,287 @@ pub fn import_bundle_appointments(
         None,
         |db, command| -> Result<String, CommandError> {
             let mut zones = OfficeZones::new();
+            let mut ctx = BatchCtx::new(
+                db,
+                request,
+                command,
+                organization,
+                &mut summary,
+                exceptions,
+                SPEC,
+            );
             for row in appointments {
-                if external_id_exists(
-                    db,
-                    &organization.source_system,
-                    ENTITY_APPOINTMENT,
-                    &row.source_id,
-                )? {
-                    summary.add(keys::APPOINTMENTS_SKIPPED, 1);
-                    exceptions.push(ImportException {
-                        category: "appointment".to_string(),
-                        source_table: APPOINTMENTS_FILE.to_string(),
-                        source_id: row.source_id.clone(),
-                        reason: "duplicate appointment source_id skipped".to_string(),
-                    });
-                    continue;
-                }
-                let Some((patient_id, chart_id)) =
-                    lookup_patient_chart(db, &organization.source_system, &row.patient_source_id)?
-                else {
-                    summary.add(keys::APPOINTMENTS_SKIPPED, 1);
-                    exceptions.push(ImportException {
-                        category: "appointment".to_string(),
-                        source_table: APPOINTMENTS_FILE.to_string(),
-                        source_id: row.source_id.clone(),
-                        reason: format!("patient {} not imported", row.patient_source_id),
-                    });
-                    continue;
-                };
-                let Some(office_id) = organization.office_id(&row.office_source_id) else {
-                    summary.add(keys::APPOINTMENTS_SKIPPED, 1);
-                    exceptions.push(ImportException {
-                        category: "appointment".to_string(),
-                        source_table: APPOINTMENTS_FILE.to_string(),
-                        source_id: row.source_id.clone(),
-                        reason: format!("unmapped office_source_id {}", row.office_source_id),
-                    });
-                    continue;
-                };
-                let operatory_id = match &row.operatory_source_id {
-                    Some(op_src) => match lookup_external_id(
-                        db,
-                        &organization.source_system,
-                        ENTITY_OPERATORY,
-                        op_src,
-                    )? {
-                        Some(id) => Some(id),
-                        None => {
-                            summary.add(keys::APPOINTMENTS_SKIPPED, 1);
-                            exceptions.push(ImportException {
-                                category: "appointment".to_string(),
-                                source_table: APPOINTMENTS_FILE.to_string(),
-                                source_id: row.source_id.clone(),
-                                reason: format!("unmapped operatory_source_id {op_src}"),
-                            });
-                            continue;
-                        }
-                    },
-                    None => None,
-                };
-                let appointment_type_id = match &row.appointment_type_source_id {
-                    Some(type_src) => lookup_external_id(
-                        db,
-                        &organization.source_system,
-                        ENTITY_APPOINTMENT_TYPE,
-                        type_src,
-                    )?,
-                    None => None,
-                };
-                let folded = match fold_bundle_events(&row.events) {
-                    Ok(state) => state,
-                    Err(reason) => {
-                        summary.add(keys::APPOINTMENTS_SKIPPED, 1);
-                        exceptions.push(ImportException {
-                            category: "appointment".to_string(),
-                            source_table: APPOINTMENTS_FILE.to_string(),
-                            source_id: row.source_id.clone(),
-                            reason,
-                        });
-                        continue;
-                    }
-                };
-                if folded.status.as_str() != row.status
-                    || folded.confirmation.as_str() != row.confirmation
-                    || flow_column(folded.flow) != row.flow
-                {
-                    summary.add(keys::APPOINTMENTS_SKIPPED, 1);
-                    exceptions.push(ImportException {
-                        category: "appointment".to_string(),
-                        source_table: APPOINTMENTS_FILE.to_string(),
-                        source_id: row.source_id.clone(),
-                        reason: format!(
-                            "folded state ({}, {}, {}) disagrees with declared ({}, {}, {})",
-                            folded.status.as_str(),
-                            folded.confirmation.as_str(),
-                            flow_column(folded.flow),
-                            row.status,
-                            row.confirmation,
-                            row.flow
-                        ),
-                    });
-                    continue;
-                }
-                let released = row.status == "cancelled";
-                if !released
-                    && let (Some(type_id), Some(op_id)) =
-                        (appointment_type_id.as_deref(), operatory_id.as_deref())
-                    && !operatory_capable_for_type(db, type_id, op_id)?
-                {
-                    summary.add(keys::APPOINTMENTS_SKIPPED, 1);
-                    exceptions.push(ImportException {
-                        category: "appointment".to_string(),
-                        source_table: APPOINTMENTS_FILE.to_string(),
-                        source_id: row.source_id.clone(),
-                        reason: "appointment operatory not capable for its appointment_type"
-                            .to_string(),
-                    });
-                    continue;
-                }
-                let zone = zones.of(db, office_id)?;
-                let Ok(starts_wall) = parse_iso_local_datetime(
-                    APPOINTMENTS_FILE,
-                    None,
-                    "starts_local",
-                    &row.starts_local,
-                ) else {
-                    continue;
-                };
-                let ends_wall = starts_wall + Duration::minutes(row.duration_minutes);
-                let (Some(starts_dt), Some(ends_dt)) = (
-                    resolve_wall_time(zone, starts_wall),
-                    resolve_wall_time(zone, ends_wall),
-                ) else {
-                    summary.add(keys::APPOINTMENTS_SKIPPED, 1);
-                    exceptions.push(ImportException {
-                        category: "appointment".to_string(),
-                        source_table: APPOINTMENTS_FILE.to_string(),
-                        source_id: row.source_id.clone(),
-                        reason: "unresolvable appointment wall time".to_string(),
-                    });
-                    continue;
-                };
-                if starts_dt >= ends_dt {
-                    summary.add(keys::APPOINTMENTS_SKIPPED, 1);
-                    exceptions.push(ImportException {
-                        category: "appointment".to_string(),
-                        source_table: APPOINTMENTS_FILE.to_string(),
-                        source_id: row.source_id.clone(),
-                        reason: "appointment ends before or at start after timezone resolution"
-                            .to_string(),
-                    });
-                    continue;
-                }
-
-                let appointment_id = new_ulid(db)?;
-                db.conn().execute(
-                "INSERT INTO appointment \
-                 (id, chart_id, office_id, starts_local, ends_local, tz_id, tzdata_version, \
-                  start_utc_offset, end_utc_offset, status, confirmation, flow, appointment_type_id, source) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
-                params![
-                    appointment_id,
-                    chart_id,
-                    office_id,
-                    local_datetime_text(starts_dt.naive_local()),
-                    local_datetime_text(ends_dt.naive_local()),
-                    zone.name(),
-                    chrono_tz::IANA_TZDB_VERSION,
-                    local_time::format_utc_offset(starts_dt.offset().fix()),
-                    local_time::format_utc_offset(ends_dt.offset().fix()),
-                    folded.status.as_str(),
-                    folded.confirmation.as_str(),
-                    flow_column(folded.flow),
-                    appointment_type_id,
-                    organization.source_system,
-                ],
-            )?;
-                for event in &row.events {
-                    if let Ok(occurred_utc) = parse_utc_timestamp(
-                        APPOINTMENTS_FILE,
-                        None,
-                        "occurred_at",
-                        &event.occurred_at,
-                    ) {
-                        schedule::insert_event_at(
-                            db,
-                            &appointment_id,
-                            &event.event_type,
-                            occurred_utc.naive_utc(),
-                            request.user_id,
-                            command.id(),
-                        )?;
-                    }
-                }
-                if let Some(op_id) = operatory_id.as_deref() {
-                    insert_reservation(
-                        db,
-                        command.id(),
-                        &organization.source_system,
-                        Some(&appointment_id),
-                        office_id,
-                        ReservationRole::Operatory,
-                        op_id,
-                        starts_dt.naive_utc(),
-                        ends_dt.naive_utc(),
-                        released,
-                    )?;
-                }
-                insert_reservation(
-                    db,
-                    command.id(),
-                    &organization.source_system,
-                    Some(&appointment_id),
-                    office_id,
-                    ReservationRole::Patient,
-                    &patient_id,
-                    starts_dt.naive_utc(),
-                    ends_dt.naive_utc(),
-                    released,
-                )?;
-                for segment in &row.provider_segments {
-                    let Some(provider_id) = lookup_external_id(
-                        db,
-                        &organization.source_system,
-                        ENTITY_PROVIDER,
-                        &segment.provider_source_id,
-                    )?
-                    else {
-                        exceptions.push(ImportException {
-                            category: "appointment".to_string(),
-                            source_table: APPOINTMENTS_FILE.to_string(),
-                            source_id: row.source_id.clone(),
-                            reason: format!(
-                                "unmapped provider_source_id {} in provider_segments",
-                                segment.provider_source_id
-                            ),
-                        });
-                        continue;
-                    };
-                    let seg_role = if segment.role == "hygienist" {
-                        ReservationRole::Hygienist
-                    } else {
-                        ReservationRole::Dentist
-                    };
-                    let seg_start =
-                        starts_dt.naive_utc() + Duration::minutes(segment.offset_minutes);
-                    let seg_end = seg_start + Duration::minutes(segment.duration_minutes);
-                    if seg_start < seg_end {
-                        insert_reservation(
-                            db,
-                            command.id(),
-                            &organization.source_system,
-                            Some(&appointment_id),
-                            office_id,
-                            seg_role,
-                            &provider_id,
-                            seg_start,
-                            seg_end,
-                            released,
-                        )?;
-                    }
-                }
-                imports::record_external_identifier(
-                    db,
-                    &organization.source_system,
-                    ENTITY_APPOINTMENT,
-                    &row.source_id,
-                    &appointment_id,
-                )?;
-                commands::audit_success(
-                    db,
-                    request,
-                    IMPORT_APPOINTMENTS,
-                    "appointment",
-                    &appointment_id,
-                    Some(&patient_id),
-                    command,
-                )?;
-                summary.add(keys::APPOINTMENTS, 1);
+                import_one_appointment(&mut ctx, &mut zones, row)?;
             }
             Ok(format!("{} appointments", appointments.len()))
         },
     )?;
     Ok(summary)
+}
+
+fn import_one_appointment(
+    ctx: &mut BatchCtx<'_>,
+    zones: &mut OfficeZones,
+    row: &AppointmentRow,
+) -> Result<(), CommandError> {
+    if ctx.skip_if_duplicate(ENTITY_APPOINTMENT, &row.source_id, "appointment")? {
+        return Ok(());
+    }
+    let Some((patient_id, chart_id)) =
+        ctx.require_patient_chart(&row.source_id, &row.patient_source_id)?
+    else {
+        return Ok(());
+    };
+    let Some(office_id) =
+        ctx.require_office(&row.source_id, "office_source_id", &row.office_source_id)
+    else {
+        return Ok(());
+    };
+    let operatory_id = match row.operatory_source_id.as_deref() {
+        Some(op_src) => {
+            let Some(id) = ctx.require_unmapped(
+                &row.source_id,
+                ENTITY_OPERATORY,
+                op_src,
+                "operatory_source_id",
+            )?
+            else {
+                return Ok(());
+            };
+            Some(id)
+        }
+        None => None,
+    };
+    let appointment_type_id = ctx.optional_ref(
+        ENTITY_APPOINTMENT_TYPE,
+        row.appointment_type_source_id.as_deref(),
+    )?;
+    let Some(folded) = resolve_folded_state(ctx, row) else {
+        return Ok(());
+    };
+    let released = row.status == "cancelled";
+    if !released
+        && let (Some(type_id), Some(op_id)) =
+            (appointment_type_id.as_deref(), operatory_id.as_deref())
+        && !operatory_capable_for_type(ctx.db, type_id, op_id)?
+    {
+        ctx.skip(
+            &row.source_id,
+            "appointment operatory not capable for its appointment_type",
+        );
+        return Ok(());
+    }
+    let Some(window) = resolve_appointment_window(ctx, zones, office_id, row)? else {
+        return Ok(());
+    };
+    let (zone, starts_dt, ends_dt) = (window.zone, window.starts_dt, window.ends_dt);
+
+    let appointment_id = new_ulid(ctx.db)?;
+    ctx.db.conn().execute(
+        "INSERT INTO appointment \
+         (id, chart_id, office_id, starts_local, ends_local, tz_id, tzdata_version, \
+          start_utc_offset, end_utc_offset, status, confirmation, flow, appointment_type_id, source) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+        params![
+            appointment_id,
+            chart_id,
+            office_id,
+            local_datetime_text(starts_dt.naive_local()),
+            local_datetime_text(ends_dt.naive_local()),
+            zone.name(),
+            chrono_tz::IANA_TZDB_VERSION,
+            local_time::format_utc_offset(starts_dt.offset().fix()),
+            local_time::format_utc_offset(ends_dt.offset().fix()),
+            folded.status.as_str(),
+            folded.confirmation.as_str(),
+            flow_column(folded.flow),
+            appointment_type_id,
+            ctx.org.source_system,
+        ],
+    )?;
+    insert_appointment_events(ctx, &appointment_id, &row.events)?;
+    if let Some(op_id) = operatory_id.as_deref() {
+        insert_reservation(
+            ctx.db,
+            ctx.command.id(),
+            &ctx.org.source_system,
+            Some(&appointment_id),
+            office_id,
+            ReservationRole::Operatory,
+            op_id,
+            starts_dt.naive_utc(),
+            ends_dt.naive_utc(),
+            released,
+        )?;
+    }
+    insert_reservation(
+        ctx.db,
+        ctx.command.id(),
+        &ctx.org.source_system,
+        Some(&appointment_id),
+        office_id,
+        ReservationRole::Patient,
+        &patient_id,
+        starts_dt.naive_utc(),
+        ends_dt.naive_utc(),
+        released,
+    )?;
+    insert_appointment_provider_segments(
+        ctx,
+        &appointment_id,
+        office_id,
+        starts_dt.naive_utc(),
+        released,
+        row,
+    )?;
+    ctx.finish_row(
+        Some((ENTITY_APPOINTMENT, &row.source_id)),
+        "appointment",
+        &appointment_id,
+        Some(&patient_id),
+    )?;
+    Ok(())
+}
+
+fn resolve_folded_state(ctx: &mut BatchCtx<'_>, row: &AppointmentRow) -> Option<VisitState> {
+    let folded = match fold_bundle_events(&row.events) {
+        Ok(state) => state,
+        Err(reason) => {
+            ctx.skip(&row.source_id, reason);
+            return None;
+        }
+    };
+    if folded.status.as_str() != row.status
+        || folded.confirmation.as_str() != row.confirmation
+        || flow_column(folded.flow) != row.flow
+    {
+        ctx.skip(
+            &row.source_id,
+            format!(
+                "folded state ({}, {}, {}) disagrees with declared ({}, {}, {})",
+                folded.status.as_str(),
+                folded.confirmation.as_str(),
+                flow_column(folded.flow),
+                row.status,
+                row.confirmation,
+                row.flow
+            ),
+        );
+        return None;
+    }
+    Some(folded)
+}
+
+struct AppointmentWindow {
+    zone: Tz,
+    starts_dt: DateTime<Tz>,
+    ends_dt: DateTime<Tz>,
+}
+
+fn resolve_appointment_window(
+    ctx: &mut BatchCtx<'_>,
+    zones: &mut OfficeZones,
+    office_id: &str,
+    row: &AppointmentRow,
+) -> Result<Option<AppointmentWindow>, CommandError> {
+    let zone = zones.of(ctx.db, office_id)?;
+    let Ok(starts_wall) =
+        parse_iso_local_datetime(APPOINTMENTS_FILE, None, "starts_local", &row.starts_local)
+    else {
+        return Ok(None);
+    };
+    let ends_wall = starts_wall + Duration::minutes(row.duration_minutes);
+    let (Some(starts_dt), Some(ends_dt)) = (
+        resolve_wall_time(zone, starts_wall),
+        resolve_wall_time(zone, ends_wall),
+    ) else {
+        ctx.skip(&row.source_id, "unresolvable appointment wall time");
+        return Ok(None);
+    };
+    if starts_dt >= ends_dt {
+        ctx.skip(
+            &row.source_id,
+            "appointment ends before or at start after timezone resolution",
+        );
+        return Ok(None);
+    }
+    Ok(Some(AppointmentWindow {
+        zone,
+        starts_dt,
+        ends_dt,
+    }))
+}
+
+fn insert_appointment_events(
+    ctx: &BatchCtx<'_>,
+    appointment_id: &str,
+    events: &[AppointmentEventRow],
+) -> rusqlite::Result<()> {
+    for event in events {
+        if let Ok(occurred_utc) =
+            parse_utc_timestamp(APPOINTMENTS_FILE, None, "occurred_at", &event.occurred_at)
+        {
+            schedule::insert_event_at(
+                ctx.db,
+                appointment_id,
+                &event.event_type,
+                occurred_utc.naive_utc(),
+                ctx.request.user_id,
+                ctx.command.id(),
+            )?;
+        }
+    }
+    Ok(())
+}
+
+fn insert_appointment_provider_segments(
+    ctx: &mut BatchCtx<'_>,
+    appointment_id: &str,
+    office_id: &str,
+    starts_utc: NaiveDateTime,
+    released: bool,
+    row: &AppointmentRow,
+) -> rusqlite::Result<()> {
+    for segment in &row.provider_segments {
+        let Some(provider_id) = lookup_external_id(
+            ctx.db,
+            &ctx.org.source_system,
+            ENTITY_PROVIDER,
+            &segment.provider_source_id,
+        )?
+        else {
+            ctx.warn(
+                &row.source_id,
+                format!(
+                    "unmapped provider_source_id {} in provider_segments",
+                    segment.provider_source_id
+                ),
+            );
+            continue;
+        };
+        let seg_role = if segment.role == "hygienist" {
+            ReservationRole::Hygienist
+        } else {
+            ReservationRole::Dentist
+        };
+        let seg_start = starts_utc + Duration::minutes(segment.offset_minutes);
+        let seg_end = seg_start + Duration::minutes(segment.duration_minutes);
+        if seg_start < seg_end {
+            insert_reservation(
+                ctx.db,
+                ctx.command.id(),
+                &ctx.org.source_system,
+                Some(appointment_id),
+                office_id,
+                seg_role,
+                &provider_id,
+                seg_start,
+                seg_end,
+                released,
+            )?;
+        }
+    }
+    Ok(())
 }
 
 fn fold_bundle_events(events: &[AppointmentEventRow]) -> Result<VisitState, String> {
@@ -844,27 +803,6 @@ fn operatory_capable_for_type(
         )
         .optional()?;
     Ok(capable.is_some())
-}
-
-fn lookup_patient_chart(
-    db: &Db,
-    source: &str,
-    patient_source_id: &str,
-) -> rusqlite::Result<Option<(String, String)>> {
-    db.conn()
-        .prepare_cached(
-            "SELECT chart.patient_id, chart.id \
-             FROM external_identifier \
-             JOIN chart ON chart.patient_id = external_identifier.target_id AND chart.role = 'office' \
-             WHERE external_identifier.source = ?1 \
-               AND external_identifier.entity_type = ?2 \
-               AND external_identifier.raw_value = ?3",
-        )?
-        .query_row(
-            params![source, ENTITY_PATIENT, patient_source_id],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .optional()
 }
 
 fn resolve_wall_time(zone: Tz, wall: NaiveDateTime) -> Option<DateTime<Tz>> {

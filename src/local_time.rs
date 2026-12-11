@@ -43,11 +43,7 @@ pub enum ZoneError {
     Database(rusqlite::Error),
 }
 
-impl From<rusqlite::Error> for ZoneError {
-    fn from(failure: rusqlite::Error) -> Self {
-        ZoneError::Database(failure)
-    }
-}
+crate::commands::command_error_impl!(db: ZoneError);
 
 #[derive(Debug)]
 pub enum LocalTimeError {
@@ -62,11 +58,7 @@ pub enum LocalTimeError {
     EndNotAfterStart,
 }
 
-impl From<ZoneError> for LocalTimeError {
-    fn from(failure: ZoneError) -> Self {
-        LocalTimeError::Zone(failure)
-    }
-}
+crate::commands::command_error_impl!(zone_wrap: LocalTimeError);
 
 impl From<ZoneError> for rusqlite::Error {
     fn from(failure: ZoneError) -> Self {

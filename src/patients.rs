@@ -31,7 +31,6 @@ const CREATE_PERSON: &str = "create_person";
 const CREATE_PATIENT: &str = "create_patient";
 const SET_RESPONSIBLE_PARTY: &str = "set_responsible_party";
 const SET_PERSON_DETAILS: &str = "set_person_details";
-const SET_PERSON_SEX: &str = "set_person_sex";
 const RECORD_PERSON_DECEASED: &str = "record_person_deceased";
 const ADD_CONTACT_POINT: &str = "add_contact_point";
 const END_CONTACT_POINT: &str = "end_contact_point";
@@ -40,7 +39,6 @@ const SET_PROVIDER_OF_RECORD: &str = "set_provider_of_record";
 const SET_TREATMENT_FOLLOW_UP_OWNER: &str = "set_treatment_follow_up_owner";
 const SET_RECALL_PLAN: &str = "set_recall_plan";
 const PERSON_DETAIL_FIELDS: [&str; 4] = ["preferred_name", "sex", "language", "interpreter_needed"];
-const SEX_FIELD: &str = "sex";
 const DECEASED_ON_FIELD: &str = "deceased_on";
 const EFFECTIVE_TO_FIELD: &str = "effective_to";
 const RECALL_PLAN_FIELDS: [&str; 3] = ["recall_interval_months", "recall_kind", "recall_from"];
@@ -121,49 +119,6 @@ impl Sex {
             "other" => Some(Sex::Other),
             _ => None,
         }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PersonSex {
-    Female,
-    Male,
-    Other,
-    Unknown,
-}
-
-impl PersonSex {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            PersonSex::Female => "F",
-            PersonSex::Male => "M",
-            PersonSex::Other => "X",
-            PersonSex::Unknown => "U",
-        }
-    }
-
-    pub(crate) fn parse(text: &str) -> Option<Self> {
-        match text {
-            "F" => Some(PersonSex::Female),
-            "M" => Some(PersonSex::Male),
-            "X" => Some(PersonSex::Other),
-            "U" => Some(PersonSex::Unknown),
-            _ => None,
-        }
-    }
-}
-
-impl ToSql for PersonSex {
-    fn to_sql(&self) -> rusqlite::Result<ToSqlOutput<'_>> {
-        Ok(self.as_str().into())
-    }
-}
-
-impl FromSql for PersonSex {
-    fn column_result(value: ValueRef<'_>) -> FromSqlResult<Self> {
-        value
-            .as_str()
-            .and_then(|text| Self::parse(text).ok_or(FromSqlError::InvalidType))
     }
 }
 
@@ -351,20 +306,7 @@ pub enum PersonError {
     Database(rusqlite::Error),
 }
 
-impl From<rusqlite::Error> for PersonError {
-    fn from(failure: rusqlite::Error) -> Self {
-        PersonError::Database(failure)
-    }
-}
-
-impl From<PersonError> for CommandError {
-    fn from(failure: PersonError) -> Self {
-        match failure {
-            PersonError::Database(failure) => CommandError::Database(failure),
-            other => CommandError::Person(other),
-        }
-    }
-}
+crate::commands::command_error_impl!(PersonError => Person);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PersonQuery<'a> {
@@ -1553,7 +1495,6 @@ pub(crate) fn active_patients_for_guarantor(
 
 struct ActivePersonRecord {
     birth_date: Option<NaiveDate>,
-    sex: Option<String>,
     deceased_on: Option<String>,
 }
 
@@ -1561,16 +1502,15 @@ fn active_person_record(db: &Db, person_id: &str) -> Result<ActivePersonRecord, 
     let (record, state) = db
         .conn()
         .query_row(
-            "SELECT birth_date, sex, deceased_on, record_state FROM person WHERE id = ?1",
+            "SELECT birth_date, deceased_on, record_state FROM person WHERE id = ?1",
             [person_id],
             |row| {
                 Ok((
                     ActivePersonRecord {
                         birth_date: row.get::<_, Option<SqlDate>>(0)?.map(|date| date.0),
-                        sex: row.get(1)?,
-                        deceased_on: row.get(2)?,
+                        deceased_on: row.get(1)?,
                     },
-                    row.get::<_, String>(3)?,
+                    row.get::<_, String>(2)?,
                 ))
             },
         )
@@ -1603,54 +1543,6 @@ fn patient_of_contact_point(db: &Db, contact_point_id: &str) -> rusqlite::Result
             |row| row.get(0),
         )
         .optional()
-}
-
-pub fn set_person_sex(
-    db: &Db,
-    request: &CommandRequest,
-    person_id: &str,
-    sex: Option<PersonSex>,
-) -> Result<String, CommandError> {
-    let patient_id = patient_of_person(db, person_id)?;
-    commands::run_refusable(
-        db,
-        SET_PERSON_SEX,
-        request,
-        EDIT,
-        patient_id.as_deref(),
-        |db, command_id| write_person_sex(db, request, person_id, sex, command_id),
-    )
-}
-
-fn write_person_sex(
-    db: &Db,
-    request: &CommandRequest,
-    person_id: &str,
-    sex: Option<PersonSex>,
-    command_id: &str,
-) -> Result<String, PersonError> {
-    let record = active_person_record(db, person_id)?;
-    let next_sex = sex.map(PersonSex::as_str);
-    db.conn().execute(
-        "UPDATE person SET sex = ?2 WHERE id = ?1",
-        params![person_id, next_sex],
-    )?;
-    commands::record_changes(
-        db,
-        command_id,
-        &[Change::of(SEX_FIELD, record.sex, next_sex)],
-    )?;
-    let patient_id = patient_of_person(db, person_id)?;
-    commands::audit_success(
-        db,
-        request,
-        SET_PERSON_SEX,
-        PERSON_TABLE,
-        person_id,
-        patient_id.as_deref(),
-        command_id,
-    )?;
-    Ok(person_id.to_string())
 }
 
 pub fn record_person_deceased(

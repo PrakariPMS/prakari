@@ -93,7 +93,7 @@ impl Grouping {
             Grouping::Lab => ("lab", "Lab"),
             Grouping::Month => ("month", "Month"),
         };
-        column(key, label, ColumnKind::Text, None, false)
+        Column::new(key, label, ColumnKind::Text, None, false)
     }
 
     fn key_and_label(self, case: &LoadedCase, invoiced_on: NaiveDate) -> (String, String) {
@@ -137,27 +137,17 @@ impl LoadedCase {
     }
 }
 
-fn column(key: &str, label: &str, kind: ColumnKind, basis: Option<&str>, phi: bool) -> Column {
-    Column {
-        key: key.to_string(),
-        label: label.to_string(),
-        kind,
-        basis: basis.map(str::to_string),
-        phi,
-    }
-}
-
 fn worklist_columns() -> Vec<Column> {
     vec![
-        column("patient", "Patient", ColumnKind::Text, None, true),
-        column("items", "Items", ColumnKind::Text, None, false),
-        column("lab", "Lab", ColumnKind::Text, None, false),
-        column("lab_phone", "Lab phone", ColumnKind::Text, None, false),
-        column("stage", "Stage", ColumnKind::Text, None, false),
-        column("since", "Since", ColumnKind::Date, None, false),
-        column("due", "Due", ColumnKind::Date, None, false),
-        column("lab_cost", "Lab cost", ColumnKind::Money, None, false),
-        column("why", "Why", ColumnKind::Text, None, false),
+        Column::new("patient", "Patient", ColumnKind::Text, None, true),
+        Column::new("items", "Items", ColumnKind::Text, None, false),
+        Column::new("lab", "Lab", ColumnKind::Text, None, false),
+        Column::new("lab_phone", "Lab phone", ColumnKind::Text, None, false),
+        Column::new("stage", "Stage", ColumnKind::Text, None, false),
+        Column::new("since", "Since", ColumnKind::Date, None, false),
+        Column::new("due", "Due", ColumnKind::Date, None, false),
+        Column::new("lab_cost", "Lab cost", ColumnKind::Money, None, false),
+        Column::new("why", "Why", ColumnKind::Text, None, false),
     ]
 }
 
@@ -405,8 +395,8 @@ fn grouped_report(
         }],
         columns: vec![
             grouping.column(),
-            column("cases", "Cases", ColumnKind::Count, None, false),
-            column(
+            Column::new("cases", "Cases", ColumnKind::Count, None, false),
+            Column::new(
                 "lab_cost",
                 "Lab cost",
                 ColumnKind::Money,

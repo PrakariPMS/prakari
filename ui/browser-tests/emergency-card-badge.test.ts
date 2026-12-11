@@ -104,7 +104,7 @@ async function reloadBook(): Promise<void> {
 
 async function waitForViewportWidth(expected: number): Promise<void> {
   await page.setViewport(expected, 900);
-  await page.run(['wait', '--fn', `window.innerWidth === ${expected}`]);
+  await page.waitForFunction(`window.innerWidth === ${expected}`);
 }
 
 function assertCleanFit(label: string, m: CardMeasurement, expectedChipPattern: RegExp): void {

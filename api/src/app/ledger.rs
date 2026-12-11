@@ -1,10 +1,9 @@
-use axum::extract::rejection::JsonRejection;
+use axum::Json;
 use axum::extract::{Path, State};
 use axum::routing::{get, post};
-use axum::{Json, Router};
 use prakari::charges::{self, ChargeError};
 use prakari::close::CloseError;
-use prakari::commands::{CommandError, CommandRequest, Reader};
+use prakari::commands::CommandError;
 use prakari::dates::{month_day_text, parse_date};
 use prakari::journal::{self, JournalError};
 use prakari::membership::{self, MembershipError};
@@ -15,7 +14,10 @@ use prakari::reports::DepositError;
 use super::claims::claim_refusal;
 use super::documents::document_refusal;
 use super::hours::hours_failure;
-use super::{ApiError, AppState, Authenticated, Params, dollars, payload_hash, refusal};
+use super::{
+    ApiError, ApiRoutes, AppState, Authenticated, IdempotencyMapping, Params, StrictJson, dollars,
+    map_common_command_error, refusal,
+};
 use crate::payload::{
     ApplyCreditRequest, ChargesPostedPayload, CloseBlockerPayload, CreditAppliedPayload,
     EndPaymentPlanRequest, EnrolMembershipRequest, EnrolledMembershipPayload,
@@ -33,10 +35,10 @@ struct FamilyStatementQuery {
     through: Option<String>,
 }
 
-pub(super) fn routes() -> Router<AppState> {
-    Router::new()
+pub(super) fn routes() -> ApiRoutes {
+    ApiRoutes::new()
         .route("/patients/{patient_id}/ledger", get(read_ledger))
-        .route(
+        .query_route(
             "/patients/{patient_id}/family-statement",
             get(read_family_statement),
         )
@@ -68,93 +70,25 @@ pub(super) fn routes() -> Router<AppState> {
 }
 
 pub(super) fn money_failure(failure: CommandError) -> ApiError {
-    match failure {
-        CommandError::SystemUser | CommandError::UnknownUser | CommandError::Deactivated => {
-            ApiError::Unauthenticated
-        }
-        CommandError::Forbidden {
-            permission: _permission,
-        } => ApiError::Forbidden,
-        CommandError::IdempotencyKeyReused {
-            stored_command_id: _stored_command_id,
-        } => refusal(
-            "idempotency_key_reused",
+    map_common_command_error(
+        failure,
+        IdempotencyMapping::Refused(
             "That request was already sent with different details. Start it again.",
         ),
-        CommandError::OfflineClockSkewExceeded {
-            office_pc_id,
-            skew_ms,
-            limit_ms,
-        } => ApiError::offline_clock_skew_exceeded(office_pc_id, skew_ms, limit_ms),
-        CommandError::OfflineClock(inner) => ApiError::internal(CommandError::OfflineClock(inner)),
-        CommandError::Claim(inner) => claim_refusal(inner),
-        CommandError::Charge(failure) => charge_refusal(failure),
-        CommandError::Adjustment(inner) => ApiError::internal(CommandError::Adjustment(inner)),
-        CommandError::Receipt(failure) => receipt_refusal(failure),
-        CommandError::RecordBundle(inner) => ApiError::internal(CommandError::RecordBundle(inner)),
-        CommandError::Journal(failure) => journal_refusal(failure),
-        CommandError::Deposit(failure) => deposit_refusal(failure),
-        CommandError::Close(failure) => close_refusal(failure),
-        CommandError::PaymentPlan(failure) => payment_plan_refusal(failure),
-        CommandError::Booking(inner) => ApiError::internal(CommandError::Booking(inner)),
-        CommandError::Clinical(inner) => ApiError::internal(CommandError::Clinical(inner)),
-        CommandError::Coverage(inner) => ApiError::internal(CommandError::Coverage(inner)),
-        CommandError::Registration(inner) => ApiError::internal(CommandError::Registration(inner)),
-        CommandError::Person(inner) => ApiError::internal(CommandError::Person(inner)),
-        CommandError::Referral(inner) => ApiError::internal(CommandError::Referral(inner)),
-        CommandError::Predetermination(inner) => {
-            ApiError::internal(CommandError::Predetermination(inner))
-        }
-        CommandError::Verification(inner) => ApiError::internal(CommandError::Verification(inner)),
-        CommandError::Accumulator(inner) => ApiError::internal(CommandError::Accumulator(inner)),
-        CommandError::Prescription(inner) => ApiError::internal(CommandError::Prescription(inner)),
-        CommandError::Document(inner) => document_refusal(inner),
-        CommandError::Form(inner) => ApiError::internal(CommandError::Form(inner)),
-        CommandError::Perio(inner) => ApiError::internal(CommandError::Perio(inner)),
-        CommandError::Import(inner) => ApiError::internal(CommandError::Import(inner)),
-        CommandError::Edition(inner) => ApiError::internal(CommandError::Edition(inner)),
-        CommandError::FeeCatalog(inner) => ApiError::internal(CommandError::FeeCatalog(inner)),
-        CommandError::GoodFaith(inner) => ApiError::internal(CommandError::GoodFaith(inner)),
-        CommandError::Membership(failure) => membership_refusal(failure),
-        CommandError::Messaging(inner) => ApiError::internal(CommandError::Messaging(inner)),
-        CommandError::Zone(inner) => ApiError::internal(CommandError::Zone(inner)),
-        CommandError::Credential(inner) => ApiError::internal(CommandError::Credential(inner)),
-        CommandError::Access(inner) => ApiError::internal(CommandError::Access(inner)),
-        CommandError::Setup(inner) => ApiError::internal(CommandError::Setup(inner)),
-        CommandError::Hours(inner) => hours_failure(CommandError::Hours(inner)),
-        CommandError::Breakglass(inner) => ApiError::internal(CommandError::Breakglass(inner)),
-        CommandError::SecondFactor(inner) => ApiError::internal(CommandError::SecondFactor(inner)),
-        CommandError::Session(inner) => ApiError::internal(CommandError::Session(inner)),
-        CommandError::WaitlistPolicy(inner) => {
-            ApiError::internal(CommandError::WaitlistPolicy(inner))
-        }
-        CommandError::OnlineIntake(inner) => ApiError::internal(CommandError::OnlineIntake(inner)),
-        CommandError::ApiClient(inner) => ApiError::internal(CommandError::ApiClient(inner)),
-        CommandError::ImagingBridge(inner) => {
-            ApiError::internal(CommandError::ImagingBridge(inner))
-        }
-        CommandError::Integration(inner) => ApiError::internal(CommandError::Integration(inner)),
-        CommandError::PracticePreference(inner) => {
-            ApiError::internal(CommandError::PracticePreference(inner))
-        }
-        CommandError::WebStaging(inner) => ApiError::internal(CommandError::WebStaging(inner)),
-        CommandError::RecallType(inner) => ApiError::internal(CommandError::RecallType(inner)),
-        CommandError::Reliability(inner) => ApiError::internal(CommandError::Reliability(inner)),
-        CommandError::PatientMerge(inner) => ApiError::internal(CommandError::PatientMerge(inner)),
-        CommandError::Task(inner) => ApiError::internal(CommandError::Task(inner)),
-        CommandError::Exception(inner) => ApiError::internal(CommandError::Exception(inner)),
-        CommandError::SavedWorklist(inner) => {
-            ApiError::internal(CommandError::SavedWorklist(inner))
-        }
-        CommandError::Workflow(inner) => ApiError::internal(CommandError::Workflow(inner)),
-        CommandError::WorklistBatch(inner) => {
-            ApiError::internal(CommandError::WorklistBatch(inner))
-        }
-        CommandError::Database(inner) => ApiError::internal(CommandError::Database(inner)),
-        CommandError::FailureNotAudited { failure, audit } => {
-            ApiError::internal(CommandError::FailureNotAudited { failure, audit })
-        }
-    }
+        |other| match other {
+            CommandError::Claim(inner) => claim_refusal(inner),
+            CommandError::Charge(failure) => charge_refusal(failure),
+            CommandError::Receipt(failure) => receipt_refusal(failure),
+            CommandError::Journal(failure) => journal_refusal(failure),
+            CommandError::Deposit(failure) => deposit_refusal(failure),
+            CommandError::Close(failure) => close_refusal(failure),
+            CommandError::PaymentPlan(failure) => payment_plan_refusal(failure),
+            CommandError::Document(inner) => document_refusal(inner),
+            CommandError::Membership(failure) => membership_refusal(failure),
+            CommandError::Hours(inner) => hours_failure(CommandError::Hours(inner)),
+            other => ApiError::internal(other),
+        },
+    )
 }
 
 pub(super) fn journal_refusal(failure: JournalError) -> ApiError {
@@ -257,9 +191,7 @@ fn deposit_refusal(failure: DepositError) -> ApiError {
 
 fn close_refusal(failure: CloseError) -> ApiError {
     match failure {
-        CloseError::Blocked(items) => ApiError::CloseBlocked {
-            blockers: CloseBlockerPayload::grouped(&items),
-        },
+        CloseError::Blocked(items) => ApiError::close_blocked(CloseBlockerPayload::grouped(&items)),
         CloseError::ReasonTooShort => refusal(
             "reason_too_short",
             "Enter a reason of at least 10 characters.",
@@ -510,15 +442,10 @@ async fn read_ledger(
     Path(patient_id): Path<String>,
 ) -> Result<Json<LedgerPayload>, ApiError> {
     let ledger = app
-        .store
-        .call(move |db| {
-            let reader = Reader {
-                user_id: &caller.user_id,
-            };
-            receipts::patient_ledger(db, &reader, &patient_id).map_err(money_failure)
+        .run_read(caller, move |db, reader| {
+            receipts::patient_ledger(db, reader, &patient_id).map_err(money_failure)
         })
-        .await
-        .map_err(ApiError::internal)??;
+        .await?;
     Ok(Json(LedgerPayload::from(ledger)))
 }
 
@@ -534,15 +461,10 @@ async fn read_family_statement(
         .map(|text| parse_date(text).ok_or(ApiError::InvalidDate))
         .transpose()?;
     let statement = app
-        .store
-        .call(move |db| {
-            let reader = Reader {
-                user_id: &caller.user_id,
-            };
-            receipts::family_statement(db, &reader, &patient_id, through).map_err(money_failure)
+        .run_read(caller, move |db, reader| {
+            receipts::family_statement(db, reader, &patient_id, through).map_err(money_failure)
         })
-        .await
-        .map_err(ApiError::internal)??;
+        .await?;
     Ok(Json(FamilyStatementPayload::from(statement)))
 }
 
@@ -552,15 +474,10 @@ async fn read_membership(
     Path(patient_id): Path<String>,
 ) -> Result<Json<PatientMembershipPayload>, ApiError> {
     let membership = app
-        .store
-        .call(move |db| {
-            let reader = Reader {
-                user_id: &caller.user_id,
-            };
-            membership::patient_membership(db, &reader, &patient_id).map_err(money_failure)
+        .run_read(caller, move |db, reader| {
+            membership::patient_membership(db, reader, &patient_id).map_err(money_failure)
         })
-        .await
-        .map_err(ApiError::internal)??;
+        .await?;
     Ok(Json(PatientMembershipPayload::from(membership)))
 }
 
@@ -568,34 +485,27 @@ async fn post_patient_membership(
     State(app): State<AppState>,
     caller: Authenticated,
     Path(patient_id): Path<String>,
-    body: Result<Json<EnrolMembershipRequest>, JsonRejection>,
+    StrictJson(body): StrictJson<EnrolMembershipRequest>,
 ) -> Result<Json<EnrolledMembershipPayload>, ApiError> {
-    let Json(body) = body.map_err(|_| ApiError::MalformedBody)?;
-    if body.idempotency_key.is_empty() {
-        return Err(ApiError::EmptyIdempotencyKey);
-    }
-    let user_id = caller.user_id;
+    let key = body.idempotency_key.clone();
     let enrolled = app
-        .store
-        .call(move |db| {
-            let request_hash = payload_hash(&(&patient_id, &body))?;
-            let request = CommandRequest {
-                user_id: &user_id,
-                idempotency_key: &body.idempotency_key,
-                request_hash: &request_hash,
-            };
-            membership::enrol_membership(
-                db,
-                &request,
-                &patient_id,
-                &body.discount_plan_id,
-                &body.office_id,
-            )
-            .map(EnrolledMembershipPayload::from)
-            .map_err(money_failure)
-        })
-        .await
-        .map_err(ApiError::internal)??;
+        .run_command(
+            caller,
+            key,
+            AppState::hash(&(&patient_id, &body)),
+            move |db, request| {
+                membership::enrol_membership(
+                    db,
+                    request,
+                    &patient_id,
+                    &body.discount_plan_id,
+                    &body.office_id,
+                )
+                .map(EnrolledMembershipPayload::from)
+                .map_err(money_failure)
+            },
+        )
+        .await?;
     Ok(Json(enrolled))
 }
 
@@ -603,32 +513,29 @@ async fn post_patient_charges(
     State(app): State<AppState>,
     caller: Authenticated,
     Path(patient_id): Path<String>,
-    body: Result<Json<PostChargesRequest>, JsonRejection>,
+    StrictJson(body): StrictJson<PostChargesRequest>,
 ) -> Result<Json<ChargesPostedPayload>, ApiError> {
-    let Json(body) = body.map_err(|_| ApiError::MalformedBody)?;
     if body.idempotency_key.is_empty() {
         return Err(ApiError::EmptyIdempotencyKey);
     }
     if body.procedure_ids.is_empty() {
         return Err(ApiError::MalformedBody);
     }
-    let user_id = caller.user_id;
+    let key = body.idempotency_key.clone();
     let posted = app
-        .store
-        .call(move |db| {
-            let request_hash = payload_hash(&(&patient_id, &body))?;
-            let request = CommandRequest {
-                user_id: &user_id,
-                idempotency_key: &body.idempotency_key,
-                request_hash: &request_hash,
-            };
-            let procedure_ids: Vec<&str> = body.procedure_ids.iter().map(String::as_str).collect();
-            charges::post_charges(db, &request, &patient_id, &procedure_ids)
-                .map(|entry_ids| ChargesPostedPayload { entry_ids })
-                .map_err(money_failure)
-        })
-        .await
-        .map_err(ApiError::internal)??;
+        .run_command(
+            caller,
+            key,
+            AppState::hash(&(&patient_id, &body)),
+            move |db, request| {
+                let procedure_ids: Vec<&str> =
+                    body.procedure_ids.iter().map(String::as_str).collect();
+                charges::post_charges(db, request, &patient_id, &procedure_ids)
+                    .map(|entry_ids| ChargesPostedPayload { entry_ids })
+                    .map_err(money_failure)
+            },
+        )
+        .await?;
     Ok(Json(posted))
 }
 
@@ -636,48 +543,45 @@ async fn post_patient_receipt(
     State(app): State<AppState>,
     caller: Authenticated,
     Path(patient_id): Path<String>,
-    body: Result<Json<TakePaymentRequest>, JsonRejection>,
+    StrictJson(body): StrictJson<TakePaymentRequest>,
 ) -> Result<Json<PaymentTakenPayload>, ApiError> {
-    let Json(body) = body.map_err(|_| ApiError::MalformedBody)?;
     if body.idempotency_key.is_empty() {
         return Err(ApiError::EmptyIdempotencyKey);
     }
     let tender = Tender::parse(&body.tender).ok_or(ApiError::UnknownTender)?;
-    let user_id = caller.user_id;
+    let key = body.idempotency_key.clone();
     let taken = app
-        .store
-        .call(move |db| {
-            let request_hash = payload_hash(&(&patient_id, &body))?;
-            let request = CommandRequest {
-                user_id: &user_id,
-                idempotency_key: &body.idempotency_key,
-                request_hash: &request_hash,
-            };
-            let allocations: Option<Vec<NewAllocation>> = body.allocations.as_ref().map(|listed| {
-                listed
-                    .iter()
-                    .map(|allocation| NewAllocation {
-                        procedure_id: &allocation.procedure_id,
-                        amount_cents: allocation.amount_cents,
-                    })
-                    .collect()
-            });
-            receipts::take_payment(
-                db,
-                &request,
-                &NewPayment {
-                    patient_id: &patient_id,
-                    tender,
-                    source: body.source.as_deref(),
-                    amount_cents: body.amount_cents,
-                    allocations: allocations.as_deref(),
-                },
-            )
-            .map(PaymentTakenPayload::from)
-            .map_err(money_failure)
-        })
-        .await
-        .map_err(ApiError::internal)??;
+        .run_command(
+            caller,
+            key,
+            AppState::hash(&(&patient_id, &body)),
+            move |db, request| {
+                let allocations: Option<Vec<NewAllocation>> =
+                    body.allocations.as_ref().map(|listed| {
+                        listed
+                            .iter()
+                            .map(|allocation| NewAllocation {
+                                procedure_id: &allocation.procedure_id,
+                                amount_cents: allocation.amount_cents,
+                            })
+                            .collect()
+                    });
+                receipts::take_payment(
+                    db,
+                    request,
+                    &NewPayment {
+                        patient_id: &patient_id,
+                        tender,
+                        source: body.source.as_deref(),
+                        amount_cents: body.amount_cents,
+                        allocations: allocations.as_deref(),
+                    },
+                )
+                .map(PaymentTakenPayload::from)
+                .map_err(money_failure)
+            },
+        )
+        .await?;
     Ok(Json(taken))
 }
 
@@ -685,40 +589,36 @@ async fn post_payment_plan(
     State(app): State<AppState>,
     caller: Authenticated,
     Path(patient_id): Path<String>,
-    body: Result<Json<SetUpPaymentPlanRequest>, JsonRejection>,
+    StrictJson(body): StrictJson<SetUpPaymentPlanRequest>,
 ) -> Result<Json<PaymentPlanIdPayload>, ApiError> {
-    let Json(body) = body.map_err(|_| ApiError::MalformedBody)?;
     if body.idempotency_key.is_empty() {
         return Err(ApiError::EmptyIdempotencyKey);
     }
     let first_monthly_on = parse_date(&body.first_monthly_on).ok_or(ApiError::InvalidDate)?;
-    let user_id = caller.user_id;
+    let key = body.idempotency_key.clone();
     let created = app
-        .store
-        .call(move |db| {
-            let request_hash = payload_hash(&(&patient_id, &body))?;
-            let request = CommandRequest {
-                user_id: &user_id,
-                idempotency_key: &body.idempotency_key,
-                request_hash: &request_hash,
-            };
-            payment_plans::set_up_payment_plan(
-                db,
-                &request,
-                &NewPaymentPlan {
-                    patient_id: &patient_id,
-                    total_cents: body.total_cents,
-                    down_cents: body.down_cents,
-                    monthly_cents: body.monthly_cents,
-                    monthly_count: body.monthly_count,
-                    first_monthly_on,
-                },
-            )
-            .map(|payment_plan_id| PaymentPlanIdPayload { payment_plan_id })
-            .map_err(money_failure)
-        })
-        .await
-        .map_err(ApiError::internal)??;
+        .run_command(
+            caller,
+            key,
+            AppState::hash(&(&patient_id, &body)),
+            move |db, request| {
+                payment_plans::set_up_payment_plan(
+                    db,
+                    request,
+                    &NewPaymentPlan {
+                        patient_id: &patient_id,
+                        total_cents: body.total_cents,
+                        down_cents: body.down_cents,
+                        monthly_cents: body.monthly_cents,
+                        monthly_count: body.monthly_count,
+                        first_monthly_on,
+                    },
+                )
+                .map(|payment_plan_id| PaymentPlanIdPayload { payment_plan_id })
+                .map_err(money_failure)
+            },
+        )
+        .await?;
     Ok(Json(created))
 }
 
@@ -726,30 +626,23 @@ async fn post_end_payment_plan(
     State(app): State<AppState>,
     caller: Authenticated,
     Path(plan_id): Path<String>,
-    body: Result<Json<EndPaymentPlanRequest>, JsonRejection>,
+    StrictJson(body): StrictJson<EndPaymentPlanRequest>,
 ) -> Result<Json<PaymentPlanIdPayload>, ApiError> {
-    let Json(body) = body.map_err(|_| ApiError::MalformedBody)?;
-    if body.idempotency_key.is_empty() {
-        return Err(ApiError::EmptyIdempotencyKey);
-    }
-    let user_id = caller.user_id;
+    let key = body.idempotency_key.clone();
     let ended = app
-        .store
-        .call(move |db| {
-            let request_hash = payload_hash(&(&plan_id, &body))?;
-            let request = CommandRequest {
-                user_id: &user_id,
-                idempotency_key: &body.idempotency_key,
-                request_hash: &request_hash,
-            };
-            payment_plans::end_payment_plan(db, &request, &plan_id, &body.reason)
-                .map(|()| PaymentPlanIdPayload {
-                    payment_plan_id: plan_id,
-                })
-                .map_err(money_failure)
-        })
-        .await
-        .map_err(ApiError::internal)??;
+        .run_command(
+            caller,
+            key,
+            AppState::hash(&(&plan_id, &body)),
+            move |db, request| {
+                payment_plans::end_payment_plan(db, request, &plan_id, &body.reason)
+                    .map(|()| PaymentPlanIdPayload {
+                        payment_plan_id: plan_id,
+                    })
+                    .map_err(money_failure)
+            },
+        )
+        .await?;
     Ok(Json(ended))
 }
 
@@ -757,28 +650,21 @@ async fn post_apply_credit(
     State(app): State<AppState>,
     caller: Authenticated,
     Path(patient_id): Path<String>,
-    body: Result<Json<ApplyCreditRequest>, JsonRejection>,
+    StrictJson(body): StrictJson<ApplyCreditRequest>,
 ) -> Result<Json<CreditAppliedPayload>, ApiError> {
-    let Json(body) = body.map_err(|_| ApiError::MalformedBody)?;
-    if body.idempotency_key.is_empty() {
-        return Err(ApiError::EmptyIdempotencyKey);
-    }
-    let user_id = caller.user_id;
+    let key = body.idempotency_key.clone();
     let applied = app
-        .store
-        .call(move |db| {
-            let request_hash = payload_hash(&(&patient_id, &body))?;
-            let request = CommandRequest {
-                user_id: &user_id,
-                idempotency_key: &body.idempotency_key,
-                request_hash: &request_hash,
-            };
-            receipts::apply_credit(db, &request, &patient_id)
-                .map(|applied_cents| CreditAppliedPayload { applied_cents })
-                .map_err(money_failure)
-        })
-        .await
-        .map_err(ApiError::internal)??;
+        .run_command(
+            caller,
+            key,
+            AppState::hash(&(&patient_id, &body)),
+            move |db, request| {
+                receipts::apply_credit(db, request, &patient_id)
+                    .map(|applied_cents| CreditAppliedPayload { applied_cents })
+                    .map_err(money_failure)
+            },
+        )
+        .await?;
     Ok(Json(applied))
 }
 
@@ -786,28 +672,21 @@ async fn post_unapply(
     State(app): State<AppState>,
     caller: Authenticated,
     Path(allocation_id): Path<String>,
-    body: Result<Json<UnapplyRequest>, JsonRejection>,
+    StrictJson(body): StrictJson<UnapplyRequest>,
 ) -> Result<Json<UnappliedPayload>, ApiError> {
-    let Json(body) = body.map_err(|_| ApiError::MalformedBody)?;
-    if body.idempotency_key.is_empty() {
-        return Err(ApiError::EmptyIdempotencyKey);
-    }
-    let user_id = caller.user_id;
+    let key = body.idempotency_key.clone();
     let unapplied = app
-        .store
-        .call(move |db| {
-            let request_hash = payload_hash(&(&allocation_id, &body))?;
-            let request = CommandRequest {
-                user_id: &user_id,
-                idempotency_key: &body.idempotency_key,
-                request_hash: &request_hash,
-            };
-            receipts::unapply_allocation(db, &request, &allocation_id, &body.reason)
-                .map(|entry_id| UnappliedPayload { entry_id })
-                .map_err(money_failure)
-        })
-        .await
-        .map_err(ApiError::internal)??;
+        .run_command(
+            caller,
+            key,
+            AppState::hash(&(&allocation_id, &body)),
+            move |db, request| {
+                receipts::unapply_allocation(db, request, &allocation_id, &body.reason)
+                    .map(|entry_id| UnappliedPayload { entry_id })
+                    .map_err(money_failure)
+            },
+        )
+        .await?;
     Ok(Json(unapplied))
 }
 
@@ -815,36 +694,32 @@ async fn post_refund(
     State(app): State<AppState>,
     caller: Authenticated,
     Path(receipt_id): Path<String>,
-    body: Result<Json<RefundRequest>, JsonRejection>,
+    StrictJson(body): StrictJson<RefundRequest>,
 ) -> Result<Json<RefundedPayload>, ApiError> {
-    let Json(body) = body.map_err(|_| ApiError::MalformedBody)?;
     if body.idempotency_key.is_empty() {
         return Err(ApiError::EmptyIdempotencyKey);
     }
     let tender = Tender::parse(&body.tender).ok_or(ApiError::UnknownTender)?;
-    let user_id = caller.user_id;
+    let key = body.idempotency_key.clone();
     let refunded = app
-        .store
-        .call(move |db| {
-            let request_hash = payload_hash(&(&receipt_id, &body))?;
-            let request = CommandRequest {
-                user_id: &user_id,
-                idempotency_key: &body.idempotency_key,
-                request_hash: &request_hash,
-            };
-            receipts::refund_receipt(
-                db,
-                &request,
-                &receipt_id,
-                body.amount_cents,
-                tender,
-                &body.reason,
-            )
-            .map(|refund_id| RefundedPayload { refund_id })
-            .map_err(money_failure)
-        })
-        .await
-        .map_err(ApiError::internal)??;
+        .run_command(
+            caller,
+            key,
+            AppState::hash(&(&receipt_id, &body)),
+            move |db, request| {
+                receipts::refund_receipt(
+                    db,
+                    request,
+                    &receipt_id,
+                    body.amount_cents,
+                    tender,
+                    &body.reason,
+                )
+                .map(|refund_id| RefundedPayload { refund_id })
+                .map_err(money_failure)
+            },
+        )
+        .await?;
     Ok(Json(refunded))
 }
 
@@ -854,31 +729,24 @@ async fn post_reverse_entry(
     State(app): State<AppState>,
     caller: Authenticated,
     Path(entry_id): Path<String>,
-    body: Result<Json<ReverseEntryRequest>, JsonRejection>,
+    StrictJson(body): StrictJson<ReverseEntryRequest>,
 ) -> Result<Json<EntryReversedPayload>, ApiError> {
-    let Json(body) = body.map_err(|_| ApiError::MalformedBody)?;
-    if body.idempotency_key.is_empty() {
-        return Err(ApiError::EmptyIdempotencyKey);
-    }
-    let user_id = caller.user_id;
+    let key = body.idempotency_key.clone();
     let reversed = app
-        .store
-        .call(move |db| {
-            let request_hash = payload_hash(&(&entry_id, &body))?;
-            let request = CommandRequest {
-                user_id: &user_id,
-                idempotency_key: &body.idempotency_key,
-                request_hash: &request_hash,
-            };
-            journal::reverse_entry_today(db, &request, &entry_id)
-                .map(|entry_id| EntryReversedPayload { entry_id })
-                .map_err(|failure| match failure {
-                    CommandError::Forbidden { .. } => ApiError::Denied(REVERSE_DENIED),
-                    other => money_failure(other),
-                })
-        })
-        .await
-        .map_err(ApiError::internal)??;
+        .run_command(
+            caller,
+            key,
+            AppState::hash(&(&entry_id, &body)),
+            move |db, request| {
+                journal::reverse_entry_today(db, request, &entry_id)
+                    .map(|entry_id| EntryReversedPayload { entry_id })
+                    .map_err(|failure| match failure {
+                        CommandError::Forbidden { .. } => ApiError::Denied(REVERSE_DENIED),
+                        other => money_failure(other),
+                    })
+            },
+        )
+        .await?;
     Ok(Json(reversed))
 }
 

@@ -5,7 +5,7 @@ use api::payload::{
 };
 use api::store::Store;
 use axum::Router;
-use axum::body::{Body, to_bytes};
+use axum::body::Body;
 use axum::http::{Method, Request, StatusCode, header};
 use chrono::{FixedOffset, NaiveDate, TimeZone};
 use prakari::breakglass::{self, NewBreakglassUse};
@@ -29,7 +29,8 @@ use prakari::predeterminations::{self, NewPredetermination};
 use prakari::procedure_codes;
 use prakari::schedule::{self, NewAppointment, ResourceSegment};
 use serde_json::{Value, json};
-use tower::ServiceExt;
+
+use crate::common::{get, post_empty, send, sign_in as cookie};
 
 const PRACTICE: &str = "01JA0000000000000000000001";
 const BUILDING: &str = "01JA0000000000000000000002";
@@ -44,28 +45,6 @@ const PAST_DAY: &str = "2026-11-02";
 const NOTE: &str = "patient called about tomorrow's visit";
 const UNKNOWN_CHART: &str = "01JA00000000000000000000FE";
 
-struct Reply {
-    status: StatusCode,
-    set_cookie: Option<String>,
-    body: Vec<u8>,
-}
-
-impl Reply {
-    fn json(&self) -> Value {
-        serde_json::from_slice(&self.body).unwrap()
-    }
-
-    fn session_pair(&self) -> String {
-        self.set_cookie
-            .as_deref()
-            .unwrap()
-            .split(';')
-            .next()
-            .unwrap()
-            .to_string()
-    }
-}
-
 #[derive(Clone)]
 struct Charted {
     chart_id: String,
@@ -77,49 +56,6 @@ struct Charted {
     after_id: String,
     plan_version_id: String,
     plan_item_id: String,
-}
-
-async fn send(app: &Router, request: Request<Body>) -> Reply {
-    let response = app.clone().oneshot(request).await.unwrap();
-    let status = response.status();
-    let set_cookie = response
-        .headers()
-        .get(header::SET_COOKIE)
-        .map(|value| value.to_str().unwrap().to_string());
-    let body = to_bytes(response.into_body(), usize::MAX)
-        .await
-        .unwrap()
-        .to_vec();
-    Reply {
-        status,
-        set_cookie,
-        body,
-    }
-}
-
-fn get(path: &str, cookie: Option<&str>) -> Request<Body> {
-    let mut builder = Request::builder().method(Method::GET).uri(path);
-    if let Some(cookie) = cookie {
-        builder = builder.header(header::COOKIE, cookie);
-    }
-    builder.body(Body::empty()).unwrap()
-}
-
-fn post_empty(path: &str, cookie: Option<&str>) -> Request<Body> {
-    let mut builder = Request::builder().method(Method::POST).uri(path);
-    if let Some(cookie) = cookie {
-        builder = builder.header(header::COOKIE, cookie);
-    }
-    builder.body(Body::empty()).unwrap()
-}
-
-fn sign_in(user_id: &str) -> Request<Body> {
-    Request::builder()
-        .method(Method::POST)
-        .uri("/api/session")
-        .header(header::CONTENT_TYPE, "application/json")
-        .body(Body::from(json!({ "user_id": user_id }).to_string()))
-        .unwrap()
 }
 
 fn chart_clock() -> Clock {
@@ -361,12 +297,6 @@ async fn office() -> (Router, Store, Charted) {
     let charted = store.call(charted).await.unwrap();
     let app = router(AppState::new(store.clone(), Mode::Demo), None);
     (app, store, charted)
-}
-
-async fn cookie(app: &Router, user_id: &str) -> String {
-    let reply = send(app, sign_in(user_id)).await;
-    assert_eq!(reply.status, StatusCode::OK);
-    reply.session_pair()
 }
 
 fn state_path(chart_id: &str, query: &str) -> String {

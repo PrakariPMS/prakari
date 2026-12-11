@@ -768,11 +768,9 @@ async function focusedTestId(): Promise<string> {
 
 async function stepPerioFocus(arrow: 'ArrowLeft' | 'ArrowRight', before: string): Promise<void> {
   await page.press(arrow);
-  await page.run([
-    'wait',
-    '--fn',
+  await page.waitForFunction(
     `((document.activeElement && document.activeElement.dataset && document.activeElement.dataset.testid) || '') !== ${JSON.stringify(before)}`,
-  ]);
+  );
 }
 
 async function focusByArrows(testId: string): Promise<void> {
@@ -851,7 +849,7 @@ async function shotAtScale(testIds: string[]): Promise<Shot> {
   const path = join(directory, 'page.png');
   const viewport = await page.evaluate(() => ({ width: window.innerWidth, height: window.innerHeight }));
   try {
-    await page.run(['set', 'viewport', String(viewport.width), String(viewport.height), String(SCALE)]);
+    await page.setViewport(viewport.width, viewport.height, SCALE);
     await delay(300);
     await page.getByTestId(testIds[0]).evaluate((element) => element.scrollIntoView({ block: 'center' }));
     await delay(300);
@@ -865,10 +863,10 @@ async function shotAtScale(testIds: string[]): Promise<Shot> {
         bottom: Math.round((box.y + box.height) * SCALE),
       });
     }
-    await page.run(['screenshot', path]);
+    await page.screenshot(path);
     return { picture: decodePng(readFileSync(path)), frames };
   } finally {
-    await page.run(['set', 'viewport', String(viewport.width), String(viewport.height), '1']);
+    await page.setViewport(viewport.width, viewport.height, 1);
     rmSync(directory, { recursive: true, force: true });
   }
 }

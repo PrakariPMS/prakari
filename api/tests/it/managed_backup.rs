@@ -1341,7 +1341,6 @@ fn prakari_admin_managed_backup_cli_end_to_end() {
     .unwrap();
     assert!(!parsed_init.is_write());
     assert!(!parsed_init.needs_password());
-    assert_eq!(admin::parse(parsed_init.to_arguments()), Ok(parsed_init));
     assert_eq!(
         admin::parse(
             ["managed-backup", "unknown-sub"]

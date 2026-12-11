@@ -108,7 +108,6 @@ fn parse_and_round_trip_import_command() {
     );
     assert!(!parsed.is_write());
     assert!(!parsed.needs_password());
-    assert_eq!(admin::parse(parsed.to_arguments()).unwrap(), parsed);
 
     let with_reconcile = admin::parse(args(&[
         "import",
@@ -127,10 +126,6 @@ fn parse_and_round_trip_import_command() {
             reconcile: true,
         }
     );
-    assert_eq!(
-        admin::parse(with_reconcile.to_arguments()).unwrap(),
-        with_reconcile
-    );
 
     let reconcile_cmd = admin::parse(args(&[
         "reconcile",
@@ -148,10 +143,6 @@ fn parse_and_round_trip_import_command() {
         }
     );
     assert!(!reconcile_cmd.is_write());
-    assert_eq!(
-        admin::parse(reconcile_cmd.to_arguments()).unwrap(),
-        reconcile_cmd
-    );
 
     assert_eq!(
         admin::parse(args(&["import", "--db", "/tmp/new.sqlite"])),

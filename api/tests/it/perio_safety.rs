@@ -1,74 +1,15 @@
 use api::app::{AppState, Mode, router};
 use api::startup;
 use axum::Router;
-use axum::body::{Body, to_bytes};
-use axum::http::{Method, Request, StatusCode, header};
+use axum::http::StatusCode;
 use prakari::demo::{DEMO_OFFICE_ID, DEMO_STOCK_FRONT_DESK_USER_ID};
-use serde_json::{Value, json};
-use tower::ServiceExt;
+use serde_json::json;
+
+use crate::common::{get, post_json as post, send, sign_in};
 
 const DENTIST_USER_ID: &str = "01JD0000000000000000000012";
 const MANAGER_USER_ID: &str = "01JD0000000000000000000015";
 const HYGIENIST_USER_ID: &str = "01JD0000000000000000000017";
-
-struct Reply {
-    status: StatusCode,
-    body: Vec<u8>,
-}
-
-impl Reply {
-    fn json(&self) -> Value {
-        serde_json::from_slice(&self.body).unwrap()
-    }
-}
-
-async fn send(app: &Router, request: Request<Body>) -> (Reply, Option<String>) {
-    let response = app.clone().oneshot(request).await.unwrap();
-    let status = response.status();
-    let set_cookie = response.headers().get(header::SET_COOKIE).map(|value| {
-        value
-            .to_str()
-            .unwrap()
-            .split(';')
-            .next()
-            .unwrap()
-            .to_string()
-    });
-    let body = to_bytes(response.into_body(), usize::MAX)
-        .await
-        .unwrap()
-        .to_vec();
-    (Reply { status, body }, set_cookie)
-}
-
-fn get(path: &str, cookie: Option<&str>) -> Request<Body> {
-    let mut builder = Request::builder().method(Method::GET).uri(path);
-    if let Some(cookie) = cookie {
-        builder = builder.header(header::COOKIE, cookie);
-    }
-    builder.body(Body::empty()).unwrap()
-}
-
-fn post(path: &str, cookie: Option<&str>, body: Value) -> Request<Body> {
-    let mut builder = Request::builder()
-        .method(Method::POST)
-        .uri(path)
-        .header(header::CONTENT_TYPE, "application/json");
-    if let Some(cookie) = cookie {
-        builder = builder.header(header::COOKIE, cookie);
-    }
-    builder.body(Body::from(body.to_string())).unwrap()
-}
-
-async fn sign_in(app: &Router, user_id: &str) -> String {
-    let (reply, cookie) = send(
-        app,
-        post("/api/session", None, json!({ "user_id": user_id })),
-    )
-    .await;
-    assert_eq!(reply.status, StatusCode::OK, "{}", reply.json());
-    cookie.unwrap()
-}
 
 async fn register_patient(
     app: &Router,
@@ -78,7 +19,7 @@ async fn register_patient(
     last_name: &str,
     phone: &str,
 ) -> (String, String) {
-    let (reg, _) = send(
+    let reg = send(
         app,
         post(
             "/api/patients",
@@ -138,7 +79,7 @@ async fn perio_exam_versions_route_returns_original_finalized_current_revisions_
         .await
         .unwrap();
 
-    let (recorded, _) = send(
+    let recorded = send(
         &app,
         post(
             &format!("/api/charts/{chart_id}/commands"),
@@ -161,7 +102,7 @@ async fn perio_exam_versions_route_returns_original_finalized_current_revisions_
     .await;
     assert_eq!(recorded.status, StatusCode::OK, "{}", recorded.json());
 
-    let (current_before, _) = send(
+    let current_before = send(
         &app,
         get(&format!("/api/charts/{chart_id}/perio"), Some(&dentist)),
     )
@@ -169,7 +110,7 @@ async fn perio_exam_versions_route_returns_original_finalized_current_revisions_
     assert_eq!(current_before.status, StatusCode::OK);
     let exam_id = current_before.json()["id"].as_str().unwrap().to_string();
 
-    let (finished, _) = send(
+    let finished = send(
         &app,
         post(
             &format!("/api/charts/{chart_id}/commands"),
@@ -187,7 +128,7 @@ async fn perio_exam_versions_route_returns_original_finalized_current_revisions_
     .await;
     assert_eq!(finished.status, StatusCode::OK, "{}", finished.json());
 
-    let (amended, _) = send(
+    let amended = send(
         &app,
         post(
             &format!("/api/charts/{chart_id}/commands"),
@@ -208,7 +149,7 @@ async fn perio_exam_versions_route_returns_original_finalized_current_revisions_
     .await;
     assert_eq!(amended.status, StatusCode::OK, "{}", amended.json());
 
-    let (versions_reply, _) = send(
+    let versions_reply = send(
         &app,
         get(
             &format!("/api/charts/{chart_id}/perio/exams/{exam_id}/versions"),
@@ -252,7 +193,7 @@ async fn perio_exam_versions_route_returns_original_finalized_current_revisions_
     assert_eq!(revisions[0]["changes"][0]["before"], "4");
     assert_eq!(revisions[0]["changes"][0]["after"], "5");
 
-    let (wrong_chart, _) = send(
+    let wrong_chart = send(
         &app,
         get(
             &format!("/api/charts/{other_chart_id}/perio/exams/{exam_id}/versions"),
@@ -262,7 +203,7 @@ async fn perio_exam_versions_route_returns_original_finalized_current_revisions_
     .await;
     assert_eq!(wrong_chart.status, StatusCode::NOT_FOUND);
 
-    let (unknown_exam, _) = send(
+    let unknown_exam = send(
         &app,
         get(
             &format!("/api/charts/{chart_id}/perio/exams/01JZZZZZZZZZZZZZZZZZZZZZZZ/versions"),
@@ -272,7 +213,7 @@ async fn perio_exam_versions_route_returns_original_finalized_current_revisions_
     .await;
     assert_eq!(unknown_exam.status, StatusCode::NOT_FOUND);
 
-    let (denied_existing, _) = send(
+    let denied_existing = send(
         &app,
         get(
             &format!("/api/charts/{chart_id}/perio/exams/{exam_id}/versions"),
@@ -280,7 +221,7 @@ async fn perio_exam_versions_route_returns_original_finalized_current_revisions_
         ),
     )
     .await;
-    let (denied_unknown, _) = send(
+    let denied_unknown = send(
         &app,
         get(
             &format!("/api/charts/{chart_id}/perio/exams/01JZZZZZZZZZZZZZZZZZZZZZZZ/versions"),
@@ -317,7 +258,7 @@ async fn practice_policy_forbid_delete_finalized_perio_blocks_finalized_enter_in
         .await
         .unwrap();
 
-    let (recorded, _) = send(
+    let recorded = send(
         &app,
         post(
             &format!("/api/charts/{chart_id}/commands"),
@@ -340,14 +281,14 @@ async fn practice_policy_forbid_delete_finalized_perio_blocks_finalized_enter_in
     .await;
     assert_eq!(recorded.status, StatusCode::OK, "{}", recorded.json());
 
-    let (current, _) = send(
+    let current = send(
         &app,
         get(&format!("/api/charts/{chart_id}/perio"), Some(&dentist)),
     )
     .await;
     let exam_id = current.json()["id"].as_str().unwrap().to_string();
 
-    let (finished, _) = send(
+    let finished = send(
         &app,
         post(
             &format!("/api/charts/{chart_id}/commands"),
@@ -365,12 +306,12 @@ async fn practice_policy_forbid_delete_finalized_perio_blocks_finalized_enter_in
     .await;
     assert_eq!(finished.status, StatusCode::OK, "{}", finished.json());
 
-    let (policies_before, _) = send(&app, get("/api/practice/policies", Some(&manager))).await;
+    let policies_before = send(&app, get("/api/practice/policies", Some(&manager))).await;
     assert_eq!(policies_before.status, StatusCode::OK);
     let policies_json = policies_before.json();
     assert_eq!(policies_json["forbid_delete_finalized_perio"], false);
 
-    let (updated, _) = send(
+    let updated = send(
         &app,
         post(
             "/api/practice/policies",
@@ -390,7 +331,7 @@ async fn practice_policy_forbid_delete_finalized_perio_blocks_finalized_enter_in
     assert_eq!(updated.status, StatusCode::OK, "{}", updated.json());
     assert_eq!(updated.json()["forbid_delete_finalized_perio"], true);
 
-    let (current_blocked, _) = send(
+    let current_blocked = send(
         &app,
         get(&format!("/api/charts/{chart_id}/perio"), Some(&dentist)),
     )
@@ -408,7 +349,7 @@ async fn practice_policy_forbid_delete_finalized_perio_blocks_finalized_enter_in
         "Practice policy forbids deleting or entering a finalized periodontal exam in error."
     );
 
-    let (denied_delete, _) = send(
+    let denied_delete = send(
         &app,
         post(
             &format!("/api/charts/{chart_id}/commands"),
@@ -439,7 +380,7 @@ async fn practice_policy_forbid_delete_finalized_perio_blocks_finalized_enter_in
         "Practice policy forbids deleting or entering a finalized periodontal exam in error."
     );
 
-    let (still_readable, _) = send(
+    let still_readable = send(
         &app,
         get(
             &format!("/api/charts/{chart_id}/perio/exams/{exam_id}/versions"),
@@ -476,7 +417,7 @@ async fn perio_site_writes_detect_stale_revision_conflict_auto_merge_disjoint_an
         .await
         .unwrap();
 
-    let (seeded, _) = send(
+    let seeded = send(
         &app,
         post(
             &format!("/api/charts/{chart_id}/commands"),
@@ -499,7 +440,7 @@ async fn perio_site_writes_detect_stale_revision_conflict_auto_merge_disjoint_an
     .await;
     assert_eq!(seeded.status, StatusCode::OK, "{}", seeded.json());
 
-    let (initial, _) = send(
+    let initial = send(
         &app,
         get(&format!("/api/charts/{chart_id}/perio"), Some(&dentist)),
     )
@@ -508,7 +449,7 @@ async fn perio_site_writes_detect_stale_revision_conflict_auto_merge_disjoint_an
     let exam_id = initial.json()["id"].as_str().unwrap().to_string();
     assert_eq!(initial.json()["revision"], 1);
 
-    let (client_a, _) = send(
+    let client_a = send(
         &app,
         post(
             &format!("/api/charts/{chart_id}/commands"),
@@ -532,7 +473,7 @@ async fn perio_site_writes_detect_stale_revision_conflict_auto_merge_disjoint_an
     .await;
     assert_eq!(client_a.status, StatusCode::OK, "{}", client_a.json());
 
-    let (disjoint_b, _) = send(
+    let disjoint_b = send(
         &app,
         post(
             &format!("/api/charts/{chart_id}/commands"),
@@ -553,7 +494,7 @@ async fn perio_site_writes_detect_stale_revision_conflict_auto_merge_disjoint_an
     .await;
     assert_eq!(disjoint_b.status, StatusCode::OK, "{}", disjoint_b.json());
 
-    let (conflict_b, _) = send(
+    let conflict_b = send(
         &app,
         post(
             &format!("/api/charts/{chart_id}/commands"),
@@ -586,7 +527,7 @@ async fn perio_site_writes_detect_stale_revision_conflict_auto_merge_disjoint_an
     assert_eq!(conflict_body["attempted_depth_mm"], 6);
     assert_eq!(conflict_body["current_revision"], 3);
 
-    let (hyg_resolve, _) = send(
+    let hyg_resolve = send(
         &app,
         post(
             &format!("/api/charts/{chart_id}/commands"),
@@ -613,7 +554,7 @@ async fn perio_site_writes_detect_stale_revision_conflict_auto_merge_disjoint_an
         hyg_resolve.json()
     );
 
-    let (unchanged, _) = send(
+    let unchanged = send(
         &app,
         get(&format!("/api/charts/{chart_id}/perio"), Some(&dentist)),
     )
@@ -628,7 +569,7 @@ async fn perio_site_writes_detect_stale_revision_conflict_auto_merge_disjoint_an
     assert_eq!(unchanged_3mb["depth_mm"], 4);
     assert_eq!(unchanged.json()["revision"], 3);
 
-    let (resolved, _) = send(
+    let resolved = send(
         &app,
         post(
             &format!("/api/charts/{chart_id}/commands"),
@@ -653,7 +594,7 @@ async fn perio_site_writes_detect_stale_revision_conflict_auto_merge_disjoint_an
     .await;
     assert_eq!(resolved.status, StatusCode::OK, "{}", resolved.json());
 
-    let (after_resolve, _) = send(
+    let after_resolve = send(
         &app,
         get(&format!("/api/charts/{chart_id}/perio"), Some(&dentist)),
     )
@@ -693,7 +634,7 @@ async fn stale_resolve_conflict_returns_409_perio_site_conflict_without_overwrit
         .await
         .unwrap();
 
-    let (seeded, _) = send(
+    let seeded = send(
         &app,
         post(
             &format!("/api/charts/{chart_id}/commands"),
@@ -716,7 +657,7 @@ async fn stale_resolve_conflict_returns_409_perio_site_conflict_without_overwrit
     .await;
     assert_eq!(seeded.status, StatusCode::OK, "{}", seeded.json());
 
-    let (initial, _) = send(
+    let initial = send(
         &app,
         get(&format!("/api/charts/{chart_id}/perio"), Some(&dentist)),
     )
@@ -724,7 +665,7 @@ async fn stale_resolve_conflict_returns_409_perio_site_conflict_without_overwrit
     let exam_id = initial.json()["id"].as_str().unwrap().to_string();
     assert_eq!(initial.json()["revision"], 1);
 
-    let (client_a, _) = send(
+    let client_a = send(
         &app,
         post(
             &format!("/api/charts/{chart_id}/commands"),
@@ -745,7 +686,7 @@ async fn stale_resolve_conflict_returns_409_perio_site_conflict_without_overwrit
     .await;
     assert_eq!(client_a.status, StatusCode::OK, "{}", client_a.json());
 
-    let (client_c, _) = send(
+    let client_c = send(
         &app,
         post(
             &format!("/api/charts/{chart_id}/commands"),
@@ -766,7 +707,7 @@ async fn stale_resolve_conflict_returns_409_perio_site_conflict_without_overwrit
     .await;
     assert_eq!(client_c.status, StatusCode::OK, "{}", client_c.json());
 
-    let (stale_resolve, _) = send(
+    let stale_resolve = send(
         &app,
         post(
             &format!("/api/charts/{chart_id}/commands"),
@@ -800,7 +741,7 @@ async fn stale_resolve_conflict_returns_409_perio_site_conflict_without_overwrit
     assert_eq!(conflict_body["attempted_depth_mm"], 6);
     assert_eq!(conflict_body["current_revision"], 3);
 
-    let (still_seven, _) = send(
+    let still_seven = send(
         &app,
         get(&format!("/api/charts/{chart_id}/perio"), Some(&dentist)),
     )
@@ -815,7 +756,7 @@ async fn stale_resolve_conflict_returns_409_perio_site_conflict_without_overwrit
     assert_eq!(site_3mb["depth_mm"], 7);
     assert_eq!(still_seven.json()["revision"], 3);
 
-    let (fresh_resolve, _) = send(
+    let fresh_resolve = send(
         &app,
         post(
             &format!("/api/charts/{chart_id}/commands"),
@@ -842,7 +783,7 @@ async fn stale_resolve_conflict_returns_409_perio_site_conflict_without_overwrit
         fresh_resolve.json()
     );
 
-    let (after_fresh, _) = send(
+    let after_fresh = send(
         &app,
         get(&format!("/api/charts/{chart_id}/perio"), Some(&dentist)),
     )

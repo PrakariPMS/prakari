@@ -1,6 +1,6 @@
 use prakari::dates::date_text;
 use prakari::membership::{
-    EnrolledMembership, MembershipAction, MembershipPlanSummary, MembershipTerm, PatientMembership,
+    EnrolledMembership, MembershipPlanSummary, MembershipTerm, PatientMembership,
 };
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
@@ -13,21 +13,7 @@ pub struct EnrolMembershipRequest {
     pub idempotency_key: String,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
-#[serde(rename_all = "snake_case")]
-pub enum MembershipActionPayload {
-    Enrol,
-    Renew,
-}
-
-impl From<MembershipAction> for MembershipActionPayload {
-    fn from(action: MembershipAction) -> Self {
-        match action {
-            MembershipAction::Enrol => MembershipActionPayload::Enrol,
-            MembershipAction::Renew => MembershipActionPayload::Renew,
-        }
-    }
-}
+pub use prakari::membership::MembershipAction as MembershipActionPayload;
 
 #[derive(Debug, Clone, Serialize, TS)]
 pub struct MembershipPlanPayload {
@@ -81,7 +67,7 @@ impl From<PatientMembership> for PatientMembershipPayload {
         PatientMembershipPayload {
             plans: read.plans.into_iter().map(Into::into).collect(),
             term: read.term.map(Into::into),
-            allowed_actions: read.allowed_actions.into_iter().map(Into::into).collect(),
+            allowed_actions: read.allowed_actions,
         }
     }
 }

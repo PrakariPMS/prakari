@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use crate::common::*;
 use prakari::benefit_year::{
     self, AccumulatorError, AccumulatorScope, AnnualMaxSource, NewAccumulatorCorrection,
@@ -3778,11 +3780,29 @@ fn family_annual_max_and_benefit_accumulator_adjustment_schema_enforces_checks_i
         .to_string();
     assert!(delete_err.contains("benefit accumulator adjustment is immutable"));
 
+    let mut fk_stmt = books
+        .db
+        .conn()
+        .prepare("SELECT \"from\" FROM pragma_foreign_key_list('benefit_accumulator_adjustment')")
+        .unwrap();
+    let fk_cols: BTreeSet<String> = fk_stmt
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert_eq!(
+        fk_cols,
+        ["command_id", "coverage_id", "recorded_by"]
+            .into_iter()
+            .map(String::from)
+            .collect()
+    );
+
     let mut idx_stmt = books
         .db
         .conn()
         .prepare(
-            "SELECT name FROM pragma_index_list('benefit_accumulator_adjustment') ORDER BY name",
+            "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'benefit_accumulator_adjustment'",
         )
         .unwrap();
     let idx_names: Vec<String> = idx_stmt
@@ -3790,47 +3810,45 @@ fn family_annual_max_and_benefit_accumulator_adjustment_schema_enforces_checks_i
         .unwrap()
         .map(Result::unwrap)
         .collect();
-    let mut columns_by_index = Vec::new();
+    let mut leading_cols = BTreeSet::new();
+    let mut lookup_cols: Vec<String> = Vec::new();
     for name in idx_names {
-        if name.starts_with("sqlite_autoindex_") {
-            continue;
-        }
-        let mut col_stmt = books
+        let mut lead_stmt = books
             .db
             .conn()
-            .prepare("SELECT name FROM pragma_index_info(?1) ORDER BY seqno")
+            .prepare(&format!(
+                "SELECT name FROM pragma_index_info('{name}') WHERE seqno = 0"
+            ))
             .unwrap();
-        let cols: Vec<String> = col_stmt
-            .query_map([&name], |row| row.get(0))
-            .unwrap()
-            .map(Result::unwrap)
-            .collect();
-        columns_by_index.push((name, cols));
+        if let Ok(col) = lead_stmt.query_row([], |row| row.get::<_, String>(0)) {
+            leading_cols.insert(col);
+        }
+        if name == "benefit_accumulator_adjustment_lookup" {
+            let mut col_stmt = books
+                .db
+                .conn()
+                .prepare("SELECT name FROM pragma_index_info(?1) ORDER BY seqno")
+                .unwrap();
+            lookup_cols = col_stmt
+                .query_map([&name], |row| row.get(0))
+                .unwrap()
+                .map(Result::unwrap)
+                .collect();
+        }
+    }
+    for fk in &fk_cols {
+        assert!(
+            leading_cols.contains(fk),
+            "benefit_accumulator_adjustment.{fk} must be covered as seqno = 0 of an index; leading={leading_cols:?}"
+        );
     }
     assert_eq!(
-        columns_by_index,
+        lookup_cols,
         vec![
-            (
-                "benefit_accumulator_adjustment_command".to_string(),
-                vec!["command_id".to_string()]
-            ),
-            (
-                "benefit_accumulator_adjustment_coverage".to_string(),
-                vec!["coverage_id".to_string()]
-            ),
-            (
-                "benefit_accumulator_adjustment_lookup".to_string(),
-                vec![
-                    "coverage_id".to_string(),
-                    "scope".to_string(),
-                    "benefit_year_start".to_string(),
-                    "position".to_string()
-                ]
-            ),
-            (
-                "benefit_accumulator_adjustment_recorded_by".to_string(),
-                vec!["recorded_by".to_string()]
-            ),
+            "coverage_id".to_string(),
+            "scope".to_string(),
+            "benefit_year_start".to_string(),
+            "position".to_string(),
         ]
     );
 }

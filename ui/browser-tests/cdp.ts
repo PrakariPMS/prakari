@@ -12,9 +12,9 @@ type PendingCall = {
 
 type EventListener = (params: Record<string, unknown>) => void;
 
-type ConsoleEntry = { type: string; text: string };
-type PageErrorEntry = { text: string; line: number; column: number; url: string | null };
-type RouteRule = { regex: RegExp; body: string };
+export type ConsoleEntry = { type: string; text: string };
+export type PageErrorEntry = { text: string; line: number; column: number; url: string | null };
+type RouteRule = { regex: RegExp; abort?: boolean; body?: string };
 
 type KeySpec = {
   key: string;
@@ -428,6 +428,7 @@ export class CdpSession {
   private pageErrors: PageErrorEntry[] = [];
   private routes: RouteRule[] = [];
   private fetchEnabled = false;
+  private acceptBeforeUnload = false;
   private mouseX = 0;
   private mouseY = 0;
 
@@ -547,6 +548,10 @@ export class CdpSession {
     this.on('Fetch.requestPaused', (params) => {
       void this.handlePausedRequest(params);
     });
+    this.on('Page.javascriptDialogOpening', (params) => {
+      const accept = params.type === 'beforeunload' ? this.acceptBeforeUnload : false;
+      void this.send('Page.handleJavaScriptDialog', { accept }, 5000).catch(() => undefined);
+    });
 
     await Promise.all([
       this.send('Page.enable', {}, timeoutMs),
@@ -613,6 +618,7 @@ export class CdpSession {
     this.pageErrors = [];
     this.routes = [];
     this.fetchEnabled = false;
+    this.acceptBeforeUnload = false;
   }
 
   private rejectAll(error: Error): void {
@@ -683,16 +689,20 @@ export class CdpSession {
     const match = this.routes.find((rule) => rule.regex.test(url));
     try {
       if (match) {
-        await this.send(
-          'Fetch.fulfillRequest',
-          {
-            requestId,
-            responseCode: 200,
-            responseHeaders: [{ name: 'content-type', value: 'application/json' }],
-            body: Buffer.from(match.body, 'utf8').toString('base64'),
-          },
-          5000,
-        );
+        if (match.abort) {
+          await this.send('Fetch.failRequest', { requestId, errorReason: 'Failed' }, 5000);
+        } else {
+          await this.send(
+            'Fetch.fulfillRequest',
+            {
+              requestId,
+              responseCode: 200,
+              responseHeaders: [{ name: 'content-type', value: 'application/json' }],
+              body: Buffer.from(match.body ?? '', 'utf8').toString('base64'),
+            },
+            5000,
+          );
+        }
       } else {
         await this.send('Fetch.continueRequest', { requestId }, 5000);
       }
@@ -773,14 +783,338 @@ export class CdpSession {
     }
   }
 
-  private async navigate(url: string, timeoutMs: number): Promise<Record<string, unknown>> {
-    if (url === 'about:blank') {
+  private requireOpen(action: string): void {
+    if (!this.isOpen()) throw new Error(`CDP session not started before ${action}`);
+  }
+
+  private async navigate(url: string, timeoutMs: number): Promise<string> {
+    const leaving = url === 'about:blank';
+    if (leaving) {
       this.consoleMessages = [];
       this.pageErrors = [];
+      this.acceptBeforeUnload = true;
     }
-    await this.waitForLoad(() => this.send('Page.navigate', { url }, timeoutMs), timeoutMs, true);
+    try {
+      await this.waitForLoad(() => this.send('Page.navigate', { url }, timeoutMs), timeoutMs, true);
+    } finally {
+      if (leaving) this.acceptBeforeUnload = false;
+    }
     const current = await this.evalRaw('location.href', timeoutMs);
-    return { url: typeof current === 'string' ? current : url };
+    return typeof current === 'string' ? current : url;
+  }
+
+  private modifierBitFor(key: string): number {
+    if (key === 'Alt') return 1;
+    if (key === 'Control') return 2;
+    if (key === 'Meta') return 4;
+    if (key === 'Shift') return 8;
+    return 0;
+  }
+
+  async open(url: string, timeoutMs: number, initScriptPath: string | null = null): Promise<string> {
+    if (!this.isOpen()) {
+      await this.launch(initScriptPath, timeoutMs);
+    }
+    return this.navigate(url, timeoutMs);
+  }
+
+  async reload(timeoutMs: number): Promise<void> {
+    this.requireOpen('reload');
+    await this.waitForLoad(() => this.send('Page.reload', {}, timeoutMs), timeoutMs, false);
+  }
+
+  async eval(script: string, timeoutMs: number): Promise<unknown> {
+    this.requireOpen('eval');
+    return this.evalRaw(script, timeoutMs);
+  }
+
+  async waitForFunction(expr: string, timeoutMs: number): Promise<unknown> {
+    this.requireOpen('waitForFunction');
+    const deadline = Date.now() + timeoutMs;
+    let lastError: unknown = null;
+    while (Date.now() < deadline) {
+      try {
+        const value = await this.evalRaw(expr, Math.max(500, deadline - Date.now()));
+        if (value) return value;
+        lastError = null;
+      } catch (error) {
+        lastError = error;
+      }
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) break;
+      await delay(Math.min(15, remaining));
+    }
+    const suffix = lastError instanceof Error ? `\n${lastError.message}` : '';
+    throw new Error(`Wait timed out after ${timeoutMs}ms${suffix}`);
+  }
+
+  async press(chord: string, timeoutMs: number): Promise<void> {
+    this.requireOpen('press');
+    await this.dispatchKey(chord, timeoutMs);
+  }
+
+  async keyDown(chord: string, timeoutMs: number): Promise<void> {
+    this.requireOpen('keyDown');
+    const { modifiers, spec } = parseKeyChord(chord);
+    const downModifiers = modifiers | this.modifierBitFor(spec.key);
+    const hasControl = (downModifiers & 2) !== 0 || (downModifiers & 4) !== 0 || (downModifiers & 1) !== 0;
+    const printable = !hasControl && typeof spec.text === 'string' && spec.text.length > 0;
+    await this.send(
+      'Input.dispatchKeyEvent',
+      {
+        type: printable ? 'keyDown' : 'rawKeyDown',
+        modifiers: downModifiers,
+        key: spec.key,
+        code: spec.code,
+        windowsVirtualKeyCode: spec.keyCode,
+        nativeVirtualKeyCode: spec.keyCode,
+        ...(printable ? { text: spec.text, unmodifiedText: spec.unmodifiedText ?? spec.text } : {}),
+      },
+      timeoutMs,
+    );
+  }
+
+  async keyUp(chord: string, timeoutMs: number): Promise<void> {
+    this.requireOpen('keyUp');
+    const { modifiers, spec } = parseKeyChord(chord);
+    await this.send(
+      'Input.dispatchKeyEvent',
+      {
+        type: 'keyUp',
+        modifiers: modifiers & ~this.modifierBitFor(spec.key),
+        key: spec.key,
+        code: spec.code,
+        windowsVirtualKeyCode: spec.keyCode,
+        nativeVirtualKeyCode: spec.keyCode,
+      },
+      timeoutMs,
+    );
+  }
+
+  async insertText(text: string, timeoutMs: number): Promise<void> {
+    this.requireOpen('insertText');
+    await this.send('Input.insertText', { text }, timeoutMs);
+  }
+
+  async getCookies(timeoutMs: number): Promise<Array<{ name?: string; value?: string }>> {
+    this.requireOpen('getCookies');
+    const res = await this.send('Network.getAllCookies', {}, timeoutMs);
+    return Array.isArray(res.cookies) ? (res.cookies as Array<{ name?: string; value?: string }>) : [];
+  }
+
+  async clearCookies(timeoutMs: number): Promise<void> {
+    this.requireOpen('clearCookies');
+    await this.send('Network.clearBrowserCookies', {}, timeoutMs);
+  }
+
+  async setCookie(
+    cookie: { name: string; value: string; url?: string; httpOnly?: boolean; sameSite?: string },
+    timeoutMs: number,
+  ): Promise<void> {
+    this.requireOpen('setCookie');
+    await this.send(
+      'Network.setCookie',
+      {
+        name: cookie.name,
+        value: cookie.value,
+        ...(cookie.url ? { url: cookie.url } : {}),
+        httpOnly: cookie.httpOnly === true,
+        ...(cookie.sameSite ? { sameSite: cookie.sameSite } : {}),
+      },
+      timeoutMs,
+    );
+  }
+
+  async setViewport(width: number, height: number, deviceScaleFactor: number, timeoutMs: number): Promise<void> {
+    this.requireOpen('setViewport');
+    await this.send(
+      'Emulation.setDeviceMetricsOverride',
+      { width, height, deviceScaleFactor, mobile: false },
+      timeoutMs,
+    );
+  }
+
+  async setMedia(scheme: 'dark' | 'light', timeoutMs: number): Promise<void> {
+    this.requireOpen('setMedia');
+    await this.send(
+      'Emulation.setEmulatedMedia',
+      { features: [{ name: 'prefers-color-scheme', value: scheme }] },
+      timeoutMs,
+    );
+  }
+
+  async url(timeoutMs: number): Promise<string> {
+    this.requireOpen('url');
+    const current = await this.evalRaw('location.href', timeoutMs);
+    return typeof current === 'string' ? current : '';
+  }
+
+  async count(selector: string, timeoutMs: number): Promise<number> {
+    this.requireOpen('count');
+    const found = await this.evalRaw(`document.querySelectorAll(${JSON.stringify(selector)}).length`, timeoutMs);
+    return typeof found === 'number' ? found : 0;
+  }
+
+  async text(selector: string, timeoutMs: number): Promise<string> {
+    this.requireOpen('text');
+    const found = await this.evalRaw(`document.querySelector(${JSON.stringify(selector)})?.textContent ?? ''`, timeoutMs);
+    return typeof found === 'string' ? found : '';
+  }
+
+  async attribute(selector: string, attr: string, timeoutMs: number): Promise<string | null> {
+    this.requireOpen('attribute');
+    const found = await this.evalRaw(
+      `document.querySelector(${JSON.stringify(selector)})?.getAttribute(${JSON.stringify(attr)}) ?? null`,
+      timeoutMs,
+    );
+    return typeof found === 'string' ? found : null;
+  }
+
+  async value(selector: string, timeoutMs: number): Promise<string> {
+    this.requireOpen('value');
+    const found = await this.evalRaw(
+      `(() => { const el = document.querySelector(${JSON.stringify(selector)}); return el && 'value' in el ? String(el.value ?? '') : ''; })()`,
+      timeoutMs,
+    );
+    return typeof found === 'string' ? found : '';
+  }
+
+  async isVisible(selector: string, timeoutMs: number): Promise<boolean> {
+    this.requireOpen('isVisible');
+    const visible = await this.evalRaw(
+      `(() => {
+        const el = document.querySelector(${JSON.stringify(selector)});
+        if (!el || !el.isConnected) return false;
+        const style = getComputedStyle(el);
+        if (style.display === 'none' || style.visibility === 'hidden') return false;
+        if (el.hidden) return false;
+        const box = el.getBoundingClientRect();
+        return box.width > 0 && box.height > 0;
+      })()`,
+      timeoutMs,
+    );
+    return visible === true;
+  }
+
+  async scrollIntoView(selector: string, timeoutMs: number): Promise<void> {
+    this.requireOpen('scrollIntoView');
+    await this.evalRaw(
+      `document.querySelector(${JSON.stringify(selector)})?.scrollIntoView({ block: 'center', inline: 'center' })`,
+      timeoutMs,
+    );
+  }
+
+  async focus(selector: string, timeoutMs: number): Promise<void> {
+    this.requireOpen('focus');
+    await this.evalRaw(`document.querySelector(${JSON.stringify(selector)})?.focus()`, timeoutMs);
+  }
+
+  async click(selector: string, timeoutMs: number): Promise<void> {
+    this.requireOpen('click');
+    const point = await this.elementCenter(selector, timeoutMs);
+    await this.moveMouse(point.x, point.y, 1, timeoutMs);
+    await this.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: point.x, y: point.y, button: 'left', clickCount: 1 }, timeoutMs);
+    await this.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: point.x, y: point.y, button: 'left', clickCount: 1 }, timeoutMs);
+  }
+
+  async mouseMove(x: number, y: number, steps: number, timeoutMs: number): Promise<void> {
+    this.requireOpen('mouseMove');
+    await this.moveMouse(x, y, steps, timeoutMs);
+  }
+
+  async mouseDown(button: 'left' | 'right' | 'middle', timeoutMs: number): Promise<void> {
+    this.requireOpen('mouseDown');
+    await this.send(
+      'Input.dispatchMouseEvent',
+      { type: 'mousePressed', x: this.mouseX, y: this.mouseY, button, clickCount: 1 },
+      timeoutMs,
+    );
+  }
+
+  async mouseUp(button: 'left' | 'right' | 'middle', timeoutMs: number): Promise<void> {
+    this.requireOpen('mouseUp');
+    await this.send(
+      'Input.dispatchMouseEvent',
+      { type: 'mouseReleased', x: this.mouseX, y: this.mouseY, button, clickCount: 1 },
+      timeoutMs,
+    );
+  }
+
+  async drag(sourceSelector: string, targetSelector: string, timeoutMs: number): Promise<void> {
+    this.requireOpen('drag');
+    const src = await this.elementCenter(sourceSelector, timeoutMs);
+    const dst = await this.elementCenter(targetSelector, timeoutMs);
+    await this.moveMouse(src.x, src.y, 1, timeoutMs);
+    await this.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: src.x, y: src.y, button: 'left', clickCount: 1 }, timeoutMs);
+    await this.moveMouse(dst.x, dst.y, 8, timeoutMs);
+    await this.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: dst.x, y: dst.y, button: 'left', clickCount: 1 }, timeoutMs);
+  }
+
+  async fill(selector: string, text: string, timeoutMs: number): Promise<void> {
+    this.requireOpen('fill');
+    await this.evalRaw(
+      `(() => {
+        const el = document.querySelector(${JSON.stringify(selector)});
+        if (!el) throw new Error('element not found');
+        el.focus();
+        const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+        const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+        if (setter) setter.call(el, ${JSON.stringify(text)});
+        else el.value = ${JSON.stringify(text)};
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+        return true;
+      })()`,
+      timeoutMs,
+    );
+  }
+
+  async type(selector: string, text: string, timeoutMs: number): Promise<void> {
+    this.requireOpen('type');
+    await this.evalRaw(`document.querySelector(${JSON.stringify(selector)})?.focus()`, timeoutMs);
+    for (const ch of text) {
+      await this.dispatchKey(ch === ' ' ? 'Space' : ch, timeoutMs);
+    }
+  }
+
+  async routeNetwork(pattern: string, action: { body: string } | { abort: true }, timeoutMs: number): Promise<void> {
+    this.requireOpen('routeNetwork');
+    this.routes.push({
+      regex: globToRegex(pattern),
+      ...('abort' in action ? { abort: true } : { body: action.body }),
+    });
+    if (!this.fetchEnabled) {
+      await this.send('Fetch.enable', { patterns: [{ urlPattern: '*' }] }, timeoutMs);
+      this.fetchEnabled = true;
+    }
+  }
+
+  async unrouteNetwork(timeoutMs: number): Promise<void> {
+    this.requireOpen('unrouteNetwork');
+    this.routes = [];
+    if (this.fetchEnabled) {
+      await this.send('Fetch.disable', {}, timeoutMs);
+      this.fetchEnabled = false;
+    }
+  }
+
+  async screenshot(path: string, timeoutMs: number): Promise<string> {
+    this.requireOpen('screenshot');
+    const res = await this.send('Page.captureScreenshot', { format: 'png' }, timeoutMs);
+    const data = typeof res.data === 'string' ? res.data : '';
+    if (path && data) {
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, Buffer.from(data, 'base64'));
+    }
+    return path;
+  }
+
+  getConsoleMessages(): ConsoleEntry[] {
+    return [...this.consoleMessages];
+  }
+
+  getPageErrors(): PageErrorEntry[] {
+    return [...this.pageErrors];
   }
 
   private async dispatchKey(chord: string, timeoutMs: number): Promise<void> {
@@ -855,7 +1189,7 @@ export class CdpSession {
     );
   }
 
-  private async mouseMove(x: number, y: number, steps: number, timeoutMs: number): Promise<void> {
+  private async moveMouse(x: number, y: number, steps: number, timeoutMs: number): Promise<void> {
     const count = Math.max(1, steps);
     const startX = this.mouseX;
     const startY = this.mouseY;
@@ -880,340 +1214,5 @@ export class CdpSession {
       timeoutMs,
     )) as { x: number; y: number };
     return box;
-  }
-
-  async execute(args: string[], timeoutMs: number, stdin?: string): Promise<Record<string, unknown>> {
-    let index = 0;
-    let initScriptPath: string | null = null;
-    while (index < args.length && args[index]?.startsWith('--')) {
-      const flag = args[index];
-      if (flag === '--init-script') {
-        initScriptPath = args[index + 1] ?? null;
-        index += 2;
-      } else {
-        index += 1;
-      }
-    }
-    const cmd = args[index] ?? '';
-    const rest = args.slice(index + 1);
-
-    if (cmd === 'close') {
-      await this.close();
-      return {};
-    }
-
-    if (cmd === 'open') {
-      const url = rest[0] ?? 'about:blank';
-      if (!this.isOpen()) {
-        await this.launch(initScriptPath, timeoutMs);
-      }
-      return this.navigate(url, timeoutMs);
-    }
-
-    if (!this.isOpen()) {
-      throw new Error(`CDP session not started before command: ${args.join(' ')}`);
-    }
-
-    if (cmd === 'reload') {
-      await this.waitForLoad(() => this.send('Page.reload', {}, timeoutMs), timeoutMs, false);
-      return {};
-    }
-
-    if (cmd === 'eval') {
-      const script = rest[0] === '--stdin' ? (stdin ?? '') : (rest[0] ?? '');
-      const value = await this.evalRaw(script, timeoutMs);
-      return { result: value };
-    }
-
-    if (cmd === 'wait') {
-      if (rest[0] === '--fn') {
-        const expr = rest[1] ?? 'false';
-        const deadline = Date.now() + timeoutMs;
-        let lastError: unknown = null;
-        while (Date.now() < deadline) {
-          try {
-            const value = await this.evalRaw(expr, Math.max(500, deadline - Date.now()));
-            if (value) return { result: value };
-            lastError = null;
-          } catch (error) {
-            lastError = error;
-          }
-          const remaining = deadline - Date.now();
-          if (remaining <= 0) break;
-          await delay(Math.min(15, remaining));
-        }
-        const suffix = lastError instanceof Error ? `\n${lastError.message}` : '';
-        throw new Error(`Wait timed out after ${timeoutMs}ms${suffix}`);
-      }
-      return {};
-    }
-
-    if (cmd === 'press') {
-      await this.dispatchKey(rest[0] ?? '', timeoutMs);
-      return {};
-    }
-
-    if (cmd === 'cookies') {
-      const sub = rest[0];
-      if (sub === 'get') {
-        const res = await this.send('Network.getAllCookies', {}, timeoutMs);
-        return { cookies: res.cookies ?? [] };
-      }
-      if (sub === 'clear') {
-        await this.send('Network.clearBrowserCookies', {}, timeoutMs);
-        return {};
-      }
-      if (sub === 'set') {
-        const name = rest[1] ?? '';
-        const value = rest[2] ?? '';
-        let url: string | undefined;
-        let httpOnly = false;
-        let sameSite: string | undefined;
-        for (let i = 3; i < rest.length; i += 1) {
-          if (rest[i] === '--url') {
-            url = rest[i + 1];
-            i += 1;
-          } else if (rest[i] === '--http-only') {
-            httpOnly = true;
-          } else if (rest[i] === '--same-site') {
-            sameSite = rest[i + 1];
-            i += 1;
-          }
-        }
-        await this.send(
-          'Network.setCookie',
-          {
-            name,
-            value,
-            ...(url ? { url } : {}),
-            httpOnly,
-            ...(sameSite ? { sameSite } : {}),
-          },
-          timeoutMs,
-        );
-        return {};
-      }
-    }
-
-    if (cmd === 'set') {
-      const sub = rest[0];
-      if (sub === 'viewport') {
-        const width = Number(rest[1] ?? 1280);
-        const height = Number(rest[2] ?? 720);
-        await this.send(
-          'Emulation.setDeviceMetricsOverride',
-          { width, height, deviceScaleFactor: 1, mobile: false },
-          timeoutMs,
-        );
-        return {};
-      }
-      if (sub === 'media') {
-        const scheme = rest[1] === 'dark' ? 'dark' : 'light';
-        await this.send(
-          'Emulation.setEmulatedMedia',
-          { features: [{ name: 'prefers-color-scheme', value: scheme }] },
-          timeoutMs,
-        );
-        return {};
-      }
-    }
-
-    if (cmd === 'get') {
-      const sub = rest[0];
-      if (sub === 'url') {
-        const url = await this.evalRaw('location.href', timeoutMs);
-        return { url: typeof url === 'string' ? url : '' };
-      }
-      if (sub === 'count') {
-        const selector = rest[1] ?? '';
-        const count = await this.evalRaw(`document.querySelectorAll(${JSON.stringify(selector)}).length`, timeoutMs);
-        return { count: typeof count === 'number' ? count : 0 };
-      }
-      if (sub === 'text') {
-        const selector = rest[1] ?? '';
-        const text = await this.evalRaw(`document.querySelector(${JSON.stringify(selector)})?.textContent ?? ''`, timeoutMs);
-        return { text: typeof text === 'string' ? text : '' };
-      }
-      if (sub === 'attr') {
-        const selector = rest[1] ?? '';
-        const attr = rest[2] ?? '';
-        const value = await this.evalRaw(
-          `document.querySelector(${JSON.stringify(selector)})?.getAttribute(${JSON.stringify(attr)}) ?? null`,
-          timeoutMs,
-        );
-        return { value: typeof value === 'string' ? value : null };
-      }
-      if (sub === 'value') {
-        const selector = rest[1] ?? '';
-        const value = await this.evalRaw(
-          `(() => { const el = document.querySelector(${JSON.stringify(selector)}); return el && 'value' in el ? String(el.value ?? '') : ''; })()`,
-          timeoutMs,
-        );
-        return { value: typeof value === 'string' ? value : '' };
-      }
-    }
-
-    if (cmd === 'is' && rest[0] === 'visible') {
-      const selector = rest[1] ?? '';
-      const visible = await this.evalRaw(
-        `(() => {
-          const el = document.querySelector(${JSON.stringify(selector)});
-          if (!el || !el.isConnected) return false;
-          const style = getComputedStyle(el);
-          if (style.display === 'none' || style.visibility === 'hidden') return false;
-          if (el.hidden) return false;
-          const box = el.getBoundingClientRect();
-          return box.width > 0 && box.height > 0;
-        })()`,
-        timeoutMs,
-      );
-      return { visible: visible === true };
-    }
-
-    if (cmd === 'scrollintoview') {
-      const selector = rest[0] ?? '';
-      await this.evalRaw(
-        `document.querySelector(${JSON.stringify(selector)})?.scrollIntoView({ block: 'center', inline: 'center' })`,
-        timeoutMs,
-      );
-      return {};
-    }
-
-    if (cmd === 'focus') {
-      const selector = rest[0] ?? '';
-      await this.evalRaw(`document.querySelector(${JSON.stringify(selector)})?.focus()`, timeoutMs);
-      return {};
-    }
-
-    if (cmd === 'click') {
-      const selector = rest[0] ?? '';
-      const point = await this.elementCenter(selector, timeoutMs);
-      await this.mouseMove(point.x, point.y, 1, timeoutMs);
-      await this.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: point.x, y: point.y, button: 'left', clickCount: 1 }, timeoutMs);
-      await this.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: point.x, y: point.y, button: 'left', clickCount: 1 }, timeoutMs);
-      return {};
-    }
-
-    if (cmd === 'mouse') {
-      const sub = rest[0];
-      if (sub === 'move') {
-        const x = Number(rest[1] ?? 0);
-        const y = Number(rest[2] ?? 0);
-        let steps = 1;
-        for (let i = 3; i < rest.length; i += 1) {
-          if (rest[i] === '--steps') {
-            steps = Number(rest[i + 1] ?? 1);
-            i += 1;
-          }
-        }
-        await this.mouseMove(x, y, steps, timeoutMs);
-        return {};
-      }
-      if (sub === 'down' || sub === 'up') {
-        const button = rest[1] === 'right' ? 'right' : rest[1] === 'middle' ? 'middle' : 'left';
-        await this.send(
-          'Input.dispatchMouseEvent',
-          {
-            type: sub === 'down' ? 'mousePressed' : 'mouseReleased',
-            x: this.mouseX,
-            y: this.mouseY,
-            button,
-            clickCount: 1,
-          },
-          timeoutMs,
-        );
-        return {};
-      }
-    }
-
-    if (cmd === 'drag') {
-      const src = await this.elementCenter(rest[0] ?? '', timeoutMs);
-      const dst = await this.elementCenter(rest[1] ?? '', timeoutMs);
-      await this.mouseMove(src.x, src.y, 1, timeoutMs);
-      await this.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: src.x, y: src.y, button: 'left', clickCount: 1 }, timeoutMs);
-      await this.mouseMove(dst.x, dst.y, 8, timeoutMs);
-      await this.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: dst.x, y: dst.y, button: 'left', clickCount: 1 }, timeoutMs);
-      return {};
-    }
-
-    if (cmd === 'fill') {
-      const selector = rest[0] ?? '';
-      const text = rest[1] ?? '';
-      await this.evalRaw(
-        `(() => {
-          const el = document.querySelector(${JSON.stringify(selector)});
-          if (!el) throw new Error('element not found');
-          el.focus();
-          const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
-          const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
-          if (setter) setter.call(el, ${JSON.stringify(text)});
-          else el.value = ${JSON.stringify(text)};
-          el.dispatchEvent(new Event('input', { bubbles: true }));
-          el.dispatchEvent(new Event('change', { bubbles: true }));
-          return true;
-        })()`,
-        timeoutMs,
-      );
-      return {};
-    }
-
-    if (cmd === 'type') {
-      const selector = rest[0] ?? '';
-      const text = rest[1] ?? '';
-      await this.evalRaw(`document.querySelector(${JSON.stringify(selector)})?.focus()`, timeoutMs);
-      for (const ch of text) {
-        await this.dispatchKey(ch === ' ' ? 'Space' : ch, timeoutMs);
-      }
-      return {};
-    }
-
-    if (cmd === 'network') {
-      const sub = rest[0];
-      if (sub === 'route') {
-        const pattern = rest[1] ?? '';
-        let body = '';
-        for (let i = 2; i < rest.length; i += 1) {
-          if (rest[i] === '--body') {
-            body = rest[i + 1] ?? '';
-            i += 1;
-          }
-        }
-        this.routes.push({ regex: globToRegex(pattern), body });
-        if (!this.fetchEnabled) {
-          await this.send('Fetch.enable', { patterns: [{ urlPattern: '*' }] }, timeoutMs);
-          this.fetchEnabled = true;
-        }
-        return {};
-      }
-      if (sub === 'unroute') {
-        this.routes = [];
-        if (this.fetchEnabled) {
-          await this.send('Fetch.disable', {}, timeoutMs);
-          this.fetchEnabled = false;
-        }
-        return {};
-      }
-    }
-
-    if (cmd === 'screenshot') {
-      const path = rest[0] ?? '';
-      const res = await this.send('Page.captureScreenshot', { format: 'png' }, timeoutMs);
-      const data = typeof res.data === 'string' ? res.data : '';
-      if (path && data) {
-        mkdirSync(dirname(path), { recursive: true });
-        writeFileSync(path, Buffer.from(data, 'base64'));
-      }
-      return { path };
-    }
-
-    if (cmd === 'console') {
-      return { messages: [...this.consoleMessages] };
-    }
-
-    if (cmd === 'errors') {
-      return { errors: [...this.pageErrors] };
-    }
-
-    throw new Error(`unsupported CDP command: ${args.join(' ')}`);
   }
 }

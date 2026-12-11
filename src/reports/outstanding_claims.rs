@@ -14,9 +14,10 @@ use crate::patients;
 use crate::permissions::Permission;
 use crate::receipts;
 
+use super::common::{group_by_applied_filters, office_in_scope};
 use super::model::{
-    AppliedFilter, Cell, Column, ColumnKind, DefaultPeriod, Definition, Filter, GroupByOption,
-    Period, Report, ReportDef, ReportError, ReportGroup, ReportRequest, Row,
+    Cell, Column, ColumnKind, DefaultPeriod, Definition, Filter, GroupByOption, Period, Report,
+    ReportDef, ReportError, ReportGroup, ReportRequest, Row,
 };
 
 const NAME: &str = "outstanding_claims";
@@ -82,14 +83,6 @@ impl Grouping {
             Some(GROUP_CARRIER) => Ok(Self::Carrier),
             Some(GROUP_WORKLIST) => Ok(Self::Worklist),
             Some(_) => Err(ReportError::Invalid(Filter::GroupBy.name())),
-        }
-    }
-
-    fn label(self) -> &'static str {
-        match self {
-            Self::Bucket => "By age bucket",
-            Self::Carrier => "By carrier",
-            Self::Worklist => "Worklist",
         }
     }
 }
@@ -221,10 +214,6 @@ impl WindowRates {
     }
 }
 
-fn in_scope(office_id: &str, held: &BTreeSet<String>, requested: Option<&str>) -> bool {
-    held.contains(office_id) && requested.is_none_or(|wanted| wanted == office_id)
-}
-
 fn bucket_index(age_days: i64) -> usize {
     match age_days {
         ..=30 => 0,
@@ -301,7 +290,7 @@ fn insurance_balance_by_claim(
     let receivables = receipts::open_receivables(db)?;
     let mut by_claim: BTreeMap<String, i64> = BTreeMap::new();
     for item in receivables {
-        if !in_scope(&item.office_id, held, office_id) {
+        if !office_in_scope(&item.office_id, held, office_id) {
             continue;
         }
         if let Some(claim_id) = item.claim_id {
@@ -329,7 +318,7 @@ fn scoped_open_claims(
     let by_claim = insurance_balance_by_claim(db, held, office_id)?;
     let mut claims = Vec::new();
     for stored in load_open_claims(db)? {
-        if !in_scope(&stored.office_id, held, office_id) {
+        if !office_in_scope(&stored.office_id, held, office_id) {
             continue;
         }
         let Some(status) = ClaimState::parse(&stored.status) else {
@@ -469,7 +458,7 @@ fn compute_window_rates(
     let (from, to, window_label) = rate_window(today, period)?;
     let mut outcomes: BTreeMap<String, EventOutcome> = BTreeMap::new();
     for (claim_id, event_type, recorded_at, claim_office) in load_claim_history_events(db)? {
-        if !in_scope(&claim_office, held, office_id) {
+        if !office_in_scope(&claim_office, held, office_id) {
             continue;
         }
         let outcome = outcomes.entry(claim_id).or_default();
@@ -563,35 +552,25 @@ fn definitions(rates: &WindowRates) -> Vec<Definition> {
     .collect()
 }
 
-fn column(key: &str, label: &str, kind: ColumnKind, basis: Option<&str>, phi: bool) -> Column {
-    Column {
-        key: key.to_string(),
-        label: label.to_string(),
-        kind,
-        basis: basis.map(str::to_string),
-        phi,
-    }
-}
-
 fn summary_columns(first_key: &str, first_label: &str) -> Vec<Column> {
     vec![
-        column(first_key, first_label, ColumnKind::Text, None, false),
-        column("claims", "Claims", ColumnKind::Count, None, false),
-        column(
+        Column::new(first_key, first_label, ColumnKind::Text, None, false),
+        Column::new("claims", "Claims", ColumnKind::Count, None, false),
+        Column::new(
             "stalled",
             "Stalled 45+d",
             ColumnKind::Count,
             Some(STALLED_BASIS),
             false,
         ),
-        column(
+        Column::new(
             "billed",
             "Billed fee",
             ColumnKind::Money,
             Some(BILLED_BASIS),
             false,
         ),
-        column(
+        Column::new(
             "open_insurance",
             "Open insurance",
             ColumnKind::Money,
@@ -603,26 +582,26 @@ fn summary_columns(first_key: &str, first_label: &str) -> Vec<Column> {
 
 fn detail_columns() -> Vec<Column> {
     vec![
-        column("patient", "Patient", ColumnKind::Text, None, true),
-        column("carrier", "Carrier", ColumnKind::Text, None, false),
-        column("submitted_on", "Submitted", ColumnKind::Date, None, false),
-        column("age_days", "Age (days)", ColumnKind::Count, None, false),
-        column(
+        Column::new("patient", "Patient", ColumnKind::Text, None, true),
+        Column::new("carrier", "Carrier", ColumnKind::Text, None, false),
+        Column::new("submitted_on", "Submitted", ColumnKind::Date, None, false),
+        Column::new("age_days", "Age (days)", ColumnKind::Count, None, false),
+        Column::new(
             "stalled",
             "Stalled 45+d",
             ColumnKind::Text,
             Some(STALLED_BASIS),
             false,
         ),
-        column("status", "Status", ColumnKind::Text, None, false),
-        column(
+        Column::new("status", "Status", ColumnKind::Text, None, false),
+        Column::new(
             "billed",
             "Billed fee",
             ColumnKind::Money,
             Some(BILLED_BASIS),
             false,
         ),
-        column(
+        Column::new(
             "open_insurance",
             "Open insurance",
             ColumnKind::Money,
@@ -752,18 +731,6 @@ fn carrier_view(claims: &[OpenClaim]) -> (Vec<Column>, Vec<Row>, Vec<Cell>) {
     )
 }
 
-fn applied_filters(request: &ReportRequest, grouping: Grouping) -> Vec<AppliedFilter> {
-    request
-        .group_by
-        .iter()
-        .map(|value| AppliedFilter {
-            name: Filter::GroupBy.name().to_string(),
-            value: value.clone(),
-            label: grouping.label().to_string(),
-        })
-        .collect()
-}
-
 fn run(
     db: &Db,
     _reader: &Reader,
@@ -785,7 +752,7 @@ fn run(
     let claims = scoped_open_claims(db, today, held, office_id)?;
     let rates = compute_window_rates(db, today, period.as_ref(), held, office_id)?;
     let defs = definitions(&rates);
-    let filters = applied_filters(request, grouping);
+    let filters = group_by_applied_filters(&DEF, request);
 
     if let Some(drill) = drill {
         let shown: Vec<&OpenClaim> = claims.iter().filter(|claim| drill.matches(claim)).collect();

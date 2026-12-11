@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { MorningHuddlePayload } from './api/types';
+  import OverlayCard from './OverlayCard.svelte';
   import { formatBasisPoints, huddleFlagLabel } from './menu/analytics';
   import { formatCents } from './menu/ledger';
   import { shortDate } from './time';
@@ -27,24 +28,23 @@
   }
 </script>
 
-<div class="layer" data-testid="huddle-card" role="dialog" aria-label="Morning huddle">
-  <button class="scrim" type="button" aria-label="Close" onclick={onclose}></button>
-  <div class="panel">
-    <div class="head">
-      <div class="title-group">
-        <h2 data-testid="huddle-title">
-          Morning huddle · {huddle.office_name} · {shortDate(huddle.date)}
-        </h2>
-      </div>
-      <div class="head-actions">
-        {#if onchangeday}
-          <button type="button" class="tool-btn" data-testid="huddle-day-btn" onclick={onchangeday}>
-            Day… <kbd>t</kbd>
-          </button>
-        {/if}
-        <button class="close" type="button" aria-label="Close" onclick={onclose}>×</button>
-      </div>
-    </div>
+<OverlayCard
+  testid="huddle-card"
+  ariaLabel="Morning huddle"
+  title={`Morning huddle · ${huddle.office_name} · ${shortDate(huddle.date)}`}
+  titleTestid="huddle-title"
+  width="920px"
+  headAlign="center"
+  printable
+  {onclose}
+>
+  {#snippet headerActions()}
+    {#if onchangeday}
+      <button type="button" class="tool-btn" data-testid="huddle-day-btn" onclick={onchangeday}>
+        Day… <kbd>t</kbd>
+      </button>
+    {/if}
+  {/snippet}
 
     <div class="metrics" data-testid="huddle-summary">
       <div class="metric">
@@ -172,58 +172,9 @@
     {/if}
 
     <p class="keys muted"><kbd>t</kbd> Day… · <kbd>p</kbd> Print · <kbd>Esc</kbd> Close</p>
-  </div>
-</div>
+</OverlayCard>
 
 <style>
-  .layer {
-    position: fixed;
-    inset: 0;
-    z-index: 40;
-    display: flex;
-    justify-content: center;
-    align-items: flex-start;
-    padding: 8vh 16px 16px;
-  }
-
-  .scrim {
-    position: absolute;
-    inset: 0;
-    border: 0;
-    padding: 0;
-    background: color-mix(in srgb, var(--ink) 35%, transparent);
-    cursor: default;
-  }
-
-  .panel {
-    position: relative;
-    z-index: 1;
-    width: min(920px, 100%);
-    max-height: calc(100vh - 12vh - 16px);
-    overflow: auto;
-    padding: 0 16px 16px;
-    background: var(--surface);
-    border: 1px solid var(--hairline);
-    border-radius: var(--radius-panel);
-    box-shadow: var(--shadow);
-    font-size: var(--text-base);
-    color: var(--ink);
-  }
-
-  .head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-    padding: 16px 0 8px;
-  }
-
-  .head-actions {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-  }
-
   .tool-btn {
     border: 1px solid var(--hairline);
     border-radius: var(--radius-control);
@@ -234,30 +185,12 @@
     cursor: pointer;
   }
 
-  h2 {
-    margin: 0;
-    font-size: var(--text-lg);
-    font-weight: 650;
-  }
-
   h3 {
     margin: 16px 0 6px;
     font-size: var(--text-sm);
     font-weight: 650;
     text-transform: uppercase;
     color: var(--secondary);
-  }
-
-  .close {
-    width: 32px;
-    height: 32px;
-    border: 0;
-    border-radius: var(--radius-control);
-    background: transparent;
-    color: var(--secondary);
-    font-size: var(--text-lg);
-    line-height: 1;
-    cursor: pointer;
   }
 
   .metrics {
@@ -293,22 +226,13 @@
     font-size: var(--text-sm);
   }
 
-  table {
-    width: 100%;
-    border-collapse: collapse;
-  }
-
   th,
   td {
     padding: 5px 8px;
-    text-align: left;
-    border-bottom: 1px solid var(--hairline);
     font-variant-numeric: tabular-nums;
   }
 
   th {
-    color: var(--secondary);
-    font-weight: 600;
     font-size: var(--text-sm);
   }
 
@@ -324,41 +248,5 @@
     text-decoration: underline;
     cursor: pointer;
     font: inherit;
-  }
-
-  .keys {
-    margin: 16px 0 0;
-    font-size: var(--text-sm);
-  }
-
-  .muted {
-    color: var(--secondary);
-  }
-
-  @media print {
-    :global(.app-shell:has(> [data-print-host]) > :not([data-print-host])) {
-      display: none;
-    }
-
-    .layer {
-      position: static;
-      padding: 0;
-    }
-
-    .scrim,
-    .close,
-    .head-actions,
-    .keys {
-      display: none;
-    }
-
-    .panel {
-      width: 100%;
-      max-height: none;
-      overflow: visible;
-      border: 0;
-      box-shadow: none;
-      padding: 0;
-    }
   }
 </style>

@@ -2,6 +2,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use chrono::NaiveDate;
 use rusqlite::{OptionalExtension, params};
+use serde::Serialize;
+use ts_rs::TS;
 
 use crate::charges::patient_of_procedure;
 use crate::claims::{self, ClaimState};
@@ -221,27 +223,7 @@ pub enum ReceiptError {
     Database(rusqlite::Error),
 }
 
-impl From<rusqlite::Error> for ReceiptError {
-    fn from(failure: rusqlite::Error) -> Self {
-        ReceiptError::Database(failure)
-    }
-}
-
-impl From<ZoneError> for ReceiptError {
-    fn from(failure: ZoneError) -> Self {
-        ReceiptError::Zone(failure)
-    }
-}
-
-impl From<ReceiptError> for CommandError {
-    fn from(failure: ReceiptError) -> Self {
-        match failure {
-            ReceiptError::Database(failure) => CommandError::Database(failure),
-            ReceiptError::Journal(failure) => failure.into(),
-            other => CommandError::Receipt(other),
-        }
-    }
-}
+crate::commands::command_error_impl!(ReceiptError => Receipt, zone: zone_wrap, into: [Journal]);
 
 pub(crate) struct AllocatedCharge<'a> {
     pub(crate) allocation: &'a NewAllocation<'a>,
@@ -1865,7 +1847,9 @@ fn charged_procedures_oldest_first(db: &Db, patient_id: &str) -> rusqlite::Resul
         .collect()
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(rename = "LedgerRowKindPayload")]
 pub enum LedgerRowKind {
     Charge,
     LateCancelFee,
@@ -1900,7 +1884,9 @@ impl LedgerRowKind {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(rename = "EntryActionPayload")]
 pub enum RowAction {
     Reverse,
     Refund,

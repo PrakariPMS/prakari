@@ -2,19 +2,15 @@ use chrono::{DateTime, FixedOffset};
 use rusqlite::OptionalExtension;
 use serde_json::json;
 
-use crate::bundle_import::clinical::{
-    ENTITY_PROCEDURE, ParsedTarget, lookup_patient_chart, lookup_procedure_code, parse_target,
-};
-use crate::bundle_import::core_entities::{
-    BundleOrganization, ENTITY_PROVIDER, external_id_exists, lookup_external_id,
-};
+use crate::bundle_import::batch::{BatchCtx, BatchSpec, external_id_exists, lookup_procedure_code};
+use crate::bundle_import::clinical::{ENTITY_PROCEDURE, ParsedTarget, parse_target};
+use crate::bundle_import::core_entities::{BundleOrganization, ENTITY_PROVIDER};
 use crate::bundle_import::types::*;
 use crate::chart_events::{self, NewEvent, StreamType};
 use crate::commands::{self, CommandError, CommandRequest};
 use crate::db::Db;
 use crate::documents::REGISTERED_EVENT;
 use crate::ids::new_ulid;
-use crate::imports;
 use crate::notes::{REVISION_ADDED_EVENT, SIGNED_EVENT};
 use crate::perio::exam_lifecycle::ExamEvent;
 use crate::permissions::{Access, Permission};
@@ -27,6 +23,11 @@ const IMPORT_CLINICAL_NOTES: &str = "import_bundle_clinical_notes";
 const IMPORT_PERIO_EXAMS: &str = "import_bundle_perio_exams";
 const IMPORT_DOCUMENTS: &str = "import_bundle_documents";
 
+const IMPORT: Access = Access {
+    permission: Permission::ImportRun,
+    office_id: None,
+};
+
 const PLAN_TABLE: &str = concat!("treatment", "_plan");
 const PLAN_ITEM_TABLE: &str = concat!("treatment", "_plan_item");
 pub(crate) const ENTITY_TREATMENT_PLAN: &str = PLAN_TABLE;
@@ -38,11 +39,6 @@ pub(crate) const ENTITY_DOCUMENT: &str = "document";
 const SCHEMA_VERSION: i64 = 1;
 const SITES_PER_FULL_ARCH_EXAM: i64 = 192;
 
-const IMPORT: Access = Access {
-    permission: Permission::ImportRun,
-    office_id: None,
-};
-
 pub fn import_bundle_treatment_plans(
     db: &Db,
     request: &CommandRequest,
@@ -50,6 +46,13 @@ pub fn import_bundle_treatment_plans(
     plans: &[TreatmentPlanRow],
     exceptions: &mut Vec<ImportException>,
 ) -> Result<Summary, CommandError> {
+    const SPEC: BatchSpec = BatchSpec {
+        operation: IMPORT_TREATMENT_PLANS,
+        category: PLAN_TABLE,
+        source_table: TREATMENT_PLANS_FILE,
+        skipped_key: keys::TREATMENT_PLANS_SKIPPED,
+        imported_key: keys::TREATMENT_PLANS,
+    };
     let mut summary = Summary::default();
     commands::run(
         db,
@@ -57,206 +60,197 @@ pub fn import_bundle_treatment_plans(
         request,
         IMPORT,
         |db, command| {
+            let mut ctx = BatchCtx::new(
+                db,
+                request,
+                command,
+                organization,
+                &mut summary,
+                exceptions,
+                SPEC,
+            );
             for row in plans {
-                if external_id_exists(
-                    db,
-                    &organization.source_system,
-                    ENTITY_TREATMENT_PLAN,
-                    &row.source_id,
-                )? {
-                    summary.add(keys::TREATMENT_PLANS_SKIPPED, 1);
-                    exceptions.push(ImportException {
-                        category: PLAN_TABLE.to_string(),
-                        source_table: TREATMENT_PLANS_FILE.to_string(),
-                        source_id: row.source_id.clone(),
-                        reason: "duplicate plan source_id skipped".to_string(),
-                    });
-                    continue;
-                }
-                let Some((patient_id, chart_id)) =
-                    lookup_patient_chart(db, &organization.source_system, &row.patient_source_id)?
-                else {
-                    summary.add(keys::TREATMENT_PLANS_SKIPPED, 1);
-                    exceptions.push(ImportException {
-                        category: PLAN_TABLE.to_string(),
-                        source_table: TREATMENT_PLANS_FILE.to_string(),
-                        source_id: row.source_id.clone(),
-                        reason: format!("patient {} not imported", row.patient_source_id),
-                    });
-                    continue;
-                };
-
-                let mut resolved_items = Vec::new();
-                for item in &row.items {
-                    if external_id_exists(
-                        db,
-                        &organization.source_system,
-                        ENTITY_TREATMENT_PLAN_ITEM,
-                        &item.source_id,
-                    )? {
-                        summary.add(keys::TREATMENT_PLAN_ITEMS_SKIPPED, 1);
-                        exceptions.push(ImportException {
-                            category: PLAN_ITEM_TABLE.to_string(),
-                            source_table: TREATMENT_PLANS_FILE.to_string(),
-                            source_id: item.source_id.clone(),
-                            reason: "duplicate plan item source_id skipped".to_string(),
-                        });
-                        continue;
-                    }
-                    let Some((procedure_code_id, _)) =
-                        lookup_procedure_code(db, &organization.practice_id, &item.code)?
-                    else {
-                        summary.add(keys::TREATMENT_PLAN_ITEMS_SKIPPED, 1);
-                        exceptions.push(ImportException {
-                            category: PLAN_ITEM_TABLE.to_string(),
-                            source_table: TREATMENT_PLANS_FILE.to_string(),
-                            source_id: item.source_id.clone(),
-                            reason: format!("unknown procedure code '{}'", item.code),
-                        });
-                        continue;
-                    };
-                    let target = match parse_target(item.tooth.as_deref(), item.surfaces.as_deref())
-                    {
-                        Ok(target) => target,
-                        Err(reason) => {
-                            summary.add(keys::TREATMENT_PLAN_ITEMS_SKIPPED, 1);
-                            exceptions.push(ImportException {
-                                category: PLAN_ITEM_TABLE.to_string(),
-                                source_table: TREATMENT_PLANS_FILE.to_string(),
-                                source_id: item.source_id.clone(),
-                                reason,
-                            });
-                            continue;
-                        }
-                    };
-                    resolved_items.push((item, procedure_code_id, target));
-                }
-
-                if resolved_items.is_empty() {
-                    summary.add(keys::TREATMENT_PLANS_SKIPPED, 1);
-                    exceptions.push(ImportException {
-                        category: PLAN_TABLE.to_string(),
-                        source_table: TREATMENT_PLANS_FILE.to_string(),
-                        source_id: row.source_id.clone(),
-                        reason: "plan has no valid importable items".to_string(),
-                    });
-                    continue;
-                }
-
-                let plan_id = new_ulid(db)?;
-                let version_id = new_ulid(db)?;
-                let version_payload = crate::db::to_json(&json!({
-                    "version_id": version_id,
-                    "version_number": 1,
-                    "label": row.label,
-                }))?;
-                chart_events::append_event(
-                    db,
-                    command,
-                    db.now_utc(),
-                    &NewEvent {
-                        chart_id: &chart_id,
-                        stream_type: StreamType::TreatmentPlan,
-                        stream_id: &plan_id,
-                        event_type: VERSION_CREATED_EVENT,
-                        schema_version: SCHEMA_VERSION,
-                        payload: &version_payload,
-                    },
-                )?;
-
-                for (item, procedure_code_id, target) in resolved_items {
-                    let item_id = new_ulid(db)?;
-                    let item_payload = plan_item_payload(
-                        &version_id,
-                        &item_id,
-                        &procedure_code_id,
-                        item,
-                        &target,
-                    )?;
-                    chart_events::append_event(
-                        db,
-                        command,
-                        db.now_utc(),
-                        &NewEvent {
-                            chart_id: &chart_id,
-                            stream_type: StreamType::TreatmentPlan,
-                            stream_id: &plan_id,
-                            event_type: ITEM_ADDED_EVENT,
-                            schema_version: SCHEMA_VERSION,
-                            payload: &item_payload,
-                        },
-                    )?;
-                    if item.status == "accepted" {
-                        let decision_payload = crate::db::to_json(&json!({
-                            "item_id": item_id,
-                            "estimate_id": serde_json::Value::Null,
-                        }))?;
-                        chart_events::append_event(
-                            db,
-                            command,
-                            db.now_utc(),
-                            &NewEvent {
-                                chart_id: &chart_id,
-                                stream_type: StreamType::TreatmentPlan,
-                                stream_id: &plan_id,
-                                event_type: ITEM_ACCEPTED_EVENT,
-                                schema_version: SCHEMA_VERSION,
-                                payload: &decision_payload,
-                            },
-                        )?;
-                    } else if item.status == "declined" {
-                        let decision_payload = crate::db::to_json(&json!({
-                            "item_id": item_id,
-                            "reason": serde_json::Value::Null,
-                            "follow_up_on": serde_json::Value::Null,
-                            "estimate_id": serde_json::Value::Null,
-                        }))?;
-                        chart_events::append_event(
-                            db,
-                            command,
-                            db.now_utc(),
-                            &NewEvent {
-                                chart_id: &chart_id,
-                                stream_type: StreamType::TreatmentPlan,
-                                stream_id: &plan_id,
-                                event_type: ITEM_DECLINED_EVENT,
-                                schema_version: SCHEMA_VERSION,
-                                payload: &decision_payload,
-                            },
-                        )?;
-                    }
-                    imports::record_external_identifier(
-                        db,
-                        &organization.source_system,
-                        ENTITY_TREATMENT_PLAN_ITEM,
-                        &item.source_id,
-                        &item_id,
-                    )?;
-                    summary.add(keys::TREATMENT_PLAN_ITEMS, 1);
-                }
-
-                imports::record_external_identifier(
-                    db,
-                    &organization.source_system,
-                    ENTITY_TREATMENT_PLAN,
-                    &row.source_id,
-                    &plan_id,
-                )?;
-                commands::audit_success(
-                    db,
-                    request,
-                    IMPORT_TREATMENT_PLANS,
-                    PLAN_TABLE,
-                    &plan_id,
-                    Some(&patient_id),
-                    command,
-                )?;
-                summary.add(keys::TREATMENT_PLANS, 1);
+                import_one_treatment_plan(&mut ctx, row)?;
             }
             Ok(organization.practice_id.clone())
         },
     )?;
     Ok(summary)
+}
+
+fn import_one_treatment_plan(
+    ctx: &mut BatchCtx<'_>,
+    row: &TreatmentPlanRow,
+) -> rusqlite::Result<()> {
+    if ctx.skip_if_duplicate(ENTITY_TREATMENT_PLAN, &row.source_id, "plan")? {
+        return Ok(());
+    }
+    let Some((patient_id, chart_id)) =
+        ctx.require_patient_chart(&row.source_id, &row.patient_source_id)?
+    else {
+        return Ok(());
+    };
+    let resolved_items = resolve_plan_items(ctx, &row.items)?;
+    if resolved_items.is_empty() {
+        ctx.skip(&row.source_id, "plan has no valid importable items");
+        return Ok(());
+    }
+
+    let plan_id = new_ulid(ctx.db)?;
+    let version_id = new_ulid(ctx.db)?;
+    let version_payload = crate::db::to_json(&json!({
+        "version_id": version_id,
+        "version_number": 1,
+        "label": row.label,
+    }))?;
+    chart_events::append_event(
+        ctx.db,
+        ctx.command,
+        ctx.db.now_utc(),
+        &NewEvent {
+            chart_id: &chart_id,
+            stream_type: StreamType::TreatmentPlan,
+            stream_id: &plan_id,
+            event_type: VERSION_CREATED_EVENT,
+            schema_version: SCHEMA_VERSION,
+            payload: &version_payload,
+        },
+    )?;
+
+    for (item, procedure_code_id, target) in resolved_items {
+        append_plan_item_events(
+            ctx,
+            &chart_id,
+            &plan_id,
+            &version_id,
+            item,
+            &procedure_code_id,
+            &target,
+        )?;
+    }
+
+    ctx.finish_row(
+        Some((ENTITY_TREATMENT_PLAN, &row.source_id)),
+        PLAN_TABLE,
+        &plan_id,
+        Some(&patient_id),
+    )
+}
+
+fn resolve_plan_items<'a>(
+    ctx: &mut BatchCtx<'_>,
+    items: &'a [TreatmentPlanItemRow],
+) -> rusqlite::Result<Vec<(&'a TreatmentPlanItemRow, String, ParsedTarget)>> {
+    let mut resolved = Vec::new();
+    for item in items {
+        if external_id_exists(
+            ctx.db,
+            &ctx.org.source_system,
+            ENTITY_TREATMENT_PLAN_ITEM,
+            &item.source_id,
+        )? {
+            ctx.skip_as(
+                keys::TREATMENT_PLAN_ITEMS_SKIPPED,
+                PLAN_ITEM_TABLE,
+                &item.source_id,
+                "duplicate plan item source_id skipped",
+            );
+            continue;
+        }
+        let Some((procedure_code_id, _)) =
+            lookup_procedure_code(ctx.db, &ctx.org.practice_id, &item.code)?
+        else {
+            ctx.skip_as(
+                keys::TREATMENT_PLAN_ITEMS_SKIPPED,
+                PLAN_ITEM_TABLE,
+                &item.source_id,
+                format!("unknown procedure code '{}'", item.code),
+            );
+            continue;
+        };
+        let target = match parse_target(item.tooth.as_deref(), item.surfaces.as_deref()) {
+            Ok(target) => target,
+            Err(reason) => {
+                ctx.skip_as(
+                    keys::TREATMENT_PLAN_ITEMS_SKIPPED,
+                    PLAN_ITEM_TABLE,
+                    &item.source_id,
+                    reason,
+                );
+                continue;
+            }
+        };
+        resolved.push((item, procedure_code_id, target));
+    }
+    Ok(resolved)
+}
+
+fn append_plan_item_events(
+    ctx: &mut BatchCtx<'_>,
+    chart_id: &str,
+    plan_id: &str,
+    version_id: &str,
+    item: &TreatmentPlanItemRow,
+    procedure_code_id: &str,
+    target: &ParsedTarget,
+) -> rusqlite::Result<()> {
+    let item_id = new_ulid(ctx.db)?;
+    let item_payload = plan_item_payload(version_id, &item_id, procedure_code_id, item, target)?;
+    chart_events::append_event(
+        ctx.db,
+        ctx.command,
+        ctx.db.now_utc(),
+        &NewEvent {
+            chart_id,
+            stream_type: StreamType::TreatmentPlan,
+            stream_id: plan_id,
+            event_type: ITEM_ADDED_EVENT,
+            schema_version: SCHEMA_VERSION,
+            payload: &item_payload,
+        },
+    )?;
+    if item.status == "accepted" {
+        let decision_payload = crate::db::to_json(&json!({
+            "item_id": item_id,
+            "estimate_id": serde_json::Value::Null,
+        }))?;
+        chart_events::append_event(
+            ctx.db,
+            ctx.command,
+            ctx.db.now_utc(),
+            &NewEvent {
+                chart_id,
+                stream_type: StreamType::TreatmentPlan,
+                stream_id: plan_id,
+                event_type: ITEM_ACCEPTED_EVENT,
+                schema_version: SCHEMA_VERSION,
+                payload: &decision_payload,
+            },
+        )?;
+    } else if item.status == "declined" {
+        let decision_payload = crate::db::to_json(&json!({
+            "item_id": item_id,
+            "reason": serde_json::Value::Null,
+            "follow_up_on": serde_json::Value::Null,
+            "estimate_id": serde_json::Value::Null,
+        }))?;
+        chart_events::append_event(
+            ctx.db,
+            ctx.command,
+            ctx.db.now_utc(),
+            &NewEvent {
+                chart_id,
+                stream_type: StreamType::TreatmentPlan,
+                stream_id: plan_id,
+                event_type: ITEM_DECLINED_EVENT,
+                schema_version: SCHEMA_VERSION,
+                payload: &decision_payload,
+            },
+        )?;
+    }
+    ctx.record_external_id(ENTITY_TREATMENT_PLAN_ITEM, &item.source_id, &item_id)?;
+    ctx.summary.add(keys::TREATMENT_PLAN_ITEMS, 1);
+    Ok(())
 }
 
 pub fn import_bundle_clinical_notes(
@@ -266,49 +260,45 @@ pub fn import_bundle_clinical_notes(
     notes: &[ClinicalNoteRow],
     exceptions: &mut Vec<ImportException>,
 ) -> Result<Summary, CommandError> {
+    const SPEC: BatchSpec = BatchSpec {
+        operation: IMPORT_CLINICAL_NOTES,
+        category: "clinical_note",
+        source_table: CLINICAL_NOTES_FILE,
+        skipped_key: keys::CLINICAL_NOTES_SKIPPED,
+        imported_key: keys::CLINICAL_NOTES,
+    };
     let mut summary = Summary::default();
     commands::run(db, IMPORT_CLINICAL_NOTES, request, IMPORT, |db, command| {
+        let mut ctx = BatchCtx::new(
+            db,
+            request,
+            command,
+            organization,
+            &mut summary,
+            exceptions,
+            SPEC,
+        );
         for row in notes {
-            if external_id_exists(
-                db,
-                &organization.source_system,
-                ENTITY_CLINICAL_NOTE,
-                &row.source_id,
-            )? {
-                summary.add(keys::CLINICAL_NOTES_SKIPPED, 1);
-                exceptions.push(ImportException {
-                    category: "clinical_note".to_string(),
-                    source_table: CLINICAL_NOTES_FILE.to_string(),
-                    source_id: row.source_id.clone(),
-                    reason: "duplicate clinical_note source_id skipped".to_string(),
-                });
+            if ctx.skip_if_duplicate(ENTITY_CLINICAL_NOTE, &row.source_id, "clinical_note")? {
                 continue;
             }
             let Some((patient_id, chart_id)) =
-                lookup_patient_chart(db, &organization.source_system, &row.patient_source_id)?
+                ctx.require_patient_chart(&row.source_id, &row.patient_source_id)?
             else {
-                summary.add(keys::CLINICAL_NOTES_SKIPPED, 1);
-                exceptions.push(ImportException {
-                    category: "clinical_note".to_string(),
-                    source_table: CLINICAL_NOTES_FILE.to_string(),
-                    source_id: row.source_id.clone(),
-                    reason: format!("patient {} not imported", row.patient_source_id),
-                });
                 continue;
             };
-
             let recorded_at = row
                 .authored_at
                 .as_deref()
                 .and_then(|raw| DateTime::<FixedOffset>::parse_from_rfc3339(raw).ok())
                 .map(|dt| dt.naive_utc())
-                .unwrap_or_else(|| db.now_utc());
+                .unwrap_or_else(|| ctx.db.now_utc());
             let body = format_imported_note_body(row);
-            let note_id = new_ulid(db)?;
+            let note_id = new_ulid(ctx.db)?;
             let rev_payload = crate::db::to_json(&json!({ "body": body }))?;
             let rev_event = chart_events::append_event(
-                db,
-                command,
+                ctx.db,
+                ctx.command,
                 recorded_at,
                 &NewEvent {
                     chart_id: &chart_id,
@@ -322,8 +312,8 @@ pub fn import_bundle_clinical_notes(
             if row.signed {
                 let sign_payload = crate::db::to_json(&json!({ "revision_event_id": rev_event }))?;
                 chart_events::append_event(
-                    db,
-                    command,
+                    ctx.db,
+                    ctx.command,
                     recorded_at,
                     &NewEvent {
                         chart_id: &chart_id,
@@ -335,23 +325,12 @@ pub fn import_bundle_clinical_notes(
                     },
                 )?;
             }
-            imports::record_external_identifier(
-                db,
-                &organization.source_system,
-                ENTITY_CLINICAL_NOTE,
-                &row.source_id,
-                &note_id,
-            )?;
-            commands::audit_success(
-                db,
-                request,
-                IMPORT_CLINICAL_NOTES,
+            ctx.finish_row(
+                Some((ENTITY_CLINICAL_NOTE, &row.source_id)),
                 "note",
                 &note_id,
                 Some(&patient_id),
-                command,
             )?;
-            summary.add(keys::CLINICAL_NOTES, 1);
         }
         Ok(organization.practice_id.clone())
     })?;
@@ -365,156 +344,141 @@ pub fn import_bundle_perio_exams(
     exams: &[PerioExamRow],
     exceptions: &mut Vec<ImportException>,
 ) -> Result<Summary, CommandError> {
+    const SPEC: BatchSpec = BatchSpec {
+        operation: IMPORT_PERIO_EXAMS,
+        category: "perio_exam",
+        source_table: PERIO_EXAMS_FILE,
+        skipped_key: keys::PERIO_EXAMS_SKIPPED,
+        imported_key: keys::PERIO_EXAMS,
+    };
     let mut summary = Summary::default();
     commands::run(db, IMPORT_PERIO_EXAMS, request, IMPORT, |db, command| {
+        let mut ctx = BatchCtx::new(
+            db,
+            request,
+            command,
+            organization,
+            &mut summary,
+            exceptions,
+            SPEC,
+        );
         for row in exams {
-            if external_id_exists(
-                db,
-                &organization.source_system,
-                ENTITY_PERIO_EXAM,
-                &row.source_id,
-            )? {
-                summary.add(keys::PERIO_EXAMS_SKIPPED, 1);
-                exceptions.push(ImportException {
-                    category: "perio_exam".to_string(),
-                    source_table: PERIO_EXAMS_FILE.to_string(),
-                    source_id: row.source_id.clone(),
-                    reason: "duplicate perio_exam source_id skipped".to_string(),
-                });
-                continue;
-            }
-            let Some((patient_id, chart_id)) =
-                lookup_patient_chart(db, &organization.source_system, &row.patient_source_id)?
-            else {
-                summary.add(keys::PERIO_EXAMS_SKIPPED, 1);
-                exceptions.push(ImportException {
-                    category: "perio_exam".to_string(),
-                    source_table: PERIO_EXAMS_FILE.to_string(),
-                    source_id: row.source_id.clone(),
-                    reason: format!("patient {} not imported", row.patient_source_id),
-                });
-                continue;
-            };
-
-            let mut entry_items = Vec::new();
-            let mut reading_count: i64 = 0;
-            for reading in &row.readings {
-                let furcation = match reading.furcation {
-                    Some(grade) if is_valid_furcation_site(reading.tooth, &reading.site) => {
-                        Some(grade)
-                    }
-                    Some(grade) => {
-                        exceptions.push(ImportException {
-                            category: "perio_reading".to_string(),
-                            source_table: PERIO_EXAMS_FILE.to_string(),
-                            source_id: row.source_id.clone(),
-                            reason: format!(
-                                "invalid furcation {grade} on tooth {} site {} dropped",
-                                reading.tooth, reading.site
-                            ),
-                        });
-                        None
-                    }
-                    None => None,
-                };
-                if reading.depth_mm.is_none()
-                    && reading.recession_mm.is_none()
-                    && reading.bleeding.is_none()
-                    && reading.suppuration.is_none()
-                    && reading.mobility.is_none()
-                    && furcation.is_none()
-                    && reading.mgj_mm.is_none()
-                {
-                    continue;
-                }
-                entry_items.push(format!(
-                    "{{\"first_tooth\":{},\"last_tooth\":{},\"sites\":[\"{}\"],\"depth_mm\":{},\"under_threshold\":false,\"bleeding\":{},\"suppuration\":{},\"recession_mm\":{},\"mobility\":{},\"furcation\":{},\"mgj_mm\":{},\"mucogingival_defect\":null,\"plaque\":null,\"calculus\":null}}",
-                    reading.tooth,
-                    reading.tooth,
-                    reading.site,
-                    opt_i64(reading.depth_mm),
-                    opt_bool(reading.bleeding),
-                    opt_bool(reading.suppuration),
-                    opt_i64(reading.recession_mm),
-                    opt_i64(reading.mobility),
-                    opt_i64(furcation),
-                    opt_i64(reading.mgj_mm),
-                ));
-                reading_count += 1;
-            }
-            if entry_items.is_empty() {
-                summary.add(keys::PERIO_EXAMS_SKIPPED, 1);
-                exceptions.push(ImportException {
-                    category: "perio_exam".to_string(),
-                    source_table: PERIO_EXAMS_FILE.to_string(),
-                    source_id: row.source_id.clone(),
-                    reason: "perio exam had no valid measurements".to_string(),
-                });
-                continue;
-            }
-
-            let exam_id = new_ulid(db)?;
-            let entries_json = format!("[{}]", entry_items.join(","));
-            let entries_value: serde_json::Value = crate::db::from_json(&entries_json)?;
-            let recorded_payload = crate::db::to_json(&json!({
-                "exam_on": row.exam_on,
-                "entries": entries_value,
-            }))?;
-            chart_events::append_event(
-                db,
-                command,
-                db.now_utc(),
-                &NewEvent {
-                    chart_id: &chart_id,
-                    stream_type: StreamType::PerioExam,
-                    stream_id: &exam_id,
-                    event_type: ExamEvent::RECORDED,
-                    schema_version: SCHEMA_VERSION,
-                    payload: &recorded_payload,
-                },
-            )?;
-            if row.finished {
-                let finished_payload = crate::db::to_json(&json!({
-                    "sites_assessed": reading_count,
-                    "sites_eligible": SITES_PER_FULL_ARCH_EXAM,
-                    "acknowledged_incomplete": true,
-                }))?;
-                chart_events::append_event(
-                    db,
-                    command,
-                    db.now_utc(),
-                    &NewEvent {
-                        chart_id: &chart_id,
-                        stream_type: StreamType::PerioExam,
-                        stream_id: &exam_id,
-                        event_type: ExamEvent::FINISHED,
-                        schema_version: SCHEMA_VERSION,
-                        payload: &finished_payload,
-                    },
-                )?;
-            }
-            imports::record_external_identifier(
-                db,
-                &organization.source_system,
-                ENTITY_PERIO_EXAM,
-                &row.source_id,
-                &exam_id,
-            )?;
-            commands::audit_success(
-                db,
-                request,
-                IMPORT_PERIO_EXAMS,
-                "perio_exam",
-                &exam_id,
-                Some(&patient_id),
-                command,
-            )?;
-            summary.add(keys::PERIO_EXAMS, 1);
-            summary.add(keys::PERIO_READINGS, reading_count);
+            import_one_perio_exam(&mut ctx, row)?;
         }
         Ok(organization.practice_id.clone())
     })?;
     Ok(summary)
+}
+
+fn import_one_perio_exam(ctx: &mut BatchCtx<'_>, row: &PerioExamRow) -> rusqlite::Result<()> {
+    if ctx.skip_if_duplicate(ENTITY_PERIO_EXAM, &row.source_id, "perio_exam")? {
+        return Ok(());
+    }
+    let Some((patient_id, chart_id)) =
+        ctx.require_patient_chart(&row.source_id, &row.patient_source_id)?
+    else {
+        return Ok(());
+    };
+    let entry_items = build_perio_entries(ctx, row);
+    if entry_items.is_empty() {
+        ctx.skip(&row.source_id, "perio exam had no valid measurements");
+        return Ok(());
+    }
+
+    let reading_count = entry_items.len() as i64;
+    let exam_id = new_ulid(ctx.db)?;
+    let entries_json = format!("[{}]", entry_items.join(","));
+    let entries_value: serde_json::Value = crate::db::from_json(&entries_json)?;
+    let recorded_payload = crate::db::to_json(&json!({
+        "exam_on": row.exam_on,
+        "entries": entries_value,
+    }))?;
+    chart_events::append_event(
+        ctx.db,
+        ctx.command,
+        ctx.db.now_utc(),
+        &NewEvent {
+            chart_id: &chart_id,
+            stream_type: StreamType::PerioExam,
+            stream_id: &exam_id,
+            event_type: ExamEvent::RECORDED,
+            schema_version: SCHEMA_VERSION,
+            payload: &recorded_payload,
+        },
+    )?;
+    if row.finished {
+        let finished_payload = crate::db::to_json(&json!({
+            "sites_assessed": reading_count,
+            "sites_eligible": SITES_PER_FULL_ARCH_EXAM,
+            "acknowledged_incomplete": true,
+        }))?;
+        chart_events::append_event(
+            ctx.db,
+            ctx.command,
+            ctx.db.now_utc(),
+            &NewEvent {
+                chart_id: &chart_id,
+                stream_type: StreamType::PerioExam,
+                stream_id: &exam_id,
+                event_type: ExamEvent::FINISHED,
+                schema_version: SCHEMA_VERSION,
+                payload: &finished_payload,
+            },
+        )?;
+    }
+    ctx.finish_row(
+        Some((ENTITY_PERIO_EXAM, &row.source_id)),
+        "perio_exam",
+        &exam_id,
+        Some(&patient_id),
+    )?;
+    ctx.summary.add(keys::PERIO_READINGS, reading_count);
+    Ok(())
+}
+
+fn build_perio_entries(ctx: &mut BatchCtx<'_>, row: &PerioExamRow) -> Vec<String> {
+    let mut entry_items = Vec::new();
+    for reading in &row.readings {
+        let furcation = match reading.furcation {
+            Some(grade) if is_valid_furcation_site(reading.tooth, &reading.site) => Some(grade),
+            Some(grade) => {
+                ctx.warn_as(
+                    "perio_reading",
+                    &row.source_id,
+                    format!(
+                        "invalid furcation {grade} on tooth {} site {} dropped",
+                        reading.tooth, reading.site
+                    ),
+                );
+                None
+            }
+            None => None,
+        };
+        if reading.depth_mm.is_none()
+            && reading.recession_mm.is_none()
+            && reading.bleeding.is_none()
+            && reading.suppuration.is_none()
+            && reading.mobility.is_none()
+            && furcation.is_none()
+            && reading.mgj_mm.is_none()
+        {
+            continue;
+        }
+        entry_items.push(format!(
+            "{{\"first_tooth\":{},\"last_tooth\":{},\"sites\":[\"{}\"],\"depth_mm\":{},\"under_threshold\":false,\"bleeding\":{},\"suppuration\":{},\"recession_mm\":{},\"mobility\":{},\"furcation\":{},\"mgj_mm\":{},\"mucogingival_defect\":null,\"plaque\":null,\"calculus\":null}}",
+            reading.tooth,
+            reading.tooth,
+            reading.site,
+            opt_i64(reading.depth_mm),
+            opt_bool(reading.bleeding),
+            opt_bool(reading.suppuration),
+            opt_i64(reading.recession_mm),
+            opt_i64(reading.mobility),
+            opt_i64(furcation),
+            opt_i64(reading.mgj_mm),
+        ));
+    }
+    entry_items
 }
 
 pub fn import_bundle_documents(
@@ -524,118 +488,93 @@ pub fn import_bundle_documents(
     documents: &[DocumentRow],
     exceptions: &mut Vec<ImportException>,
 ) -> Result<Summary, CommandError> {
+    const SPEC: BatchSpec = BatchSpec {
+        operation: IMPORT_DOCUMENTS,
+        category: "document",
+        source_table: DOCUMENTS_FILE,
+        skipped_key: keys::DOCUMENTS_SKIPPED,
+        imported_key: keys::DOCUMENTS,
+    };
     let mut summary = Summary::default();
     commands::run(db, IMPORT_DOCUMENTS, request, IMPORT, |db, command| {
+        let mut ctx = BatchCtx::new(
+            db,
+            request,
+            command,
+            organization,
+            &mut summary,
+            exceptions,
+            SPEC,
+        );
         for row in documents {
-            if external_id_exists(
-                db,
-                &organization.source_system,
-                ENTITY_DOCUMENT,
-                &row.source_id,
-            )? {
-                summary.add(keys::DOCUMENTS_SKIPPED, 1);
-                exceptions.push(ImportException {
-                    category: "document".to_string(),
-                    source_table: DOCUMENTS_FILE.to_string(),
-                    source_id: row.source_id.clone(),
-                    reason: "duplicate document source_id skipped".to_string(),
-                });
-                continue;
-            }
-            let Some((patient_id, chart_id)) =
-                lookup_patient_chart(db, &organization.source_system, &row.patient_source_id)?
-            else {
-                summary.add(keys::DOCUMENTS_SKIPPED, 1);
-                exceptions.push(ImportException {
-                    category: "document".to_string(),
-                    source_table: DOCUMENTS_FILE.to_string(),
-                    source_id: row.source_id.clone(),
-                    reason: format!("patient {} not imported", row.patient_source_id),
-                });
-                continue;
-            };
-            let path_exists: Option<i64> = db
-                .conn()
-                .query_row(
-                    "SELECT 1 FROM document WHERE relative_path = ?1 LIMIT 1",
-                    [&row.relative_path],
-                    |r| r.get(0),
-                )
-                .optional()?;
-            if path_exists.is_some() {
-                summary.add(keys::DOCUMENTS_SKIPPED, 1);
-                exceptions.push(ImportException {
-                    category: "document".to_string(),
-                    source_table: DOCUMENTS_FILE.to_string(),
-                    source_id: row.source_id.clone(),
-                    reason: format!("duplicate document relative_path '{}'", row.relative_path),
-                });
-                continue;
-            }
-
-            let provider_id = match &row.provider_source_id {
-                Some(source_id) => {
-                    lookup_external_id(db, &organization.source_system, ENTITY_PROVIDER, source_id)?
-                }
-                None => None,
-            };
-            let procedure_id = match &row.procedure_source_id {
-                Some(source_id) => lookup_external_id(
-                    db,
-                    &organization.source_system,
-                    ENTITY_PROCEDURE,
-                    source_id,
-                )?,
-                None => None,
-            };
-            let doc_id = new_ulid(db)?;
-            let payload = crate::db::to_json(&json!({
-                "relative_path": row.relative_path,
-                "checksum": row.checksum,
-                "kind": row.kind,
-                "media_type": row.media_type,
-                "teeth": row.teeth,
-                "procedure_id": procedure_id,
-                "provider_id": provider_id,
-                "acquired_on": row.acquired_on.as_deref(),
-            }))?;
-            chart_events::append_event(
-                db,
-                command,
-                db.now_utc(),
-                &NewEvent {
-                    chart_id: &chart_id,
-                    stream_type: StreamType::Document,
-                    stream_id: &doc_id,
-                    event_type: REGISTERED_EVENT,
-                    schema_version: SCHEMA_VERSION,
-                    payload: &payload,
-                },
-            )?;
-            if row.legacy_reference.is_some() {
-                summary.add(keys::DOCUMENTS_LEGACY_REFERENCES, 1);
-            }
-            imports::record_external_identifier(
-                db,
-                &organization.source_system,
-                ENTITY_DOCUMENT,
-                &row.source_id,
-                &doc_id,
-            )?;
-            commands::audit_success(
-                db,
-                request,
-                IMPORT_DOCUMENTS,
-                "document",
-                &doc_id,
-                Some(&patient_id),
-                command,
-            )?;
-            summary.add(keys::DOCUMENTS, 1);
+            import_one_document(&mut ctx, row)?;
         }
         Ok(organization.practice_id.clone())
     })?;
     Ok(summary)
+}
+
+fn import_one_document(ctx: &mut BatchCtx<'_>, row: &DocumentRow) -> rusqlite::Result<()> {
+    if ctx.skip_if_duplicate(ENTITY_DOCUMENT, &row.source_id, "document")? {
+        return Ok(());
+    }
+    let Some((patient_id, chart_id)) =
+        ctx.require_patient_chart(&row.source_id, &row.patient_source_id)?
+    else {
+        return Ok(());
+    };
+    let path_exists: Option<i64> = ctx
+        .db
+        .conn()
+        .query_row(
+            "SELECT 1 FROM document WHERE relative_path = ?1 LIMIT 1",
+            [&row.relative_path],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if path_exists.is_some() {
+        ctx.skip(
+            &row.source_id,
+            format!("duplicate document relative_path '{}'", row.relative_path),
+        );
+        return Ok(());
+    }
+
+    let provider_id = ctx.optional_ref(ENTITY_PROVIDER, row.provider_source_id.as_deref())?;
+    let procedure_id = ctx.optional_ref(ENTITY_PROCEDURE, row.procedure_source_id.as_deref())?;
+    let doc_id = new_ulid(ctx.db)?;
+    let payload = crate::db::to_json(&json!({
+        "relative_path": row.relative_path,
+        "checksum": row.checksum,
+        "kind": row.kind,
+        "media_type": row.media_type,
+        "teeth": row.teeth,
+        "procedure_id": procedure_id,
+        "provider_id": provider_id,
+        "acquired_on": row.acquired_on.as_deref(),
+    }))?;
+    chart_events::append_event(
+        ctx.db,
+        ctx.command,
+        ctx.db.now_utc(),
+        &NewEvent {
+            chart_id: &chart_id,
+            stream_type: StreamType::Document,
+            stream_id: &doc_id,
+            event_type: REGISTERED_EVENT,
+            schema_version: SCHEMA_VERSION,
+            payload: &payload,
+        },
+    )?;
+    if row.legacy_reference.is_some() {
+        ctx.summary.add(keys::DOCUMENTS_LEGACY_REFERENCES, 1);
+    }
+    ctx.finish_row(
+        Some((ENTITY_DOCUMENT, &row.source_id)),
+        "document",
+        &doc_id,
+        Some(&patient_id),
+    )
 }
 
 fn plan_item_payload(

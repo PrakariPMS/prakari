@@ -1,4 +1,5 @@
 use std::pin::Pin;
+use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::Duration;
 
@@ -15,10 +16,13 @@ use prakari::domain_events::{DomainEventRow, DomainEventType};
 use prakari::mcp_events::{
     self, DueWebhookDelivery, McpDeliveryMode, McpEventsError, NewMcpSubscription, hmac_sha256_hex,
 };
+use rustls::pki_types::ServerName;
+use rustls::{ClientConfig, RootCertStore};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::net::TcpStream;
 use tokio::sync::mpsc;
+use tokio_rustls::TlsConnector;
 
 use crate::app::AppState;
 use crate::mcp::protocol::{
@@ -683,7 +687,161 @@ pub async fn dispatch_pending_webhooks(store: &Store) -> Result<WebhookDispatchS
     Ok(summary)
 }
 
+struct ParsedWebhookEndpoint {
+    use_tls: bool,
+    connect_host: String,
+    port: u16,
+    host_header: String,
+    path_and_query: String,
+}
+
+fn parse_webhook_endpoint(url: &str) -> Result<ParsedWebhookEndpoint, String> {
+    let uri: Uri = url
+        .parse()
+        .map_err(|err| format!("invalid webhook url: {err}"))?;
+    let use_tls = match uri.scheme_str() {
+        Some("https") => true,
+        Some("http") => false,
+        Some(other) => return Err(format!("unsupported webhook scheme '{other}'")),
+        None => return Err("webhook url missing scheme".to_string()),
+    };
+    let Some(host) = uri.host() else {
+        return Err("webhook url missing host".to_string());
+    };
+    let connect_host = host
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .to_string();
+    if connect_host.is_empty() {
+        return Err("webhook url missing host".to_string());
+    }
+    let default_port = if use_tls { 443 } else { 80 };
+    let port = uri.port_u16().unwrap_or(default_port);
+    let path_and_query = uri
+        .path_and_query()
+        .map(|pq| pq.as_str())
+        .unwrap_or("/")
+        .to_string();
+    let host_header = match uri.port_u16() {
+        Some(p) => format!("{host}:{p}"),
+        None => host.to_string(),
+    };
+    Ok(ParsedWebhookEndpoint {
+        use_tls,
+        connect_host,
+        port,
+        host_header,
+        path_and_query,
+    })
+}
+
+fn build_default_webhook_tls_config() -> Result<Arc<ClientConfig>, String> {
+    let mut roots = RootCertStore::empty();
+    roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    let config =
+        ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+            .with_safe_default_protocol_versions()
+            .map_err(|err| format!("tls config error: {err}"))?
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+    Ok(Arc::new(config))
+}
+
+async fn connect_webhook_tcp(endpoint: &ParsedWebhookEndpoint) -> Result<TcpStream, String> {
+    let connect = tokio::time::timeout(
+        Duration::from_secs(5),
+        TcpStream::connect((endpoint.connect_host.as_str(), endpoint.port)),
+    )
+    .await;
+    match connect {
+        Ok(Ok(stream)) => Ok(stream),
+        Ok(Err(err)) => Err(format!("connect error: {err}")),
+        Err(_) => Err("connect timeout".to_string()),
+    }
+}
+
+async fn send_webhook_request<IO>(
+    io: TokioIo<IO>,
+    req: Request<Full<Bytes>>,
+) -> (Option<i64>, Option<String>)
+where
+    IO: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+{
+    let (mut sender, conn) = match hyper::client::conn::http1::handshake(io).await {
+        Ok(pair) => pair,
+        Err(err) => return (None, Some(format!("http handshake failed: {err}"))),
+    };
+    tokio::spawn(async move {
+        let _ = conn.await;
+    });
+    let sent = tokio::time::timeout(Duration::from_secs(10), sender.send_request(req)).await;
+    match sent {
+        Ok(Ok(resp)) => {
+            let status = i64::from(resp.status().as_u16());
+            if (200..300).contains(&status) {
+                (Some(status), None)
+            } else {
+                (
+                    Some(status),
+                    Some(format!("webhook returned HTTP {status}")),
+                )
+            }
+        }
+        Ok(Err(err)) => (None, Some(format!("webhook request error: {err}"))),
+        Err(_) => (None, Some("webhook response timeout".to_string())),
+    }
+}
+
+async fn send_webhook_https(
+    endpoint: &ParsedWebhookEndpoint,
+    tls_config: Option<Arc<ClientConfig>>,
+    req: Request<Full<Bytes>>,
+) -> (Option<i64>, Option<String>) {
+    let config = match tls_config {
+        Some(cfg) => cfg,
+        None => match build_default_webhook_tls_config() {
+            Ok(cfg) => cfg,
+            Err(err) => return (None, Some(err)),
+        },
+    };
+    let server_name = match ServerName::try_from(endpoint.connect_host.clone()) {
+        Ok(name) => name,
+        Err(err) => {
+            return (
+                None,
+                Some(format!(
+                    "invalid tls server name '{}': {err}",
+                    endpoint.connect_host
+                )),
+            );
+        }
+    };
+    let stream = match connect_webhook_tcp(endpoint).await {
+        Ok(s) => s,
+        Err(err) => return (None, Some(err)),
+    };
+    let connector = TlsConnector::from(config);
+    let handshake = tokio::time::timeout(
+        Duration::from_secs(5),
+        connector.connect(server_name, stream),
+    )
+    .await;
+    let tls_stream = match handshake {
+        Ok(Ok(s)) => s,
+        Ok(Err(err)) => return (None, Some(format!("tls handshake failed: {err}"))),
+        Err(_) => return (None, Some("tls handshake timeout".to_string())),
+    };
+    send_webhook_request(TokioIo::new(tls_stream), req).await
+}
+
 async fn post_webhook_http(delivery: &DueWebhookDelivery) -> (Option<i64>, Option<String>) {
+    post_webhook_http_with_tls_config(delivery, None).await
+}
+
+async fn post_webhook_http_with_tls_config(
+    delivery: &DueWebhookDelivery,
+    tls_config: Option<Arc<ClientConfig>>,
+) -> (Option<i64>, Option<String>) {
     let payload_obj: Value =
         serde_json::from_str(&delivery.payload_json).unwrap_or_else(|_| json!({}));
     let body = json!({
@@ -702,38 +860,14 @@ async fn post_webhook_http(delivery: &DueWebhookDelivery) -> (Option<i64>, Optio
         "sha256={}",
         hmac_sha256_hex(&delivery.webhook_secret, body.as_bytes())
     );
-    let uri: Uri = match delivery.webhook_url.parse() {
-        Ok(u) => u,
-        Err(err) => return (None, Some(format!("invalid webhook url: {err}"))),
-    };
-    let Some(host) = uri.host() else {
-        return (None, Some("webhook url missing host".to_string()));
-    };
-    let port = uri.port_u16().unwrap_or(80);
-    let path_and_query = uri.path_and_query().map(|pq| pq.as_str()).unwrap_or("/");
-    let connect =
-        tokio::time::timeout(Duration::from_secs(5), TcpStream::connect((host, port))).await;
-    let stream = match connect {
-        Ok(Ok(s)) => s,
-        Ok(Err(err)) => return (None, Some(format!("connect error: {err}"))),
-        Err(_) => return (None, Some("connect timeout".to_string())),
-    };
-    let io = TokioIo::new(stream);
-    let (mut sender, conn) = match hyper::client::conn::http1::handshake(io).await {
-        Ok(pair) => pair,
-        Err(err) => return (None, Some(format!("http handshake failed: {err}"))),
-    };
-    tokio::spawn(async move {
-        let _ = conn.await;
-    });
-    let host_header = match uri.port_u16() {
-        Some(p) => format!("{host}:{p}"),
-        None => host.to_string(),
+    let endpoint = match parse_webhook_endpoint(&delivery.webhook_url) {
+        Ok(ep) => ep,
+        Err(err) => return (None, Some(err)),
     };
     let req = match Request::builder()
         .method(Method::POST)
-        .uri(path_and_query)
-        .header(header::HOST, host_header)
+        .uri(&endpoint.path_and_query)
+        .header(header::HOST, &endpoint.host_header)
         .header(header::CONTENT_TYPE, "application/json")
         .header("x-prakari-event-id", &delivery.event_id)
         .header("x-prakari-cursor", delivery.event_cursor.to_string())
@@ -743,20 +877,234 @@ async fn post_webhook_http(delivery: &DueWebhookDelivery) -> (Option<i64>, Optio
         Ok(r) => r,
         Err(err) => return (None, Some(format!("request build failed: {err}"))),
     };
-    let sent = tokio::time::timeout(Duration::from_secs(10), sender.send_request(req)).await;
-    match sent {
-        Ok(Ok(resp)) => {
-            let status = i64::from(resp.status().as_u16());
-            if (200..300).contains(&status) {
-                (Some(status), None)
-            } else {
-                (
-                    Some(status),
-                    Some(format!("webhook returned HTTP {status}")),
-                )
-            }
+    if endpoint.use_tls {
+        send_webhook_https(&endpoint, tls_config, req).await
+    } else {
+        let stream = match connect_webhook_tcp(&endpoint).await {
+            Ok(s) => s,
+            Err(err) => return (None, Some(err)),
+        };
+        send_webhook_request(TokioIo::new(stream), req).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use axum::Router;
+    use axum::extract::State;
+    use axum::http::{HeaderMap, StatusCode};
+    use axum::routing::post;
+    use hyper_util::rt::{TokioExecutor, TokioIo};
+    use hyper_util::server::conn::auto::Builder as AutoConnBuilder;
+    use hyper_util::service::TowerToHyperService;
+    use prakari::domain_events::DomainEventType;
+    use prakari::mcp_events::{DueWebhookDelivery, hmac_sha256_hex};
+    use rustls::pki_types::PrivateKeyDer;
+    use rustls::{ClientConfig, RootCertStore, ServerConfig};
+    use serde_json::{Value, json};
+    use tokio::net::TcpListener;
+    use tokio_rustls::TlsAcceptor;
+
+    use super::{parse_webhook_endpoint, post_webhook_http_with_tls_config};
+
+    #[derive(Clone)]
+    struct Captured {
+        signature: String,
+        event_id: String,
+        cursor: String,
+        body: String,
+    }
+
+    #[derive(Clone)]
+    struct TlsHookState {
+        status: StatusCode,
+        received: Arc<Mutex<Vec<Captured>>>,
+    }
+
+    async fn hook_handler(
+        State(state): State<TlsHookState>,
+        headers: HeaderMap,
+        body: String,
+    ) -> StatusCode {
+        state.received.lock().unwrap().push(Captured {
+            signature: headers
+                .get("x-prakari-signature-256")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("")
+                .to_string(),
+            event_id: headers
+                .get("x-prakari-event-id")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("")
+                .to_string(),
+            cursor: headers
+                .get("x-prakari-cursor")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("")
+                .to_string(),
+            body,
+        });
+        state.status
+    }
+
+    fn sample_delivery(webhook_url: String) -> DueWebhookDelivery {
+        DueWebhookDelivery {
+            delivery_id: "01DELIVERY0000000000000001".to_string(),
+            subscription_id: "01SUB000000000000000000001".to_string(),
+            api_client_id: "01CLIENT000000000000000001".to_string(),
+            webhook_url,
+            webhook_secret: "super-secret-hmac-key".to_string(),
+            event_cursor: 42,
+            event_id: "01EVENT0000000000000000001".to_string(),
+            event_type: DomainEventType::TaskCreated,
+            entity_kind: "staff_task".to_string(),
+            entity_id: "01TASK00000000000000000001".to_string(),
+            office_id: Some("01OFFICE000000000000000001".to_string()),
+            patient_id: Some("01PATIENT00000000000000001".to_string()),
+            occurred_at: "2026-06-01T12:00:00.000Z".to_string(),
+            payload_json: json!({"priority": "important"}).to_string(),
+            attempts: 0,
+            max_attempts: 3,
         }
-        Ok(Err(err)) => (None, Some(format!("webhook request error: {err}"))),
-        Err(_) => (None, Some("webhook response timeout".to_string())),
+    }
+
+    #[test]
+    fn parse_webhook_endpoint_respects_schemes_default_ports_and_rejects_downgrade() {
+        let https_default = parse_webhook_endpoint("https://hooks.example.com/events").unwrap();
+        assert!(https_default.use_tls);
+        assert_eq!(https_default.connect_host, "hooks.example.com");
+        assert_eq!(https_default.port, 443);
+        assert_eq!(https_default.host_header, "hooks.example.com");
+        assert_eq!(https_default.path_and_query, "/events");
+
+        let https_explicit =
+            parse_webhook_endpoint("https://hooks.example.com:8443/events?v=1").unwrap();
+        assert!(https_explicit.use_tls);
+        assert_eq!(https_explicit.port, 8443);
+        assert_eq!(https_explicit.host_header, "hooks.example.com:8443");
+        assert_eq!(https_explicit.path_and_query, "/events?v=1");
+
+        let https_ipv6 = parse_webhook_endpoint("https://[::1]:9443/hook").unwrap();
+        assert!(https_ipv6.use_tls);
+        assert_eq!(https_ipv6.connect_host, "::1");
+        assert_eq!(https_ipv6.port, 9443);
+        assert_eq!(https_ipv6.host_header, "[::1]:9443");
+
+        let http_default = parse_webhook_endpoint("http://localhost/hook").unwrap();
+        assert!(!http_default.use_tls);
+        assert_eq!(http_default.port, 80);
+        assert_eq!(http_default.host_header, "localhost");
+
+        assert!(parse_webhook_endpoint("ftp://hooks.example.com/events").is_err());
+        assert!(parse_webhook_endpoint("//hooks.example.com/events").is_err());
+        assert!(parse_webhook_endpoint("hooks.example.com/events").is_err());
+    }
+
+    #[tokio::test]
+    async fn https_webhook_delivers_signed_payload_over_tls_with_sni() {
+        let cert = rcgen::generate_simple_self_signed(vec![
+            "localhost".to_string(),
+            "127.0.0.1".to_string(),
+        ])
+        .unwrap();
+        let cert_der = cert.cert.der().clone();
+        let key_der = PrivateKeyDer::Pkcs8(cert.key_pair.serialize_der().into());
+
+        let server_config =
+            ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+                .with_safe_default_protocol_versions()
+                .unwrap()
+                .with_no_client_auth()
+                .with_single_cert(vec![cert_der.clone()], key_der)
+                .unwrap();
+        let acceptor = TlsAcceptor::from(Arc::new(server_config));
+
+        let mut roots = RootCertStore::empty();
+        roots.add(cert_der).unwrap();
+        let client_config = Arc::new(
+            ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+                .with_safe_default_protocol_versions()
+                .unwrap()
+                .with_root_certificates(roots)
+                .with_no_client_auth(),
+        );
+
+        let received = Arc::new(Mutex::new(Vec::new()));
+        let observed_sni: Arc<Mutex<Vec<Option<String>>>> = Arc::new(Mutex::new(Vec::new()));
+        let app = Router::new()
+            .route("/hook", post(hook_handler))
+            .with_state(TlsHookState {
+                status: StatusCode::OK,
+                received: received.clone(),
+            });
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let sni_clone = observed_sni.clone();
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let acceptor = acceptor.clone();
+                let svc_app = app.clone();
+                let sni_log = sni_clone.clone();
+                tokio::spawn(async move {
+                    let Ok(tls_stream) = acceptor.accept(stream).await else {
+                        return;
+                    };
+                    let sni = tls_stream
+                        .get_ref()
+                        .1
+                        .server_name()
+                        .map(ToString::to_string);
+                    sni_log.lock().unwrap().push(sni);
+                    let service = TowerToHyperService::new(svc_app);
+                    let _ = AutoConnBuilder::new(TokioExecutor::new())
+                        .serve_connection(TokioIo::new(tls_stream), service)
+                        .await;
+                });
+            }
+        });
+
+        let delivery = sample_delivery(format!("https://localhost:{}/hook", addr.port()));
+        let (status, err) =
+            post_webhook_http_with_tls_config(&delivery, Some(client_config.clone())).await;
+        assert_eq!(status, Some(200), "expected 200 over TLS, err={err:?}");
+        assert_eq!(err, None);
+
+        {
+            let delivered = received.lock().unwrap();
+            assert_eq!(delivered.len(), 1);
+            let expected_sig = format!(
+                "sha256={}",
+                hmac_sha256_hex(&delivery.webhook_secret, delivered[0].body.as_bytes())
+            );
+            assert_eq!(delivered[0].signature, expected_sig);
+            assert_eq!(delivered[0].event_id, delivery.event_id);
+            assert_eq!(delivered[0].cursor, "42");
+            let body_json: Value = serde_json::from_str(&delivered[0].body).unwrap();
+            assert_eq!(body_json["patient_id"], json!("01PATIENT00000000000000001"));
+            assert_eq!(body_json["entity_id"], json!("01TASK00000000000000000001"));
+
+            let snis = observed_sni.lock().unwrap();
+            assert_eq!(snis.as_slice(), &[Some("localhost".to_string())]);
+        }
+
+        // Also verify IP-literal HTTPS works over TLS when cert has IP SAN.
+        let ip_delivery = sample_delivery(format!("https://127.0.0.1:{}/hook", addr.port()));
+        let (ip_status, ip_err) =
+            post_webhook_http_with_tls_config(&ip_delivery, Some(client_config)).await;
+        assert_eq!(
+            ip_status,
+            Some(200),
+            "expected 200 over IP-SAN TLS, err={ip_err:?}"
+        );
+        assert_eq!(ip_err, None);
+        assert_eq!(received.lock().unwrap().len(), 2);
+
+        server.abort();
     }
 }

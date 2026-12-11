@@ -22,9 +22,6 @@ import type {
   RetireSavedWorklistRequest,
   SavedWorklistPayload,
   SetExceptionThresholdsRequest,
-  SetWorklistBatchPolicyRequest,
-  UpdateSavedWorklistRequest,
-  WorklistBatchPolicyPayload,
   WorklistBatchPreviewPayload,
   WorklistBatchResultPayload,
   GlobalAutomationStatusPayload,
@@ -52,9 +49,7 @@ import type {
   MarketingConsentPayload,
   OfficeClosedPayload,
   OfficeBillingConfigPayload,
-  PlanOfficeFeeSchedulePayload,
   SetOfficeBillingConfigRequest,
-  SetPlanOfficeFeeScheduleRequest,
   BookAppointmentRequest,
   BookedAppointmentPayload,
   CancelAppointmentPayload,
@@ -75,10 +70,8 @@ import type {
   AcceptedWaitlistOfferPayload,
   AddWaitlistEntryRequest,
   AppointmentDepositPayload,
-  ApplyDepositRequest,
   CollectDepositRequest,
   DeclinedWaitlistOfferPayload,
-  DepositAppliedPayload,
   LateCancelFeePayload,
   MorningHuddlePayload,
   PracticeExportPayload,
@@ -87,7 +80,6 @@ import type {
   PerioThresholdsPayload,
   PracticeScorecardPayload,
   SetAnalyticsGoalsRequest,
-  SetMenuOverlayRequest,
   SetPerioThresholdsRequest,
   PracticePoliciesPayload,
   SetPracticePoliciesRequest,
@@ -99,7 +91,6 @@ import type {
   AcceptWebIntakeRequestBody,
   AcceptedWebIntakeRequestPayload,
   DeclineWebIntakeRequestBody,
-  OnlineBookingOpeningsPayload,
   OnlineBookingRulePayload,
   OnlineBookingSlotPayload,
   SetOnlineBookingRuleRequest,
@@ -166,8 +157,6 @@ import type {
   FiledFormPayload,
   PatientFormsPayload,
   PatientReliabilityPayload,
-  ReliabilityPolicyPayload,
-  SetReliabilityPolicyRequest,
   RecordHipaaRefusalRequest,
   RecordedHipaaRefusalPayload,
   SubscriberRelationshipPayload,
@@ -225,7 +214,7 @@ import type {
   PerioExamSummaryPayload,
   PerioExamVersionsPayload,
   PerioSiteConflictPayload,
-  PerioSitePayload,
+  PerioSite,
   RecordPerioSurfaceRecessionRequest,
   RecordPerioSurfaceRecessionResponse,
   StagingEvidencePayload,
@@ -257,13 +246,11 @@ import type {
   ConsultReportSentPayload,
   CreateOutgoingReferralRequest,
   FileSpecialistReportRequest,
-  IncomingReferralCreatedPayload,
   IncomingReferralPayload,
   RecordBundlePayload,
   OutgoingReferralCreatedPayload,
   OutgoingReferralPayload,
   OutgoingReferralUpdatedPayload,
-  RecordIncomingReferralRequest,
   ReferralProviderPayload,
   ReferralProviderSetPayload,
   SendConsultReportRequest,
@@ -450,7 +437,7 @@ export function readApiFailure(payload: unknown): ApiFailure {
         error,
         message,
         tooth: record.tooth,
-        site: record.site as PerioSitePayload,
+        site: record.site as PerioSite,
         committed_depth_mm: typeof record.committed_depth_mm === 'number' ? record.committed_depth_mm : null,
         attempted_depth_mm: typeof record.attempted_depth_mm === 'number' ? record.attempted_depth_mm : null,
         current_revision: record.current_revision,
@@ -1823,16 +1810,6 @@ export function collectAppointmentDeposit(
   );
 }
 
-export function applyAppointmentDeposit(
-  appointmentId: string,
-  body: ApplyDepositRequest,
-): Promise<DepositAppliedPayload> {
-  return request<DepositAppliedPayload>(
-    `/api/appointments/${encodeURIComponent(appointmentId)}/deposit/apply`,
-    { method: 'POST', body: JSON.stringify(body) },
-  );
-}
-
 export function undoAppointmentEvent(
   appointmentId: string,
   eventId: string,
@@ -1929,19 +1906,6 @@ export function listIncomingReferrals(patientId: string): Promise<IncomingReferr
   );
 }
 
-export function recordIncomingReferral(
-  patientId: string,
-  body: RecordIncomingReferralRequest,
-): Promise<IncomingReferralCreatedPayload> {
-  return request<IncomingReferralCreatedPayload>(
-    `/api/patients/${encodeURIComponent(patientId)}/incoming-referrals`,
-    {
-      method: 'POST',
-      body: JSON.stringify(body),
-    },
-  );
-}
-
 export function sendConsultReport(
   patientId: string,
   incomingReferralId: string,
@@ -1989,35 +1953,6 @@ export function setOnlineBookingRule(
     method: 'POST',
     body: JSON.stringify(body),
   });
-}
-
-export function readOnlineBookingOpenings(params: {
-  office_id: string;
-  from: string;
-  through: string;
-  appointment_type_id?: string;
-  provider_id?: string;
-  insurance_plan_id?: string;
-  minutes?: number;
-}): Promise<OnlineBookingOpeningsPayload> {
-  const query = new URLSearchParams({
-    office_id: params.office_id,
-    from: params.from,
-    through: params.through,
-  });
-  if (params.appointment_type_id !== undefined) {
-    query.set('appointment_type_id', params.appointment_type_id);
-  }
-  if (params.provider_id !== undefined) {
-    query.set('provider_id', params.provider_id);
-  }
-  if (params.insurance_plan_id !== undefined) {
-    query.set('insurance_plan_id', params.insurance_plan_id);
-  }
-  if (params.minutes !== undefined) {
-    query.set('minutes', String(params.minutes));
-  }
-  return request<OnlineBookingOpeningsPayload>(`/api/online-booking/openings?${query.toString()}`);
 }
 
 export function readWebIntakeRequests(officeId: string): Promise<WebIntakeRequestPayload[]> {
@@ -2143,13 +2078,6 @@ export function readMenuOverlay(): Promise<MenuOverlayPayload> {
   return request<MenuOverlayPayload>('/api/practice/menu-overlay');
 }
 
-export function setMenuOverlay(body: SetMenuOverlayRequest): Promise<MenuOverlayPayload> {
-  return request<MenuOverlayPayload>('/api/practice/menu-overlay', {
-    method: 'POST',
-    body: JSON.stringify(body),
-  });
-}
-
 export function readPerioThresholds(): Promise<PerioThresholdsPayload> {
   return request<PerioThresholdsPayload>('/api/practice/perio-thresholds');
 }
@@ -2210,10 +2138,6 @@ export function listPatientTasks(
   return request<StaffTaskPayload[]>(
     `/api/patients/${encodeURIComponent(patientId)}/tasks${qs}`,
   );
-}
-
-export function readTask(taskId: string): Promise<StaffTaskDetailPayload> {
-  return request<StaffTaskDetailPayload>(`/api/tasks/${encodeURIComponent(taskId)}`);
 }
 
 export function createStaffTask(body: CreateStaffTaskRequest): Promise<StaffTaskDetailPayload> {
@@ -2318,16 +2242,6 @@ export function createSavedWorklist(
   });
 }
 
-export function updateSavedWorklist(
-  worklistId: string,
-  body: UpdateSavedWorklistRequest,
-): Promise<SavedWorklistPayload> {
-  return request<SavedWorklistPayload>(`/api/worklists/saved/${encodeURIComponent(worklistId)}`, {
-    method: 'PUT',
-    body: JSON.stringify(body),
-  });
-}
-
 export function retireSavedWorklist(
   worklistId: string,
   body: RetireSavedWorklistRequest,
@@ -2388,19 +2302,6 @@ export function executeWorklistBatch(
   });
 }
 
-export function readWorklistBatchPolicy(): Promise<WorklistBatchPolicyPayload> {
-  return request<WorklistBatchPolicyPayload>('/api/practice/worklist-batch-policy');
-}
-
-export function saveWorklistBatchPolicy(
-  body: SetWorklistBatchPolicyRequest,
-): Promise<WorklistBatchPolicyPayload> {
-  return request<WorklistBatchPolicyPayload>('/api/practice/worklist-batch-policy', {
-    method: 'PUT',
-    body: JSON.stringify(body),
-  });
-}
-
 export function listWorkflowRules(): Promise<WorkflowRulesOverviewPayload> {
   return request<WorkflowRulesOverviewPayload>('/api/workflows/rules');
 }
@@ -2424,26 +2325,6 @@ export function createWorkflowRuleDraft(body: {
 export function listWorkflowRuleVersions(ruleId: string): Promise<WorkflowRuleVersionPayload[]> {
   return request<WorkflowRuleVersionPayload[]>(
     `/api/workflows/rules/${encodeURIComponent(ruleId)}/versions`,
-  );
-}
-
-export function saveWorkflowRuleVersion(
-  ruleId: string,
-  body: { idempotency_key: string; spec: WorkflowRuleSpec },
-): Promise<WorkflowRulePayload> {
-  return request<WorkflowRulePayload>(
-    `/api/workflows/rules/${encodeURIComponent(ruleId)}/versions`,
-    { method: 'POST', body: JSON.stringify(body) },
-  );
-}
-
-export function submitWorkflowRule(
-  ruleId: string,
-  body: { idempotency_key: string },
-): Promise<WorkflowRulePayload> {
-  return request<WorkflowRulePayload>(
-    `/api/workflows/rules/${encodeURIComponent(ruleId)}/submit`,
-    { method: 'POST', body: JSON.stringify(body) },
   );
 }
 
@@ -2603,26 +2484,6 @@ export function setOfficeBillingConfig(
   );
 }
 
-export function listPlanOfficeFeeSchedules(params?: {
-  insurance_plan_id?: string;
-  office_id?: string;
-}): Promise<PlanOfficeFeeSchedulePayload[]> {
-  const query = new URLSearchParams();
-  if (params?.insurance_plan_id) query.set('insurance_plan_id', params.insurance_plan_id);
-  if (params?.office_id) query.set('office_id', params.office_id);
-  const suffix = query.toString() ? `?${query.toString()}` : '';
-  return request<PlanOfficeFeeSchedulePayload[]>(`/api/plan-office-fee-schedules${suffix}`);
-}
-
-export function setPlanOfficeFeeSchedule(
-  body: SetPlanOfficeFeeScheduleRequest,
-): Promise<PlanOfficeFeeSchedulePayload> {
-  return request<PlanOfficeFeeSchedulePayload>('/api/plan-office-fee-schedules', {
-    method: 'PUT',
-    body: JSON.stringify(body),
-  });
-}
-
 export function readOutboundMessagingPause(): Promise<OutboundMessagingStatusPayload> {
   return request<OutboundMessagingStatusPayload>('/api/messaging/outbound-pause');
 }
@@ -2661,19 +2522,6 @@ export function readPatientReliability(
   return request<PatientReliabilityPayload>(
     `/api/patients/${encodeURIComponent(patientId)}/reliability${suffix}`,
   );
-}
-
-export function readReliabilityPolicy(): Promise<ReliabilityPolicyPayload> {
-  return request<ReliabilityPolicyPayload>('/api/practice/reliability-policy');
-}
-
-export function setReliabilityPolicy(
-  body: SetReliabilityPolicyRequest,
-): Promise<ReliabilityPolicyPayload> {
-  return request<ReliabilityPolicyPayload>('/api/practice/reliability-policy', {
-    method: 'POST',
-    body: JSON.stringify(body),
-  });
 }
 
 export function readAnalyticsGoals(): Promise<AnalyticsGoalsPayload> {

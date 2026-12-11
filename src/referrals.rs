@@ -308,29 +308,7 @@ pub enum ReferralError {
     Database(rusqlite::Error),
 }
 
-impl From<rusqlite::Error> for ReferralError {
-    fn from(failure: rusqlite::Error) -> Self {
-        ReferralError::Database(failure)
-    }
-}
-
-impl From<ZoneError> for ReferralError {
-    fn from(failure: ZoneError) -> Self {
-        match failure {
-            ZoneError::Database(failure) => ReferralError::Database(failure),
-            other => ReferralError::Zone(other),
-        }
-    }
-}
-
-impl From<ReferralError> for CommandError {
-    fn from(failure: ReferralError) -> Self {
-        match failure {
-            ReferralError::Database(failure) => CommandError::Database(failure),
-            other => CommandError::Referral(other),
-        }
-    }
-}
+crate::commands::command_error_impl!(ReferralError => Referral, zone: zone);
 
 fn trim_optional(text: Option<&str>) -> Option<&str> {
     text.map(str::trim).filter(|value| !value.is_empty())

@@ -290,11 +290,11 @@ test('no status glyph is painted in red, the palette fills and the referred flag
   });
   assert.ok(reds.count > 14);
   assert.deepEqual(reds.found, []);
-  await page.run(['set', 'media', 'dark']);
+  await page.setMedia('dark');
   try {
     await expect(page.getByTestId('command-bar')).toHaveCSS('background-color', 'rgb(23, 27, 35)');
   } finally {
-    await page.run(['set', 'media', 'light']);
+    await page.setMedia('light');
   }
 });
 

@@ -15,13 +15,12 @@ use crate::permissions::{self, Permission};
 use crate::schedule::BOOKED_EVENT;
 use crate::visit_state::AppointmentStatus;
 
+use super::common::{office_in_scope, user_label};
 use super::model::{
     AppliedFilter, Cell, Column, ColumnKind, DefaultPeriod, Definition, Filter, Period, Report,
     ReportError, ReportRequest, Row,
 };
-use super::recall_outreach::{
-    DEF, EFFECTIVENESS, EFFECTIVENESS_LABEL, capitalized, in_scope, outcome_label,
-};
+use super::recall_outreach::{DEF, EFFECTIVENESS, EFFECTIVENESS_LABEL, capitalized, outcome_label};
 use super::{
     DISCOUNT_LINES, PRODUCTION_LINES, ReportScope, WRITE_OFF_LINES, lines_at, selected_lines,
 };
@@ -227,7 +226,7 @@ fn by_patient(
     let mut groups: BTreeMap<String, Vec<Contact>> = BTreeMap::new();
     for contact in contacts
         .into_iter()
-        .filter(|contact| in_scope(&contact.home_office_id, offices, office_id))
+        .filter(|contact| office_in_scope(&contact.home_office_id, offices, office_id))
     {
         groups
             .entry(contact.patient_id.clone())
@@ -319,7 +318,7 @@ fn candidate(
     let visits: Vec<Visit> = booked_visits(db, &first.patient_id)?
         .into_iter()
         .filter(|visit| (first.contacted_on..=window_end).contains(&visit.booked_on))
-        .filter(|visit| in_scope(&visit.office_id, offices, office_id))
+        .filter(|visit| office_in_scope(&visit.office_id, offices, office_id))
         .collect();
     let mut procedures = BTreeSet::new();
     for visit in visits.iter().filter(|visit| visit.completed()) {
@@ -415,15 +414,6 @@ fn visible_offices(
     Ok(held.intersection(&production).cloned().collect())
 }
 
-fn user_label(db: &Db, user_id: &str) -> rusqlite::Result<String> {
-    let name: Option<String> = rusqlite::OptionalExtension::optional(db.conn().query_row(
-        "SELECT name FROM user WHERE id = ?1",
-        [user_id],
-        |row| row.get(0),
-    ))?;
-    Ok(name.unwrap_or_else(|| user_id.to_string()))
-}
-
 fn applied_filters(db: &Db, request: &ReportRequest) -> rusqlite::Result<Vec<AppliedFilter>> {
     let mut filters = vec![AppliedFilter {
         name: Filter::GroupBy.name().to_string(),
@@ -438,16 +428,6 @@ fn applied_filters(db: &Db, request: &ReportRequest) -> rusqlite::Result<Vec<App
         });
     }
     Ok(filters)
-}
-
-fn column(key: &str, label: &str, kind: ColumnKind, basis: Option<&str>, phi: bool) -> Column {
-    Column {
-        key: key.to_string(),
-        label: label.to_string(),
-        kind,
-        basis: basis.map(str::to_string),
-        phi,
-    }
 }
 
 fn definitions() -> Vec<Definition> {
@@ -487,11 +467,11 @@ fn definitions() -> Vec<Definition> {
 
 fn summary(report: &mut Report, patients: &[Patient], visible: bool) {
     report.columns = vec![
-        column("kind", "Calls about", ColumnKind::Text, None, false),
-        column("contacted", "Contacted", ColumnKind::Count, None, false),
-        column("scheduled", "Scheduled", ColumnKind::Count, None, false),
-        column("completed", "Completed", ColumnKind::Count, None, false),
-        column(
+        Column::new("kind", "Calls about", ColumnKind::Text, None, false),
+        Column::new("contacted", "Contacted", ColumnKind::Count, None, false),
+        Column::new("scheduled", "Scheduled", ColumnKind::Count, None, false),
+        Column::new("completed", "Completed", ColumnKind::Count, None, false),
+        Column::new(
             "production",
             "Production",
             ColumnKind::Money,
@@ -575,32 +555,32 @@ fn drill(report: &mut Report, token: Token, patients: &[Patient]) {
     }
     report.drilled = true;
     report.columns = vec![
-        column("patient", "Patient", ColumnKind::Text, None, true),
-        column(
+        Column::new("patient", "Patient", ColumnKind::Text, None, true),
+        Column::new(
             "first_contact",
             "First contact",
             ColumnKind::Date,
             None,
             false,
         ),
-        column(
+        Column::new(
             "contacted_by",
             "Contacted by",
             ColumnKind::Text,
             None,
             false,
         ),
-        column(
+        Column::new(
             "last_outcome",
             "Last outcome",
             ColumnKind::Text,
             None,
             false,
         ),
-        column("booked_on", "Booked on", ColumnKind::Date, None, false),
-        column("visit", "Visit", ColumnKind::Date, None, false),
-        column("status", "Status", ColumnKind::Text, None, false),
-        column(
+        Column::new("booked_on", "Booked on", ColumnKind::Date, None, false),
+        Column::new("visit", "Visit", ColumnKind::Date, None, false),
+        Column::new("status", "Status", ColumnKind::Text, None, false),
+        Column::new(
             "production",
             "Production",
             ColumnKind::Money,

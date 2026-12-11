@@ -11,8 +11,8 @@ use crate::local_time::{self, ZoneError};
 use crate::permissions::Permission;
 
 use super::model::{
-    AppliedFilter, Cell, Column, ColumnKind, DefaultPeriod, Definition, Filter, GroupByOption,
-    Period, Report, ReportDef, ReportError, ReportGroup, ReportRequest, Row,
+    AppliedFilter, Cell, Column, DefaultPeriod, Definition, Filter, GroupByOption, Period, Report,
+    ReportDef, ReportError, ReportGroup, ReportRequest, Row,
 };
 
 const NAME: &str = "denials";
@@ -152,32 +152,22 @@ fn deadline_note(claim: &Refused, today: NaiveDate) -> Cell {
     }
 }
 
-fn column(key: &str, label: &str, kind: ColumnKind, phi: bool) -> Column {
-    Column {
-        key: key.to_string(),
-        label: label.to_string(),
-        kind,
-        basis: None,
-        phi,
-    }
-}
-
 fn columns(counted: bool) -> Vec<Column> {
     let mut columns = vec![
-        column("patient", "Patient", ColumnKind::Text, true),
-        column("claim", "Claim", ColumnKind::Text, false),
-        column("carrier", "Carrier", ColumnKind::Text, false),
-        column("plan", "Plan", ColumnKind::Text, false),
-        column("kind", "Kind", ColumnKind::Text, false),
-        column("status", "Claim status", ColumnKind::Text, false),
-        column("code", "Reason code", ColumnKind::Text, false),
-        column("text", "Reason", ColumnKind::Text, false),
-        column("refused_on", "Refused on", ColumnKind::Date, false),
-        column("appeal_due_on", "Appeal deadline", ColumnKind::Date, false),
-        column("deadline", "Deadline", ColumnKind::Text, false),
+        Column::phi_text("patient", "Patient"),
+        Column::text("claim", "Claim"),
+        Column::text("carrier", "Carrier"),
+        Column::text("plan", "Plan"),
+        Column::text("kind", "Kind"),
+        Column::text("status", "Claim status"),
+        Column::text("code", "Reason code"),
+        Column::text("text", "Reason"),
+        Column::date("refused_on", "Refused on"),
+        Column::date("appeal_due_on", "Appeal deadline"),
+        Column::text("deadline", "Deadline"),
     ];
     if counted {
-        columns.push(column("claims", "Claims", ColumnKind::Count, false));
+        columns.push(Column::count("claims", "Claims", None));
     }
     columns
 }
@@ -355,8 +345,8 @@ fn fill(
             let mut counts: Vec<(&str, i64)> = counts.into_iter().collect();
             counts.sort_by(|left, right| right.1.cmp(&left.1).then_with(|| left.0.cmp(right.0)));
             report.columns = vec![
-                column("code", "Reason code", ColumnKind::Text, false),
-                column("claims", "Claims", ColumnKind::Count, false),
+                Column::text("code", "Reason code"),
+                Column::count("claims", "Claims", None),
             ];
             report.rows = counts
                 .iter()

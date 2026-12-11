@@ -100,30 +100,7 @@ pub enum JournalError {
     Database(rusqlite::Error),
 }
 
-impl From<rusqlite::Error> for JournalError {
-    fn from(failure: rusqlite::Error) -> Self {
-        JournalError::Database(failure)
-    }
-}
-
-impl From<ZoneError> for JournalError {
-    fn from(failure: ZoneError) -> Self {
-        match failure {
-            ZoneError::Database(failure) => JournalError::Database(failure),
-            other => JournalError::Zone(other),
-        }
-    }
-}
-
-impl From<JournalError> for CommandError {
-    fn from(failure: JournalError) -> Self {
-        match failure {
-            JournalError::Database(failure) => CommandError::Database(failure),
-            JournalError::Zone(failure) => CommandError::from(failure),
-            other => CommandError::Journal(other),
-        }
-    }
-}
+crate::commands::command_error_impl!(JournalError => Journal, zone: zone, into: [Zone]);
 
 pub use prakari_rules::journal_lifecycle::{
     EntryCtx, EntryEvent, EntryRefusal, EntryState, allowed_actions, transition,

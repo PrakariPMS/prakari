@@ -170,36 +170,13 @@ pub enum FormError {
     Database(rusqlite::Error),
 }
 
-impl From<rusqlite::Error> for FormError {
-    fn from(failure: rusqlite::Error) -> Self {
-        FormError::Database(failure)
-    }
-}
+crate::commands::command_error_impl!(FormError => Form, zone: zone, into: [Zone]);
 
 impl From<DocumentError> for FormError {
     fn from(failure: DocumentError) -> Self {
         match failure {
             DocumentError::Database(failure) => FormError::Database(failure),
             other => FormError::Document(other),
-        }
-    }
-}
-
-impl From<ZoneError> for FormError {
-    fn from(failure: ZoneError) -> Self {
-        match failure {
-            ZoneError::Database(failure) => FormError::Database(failure),
-            other => FormError::Zone(other),
-        }
-    }
-}
-
-impl From<FormError> for CommandError {
-    fn from(failure: FormError) -> Self {
-        match failure {
-            FormError::Database(failure) => CommandError::Database(failure),
-            FormError::Zone(failure) => CommandError::Zone(failure),
-            other => CommandError::Form(other),
         }
     }
 }

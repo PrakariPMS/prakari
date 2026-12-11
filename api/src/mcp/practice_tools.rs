@@ -41,8 +41,8 @@ use crate::mcp::auth::{caller_holds_all, caller_holds_any};
 use crate::mcp::protocol::McpToolSpec;
 use crate::mcp::session::{
     DEFAULT_OVERRIDE_DURATION_MINUTES, MAX_OVERRIDE_DURATION_MINUTES, McpSessionContext,
-    McpSessionError, PhiDisclosureMode, attach_phi_metadata, format_name_for_mode, mask_birth_date,
-    mask_chart_number, mask_identifier, sanitize_phi_value,
+    McpSessionError, PhiDisclosureMode, attach_phi_metadata, finalize_phi_payload,
+    format_name_for_mode, mask_birth_date, mask_chart_number, mask_identifier, sanitize_phi_value,
 };
 use crate::mcp::tools::{
     RegisteredTool, ToolCallError, map_command_error, parse_args, read_annotations, require_gate,
@@ -1371,7 +1371,7 @@ fn format_report_json(
         result["totals_drill"] = Value::String(td);
     }
     if has_phi_col || any_patient_row {
-        attach_phi_metadata(&mut result, mode);
+        finalize_phi_payload(&mut result, mode);
     }
     result
 }
@@ -1571,7 +1571,7 @@ fn run_list_clinical_findings(
         "truncated": total > limit,
         "phi_redacted": !can_view_patient,
     });
-    attach_phi_metadata(&mut result, mode);
+    finalize_phi_payload(&mut result, mode);
     Ok(result)
 }
 
@@ -1766,7 +1766,7 @@ fn run_get_day_schedule(
         "truncated": truncated,
         "phi_redacted": !can_view_patient,
     });
-    attach_phi_metadata(&mut result, mode);
+    finalize_phi_payload(&mut result, mode);
     Ok(result)
 }
 
@@ -1918,7 +1918,7 @@ fn run_search_patients(
             }));
         }
         let mut payload = json!({ "patients": results });
-        attach_phi_metadata(&mut payload, mode);
+        finalize_phi_payload(&mut payload, mode);
         return Ok(payload);
     }
 
@@ -1971,7 +1971,7 @@ fn run_search_patients(
         }));
     }
     let mut payload = json!({ "patients": results });
-    attach_phi_metadata(&mut payload, mode);
+    finalize_phi_payload(&mut payload, mode);
     Ok(payload)
 }
 
@@ -2116,7 +2116,7 @@ fn run_get_patient_ledger(
         "total_row_count": total_rows,
         "truncated": truncated,
     });
-    attach_phi_metadata(&mut payload, mode);
+    finalize_phi_payload(&mut payload, mode);
     Ok(payload)
 }
 
@@ -2462,8 +2462,7 @@ fn run_get_patient_clinical_record(
         "sections": data,
         "withheld_sections": withheld_sections,
     });
-    sanitize_phi_value(&mut payload, mode);
-    attach_phi_metadata(&mut payload, mode);
+    finalize_phi_payload(&mut payload, mode);
     Ok(payload)
 }
 
@@ -2558,6 +2557,7 @@ fn run_list_staff_tasks(
                 "assigned_role_name": t.assigned_role_name,
                 "created_at": t.created_at,
             });
+            let is_patient_task = t.patient_id.is_some();
             if can_view_patient {
                 item["patient_id"] = t.patient_id.map(Value::String).unwrap_or(Value::Null);
                 item["patient_name"] = t
@@ -2565,6 +2565,9 @@ fn run_list_staff_tasks(
                     .map(|n| Value::String(format_name_for_mode(&n, mode)))
                     .unwrap_or(Value::Null);
                 item["entity_id"] = t.entity_id.map(Value::String).unwrap_or(Value::Null);
+            }
+            if is_patient_task {
+                sanitize_phi_value(&mut item, mode);
             }
             item
         })
@@ -2791,6 +2794,6 @@ fn run_list_schedule_queues(
             )));
         }
     };
-    attach_phi_metadata(&mut payload, mode);
+    finalize_phi_payload(&mut payload, mode);
     Ok(payload)
 }

@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { ReportPayload, SavedWorklistPayload, SortDirPayload } from './api/types';
+  import OverlayCard from './OverlayCard.svelte';
   import { generatedLine, reportSubtitle, reportTable } from './menu/reports';
 
   export type SaveWorklistDraft = {
@@ -158,66 +159,73 @@
   }
 </script>
 
-<div class="layer" data-testid="report-card" data-print-host data-drilled={report.drilled} role="dialog" aria-label={report.title}>
-  <button class="scrim" type="button" aria-label="Close" onclick={onclose}></button>
-  <div class="panel" bind:this={panel}>
-    <div class="head">
-      <div class="title-wrap">
-        <h2 data-testid="report-title" data-report={report.name}>{report.title}</h2>
-        {#if savedWorklist !== null}
-          <span class="saved-badge" data-testid="report-saved-badge">
-            Saved · {savedWorklist.shared ? 'Shared' : 'Personal'}
-          </span>
-        {/if}
-      </div>
-      <div class="head-actions">
-        {#if !report.drilled && canSaveWorklist && onsaveworklist}
-          <button
-            type="button"
-            class="tool-btn"
-            class:active={saveOpen}
-            data-testid="report-save-worklist"
-            onclick={openSaveBuilder}
-          >
-            Save as worklist
-          </button>
-        {/if}
-        {#if !report.drilled && canRunBatch && onopenbatch}
-          <button
-            type="button"
-            class="tool-btn primary"
-            data-testid="report-batch-action"
-            onclick={onopenbatch}
-          >
-            Batch action <kbd>b</kbd>
-          </button>
-        {/if}
-        {#if onexport}
-          <button
-            type="button"
-            class="tool-btn"
-            data-testid="report-export-csv"
-            onclick={onexport}
-          >
-            Export CSV
-          </button>
-        {/if}
-        {#if savedWorklist !== null && canRetireWorklist && onretireworklist}
-          <button
-            type="button"
-            class="tool-btn"
-            data-testid="report-retire-worklist"
-            onclick={onretireworklist}
-          >
-            Retire
-          </button>
-        {/if}
-        <button class="close" type="button" aria-label="Close" onclick={onclose}>×</button>
-      </div>
+<OverlayCard
+  testid="report-card"
+  ariaLabel={report.title}
+  width="920px"
+  headAlign="center"
+  printable
+  printHost
+  drilled={report.drilled}
+  bind:panelEl={panel}
+  {onclose}
+>
+  {#snippet heading()}
+    <div class="title-wrap">
+      <h2 data-testid="report-title" data-report={report.name}>{report.title}</h2>
+      {#if savedWorklist !== null}
+        <span class="saved-badge print-hide" data-testid="report-saved-badge">
+          Saved · {savedWorklist.shared ? 'Shared' : 'Personal'}
+        </span>
+      {/if}
     </div>
+  {/snippet}
+  {#snippet headerActions()}
+    {#if !report.drilled && canSaveWorklist && onsaveworklist}
+      <button
+        type="button"
+        class="tool-btn"
+        class:active={saveOpen}
+        data-testid="report-save-worklist"
+        onclick={openSaveBuilder}
+      >
+        Save as worklist
+      </button>
+    {/if}
+    {#if !report.drilled && canRunBatch && onopenbatch}
+      <button
+        type="button"
+        class="tool-btn primary"
+        data-testid="report-batch-action"
+        onclick={onopenbatch}
+      >
+        Batch action <kbd>b</kbd>
+      </button>
+    {/if}
+    {#if onexport}
+      <button
+        type="button"
+        class="tool-btn"
+        data-testid="report-export-csv"
+        onclick={onexport}
+      >
+        Export CSV
+      </button>
+    {/if}
+    {#if savedWorklist !== null && canRetireWorklist && onretireworklist}
+      <button
+        type="button"
+        class="tool-btn"
+        data-testid="report-retire-worklist"
+        onclick={onretireworklist}
+      >
+        Retire
+      </button>
+    {/if}
+  {/snippet}
 
     {#if saveOpen}
-      <form class="save-panel" data-testid="save-worklist-panel" onsubmit={(event) => void submitSave(event)}>
+      <form class="save-panel print-hide" data-testid="save-worklist-panel" onsubmit={(event) => void submitSave(event)}>
         {#if saveError !== null}
           <p class="error" role="alert" data-testid="save-worklist-error">{saveError}</p>
         {/if}
@@ -351,51 +359,9 @@
       </dl>
     {/if}
     <p class="keys muted"><kbd>j</kbd>/<kbd>k</kbd> Row · <kbd>Enter</kbd> Open row ·{#if report.drilled} <kbd>Backspace</kbd> Back ·{/if} <kbd>o</kbd> Patient · <kbd>t</kbd> Period… ·{#if filterable} <kbd>f</kbd> Filter… ·{/if}{#if !report.drilled && canRunBatch} <kbd>b</kbd> Batch ·{/if} <kbd>p</kbd> Print · <kbd>x</kbd> Export CSV · <kbd>?</kbd> Keys · <kbd>Esc</kbd> Close</p>
-  </div>
-</div>
+</OverlayCard>
 
 <style>
-  .layer {
-    position: fixed;
-    inset: 0;
-    z-index: 40;
-    display: flex;
-    justify-content: center;
-    align-items: flex-start;
-    padding: 8vh 16px 16px;
-  }
-
-  .scrim {
-    position: absolute;
-    inset: 0;
-    border: 0;
-    padding: 0;
-    background: color-mix(in srgb, var(--ink) 35%, transparent);
-    cursor: default;
-  }
-
-  .panel {
-    position: relative;
-    z-index: 1;
-    width: min(920px, 100%);
-    max-height: calc(100vh - 12vh - 16px);
-    overflow: auto;
-    padding: 0 16px 16px;
-    background: var(--surface);
-    border: 1px solid var(--hairline);
-    border-radius: var(--radius-panel);
-    box-shadow: var(--shadow);
-    font-size: 13px;
-  }
-
-  .head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-    padding: 16px 0 8px;
-  }
-
   .title-wrap {
     display: flex;
     align-items: center;
@@ -409,13 +375,6 @@
     border-radius: 4px;
     font-size: var(--text-sm);
     color: var(--secondary);
-  }
-
-  .head-actions {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    flex-wrap: wrap;
   }
 
   .tool-btn {
@@ -499,33 +458,8 @@
     margin: 0;
   }
 
-  h2 {
-    margin: 0;
-    font-size: 16px;
-    font-weight: 650;
-  }
-
-  .close {
-    width: 32px;
-    height: 32px;
-    border: 0;
-    border-radius: 8px;
-    background: transparent;
-    color: var(--secondary);
-    font-size: 20px;
-    line-height: 1;
-  }
-
   p {
     margin: 0 0 4px;
-  }
-
-  .keys {
-    margin-top: 16px;
-  }
-
-  .muted {
-    color: var(--secondary);
   }
 
   .bar-strip {
@@ -579,21 +513,15 @@
   }
 
   table {
-    width: 100%;
     margin-top: 12px;
-    border-collapse: collapse;
   }
 
   th,
   td {
     padding: 4px 8px;
-    text-align: left;
-    border-bottom: 1px solid var(--hairline);
   }
 
   th {
-    color: var(--secondary);
-    font-weight: 600;
     vertical-align: bottom;
   }
 
@@ -604,10 +532,6 @@
 
   .right {
     text-align: right;
-  }
-
-  tr.highlighted td {
-    background: var(--hairline);
   }
 
   .total {
@@ -625,38 +549,5 @@
   dd {
     margin: 0 0 8px;
     color: var(--secondary);
-  }
-
-  @media print {
-    :global(.app-shell:has(> [data-print-host]) > :not([data-print-host])) {
-      display: none;
-    }
-
-    .layer {
-      position: static;
-      padding: 0;
-    }
-
-    .scrim,
-    .close,
-    .head-actions,
-    .save-panel,
-    .saved-badge,
-    .keys {
-      display: none;
-    }
-
-    .panel {
-      width: 100%;
-      max-height: none;
-      overflow: visible;
-      border: 0;
-      box-shadow: none;
-      padding: 0;
-    }
-
-    tr.highlighted td {
-      background: transparent;
-    }
   }
 </style>

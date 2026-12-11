@@ -1,53 +1,44 @@
 use axum::Json;
 use axum::extract::State;
-use axum::extract::rejection::JsonRejection;
-use prakari::commands::{CommandError, CommandRequest, Reader};
+use axum::routing::get;
+use prakari::commands::CommandError;
 use prakari::labs;
 
-use super::{ApiError, AppState, Authenticated, payload_hash, refusal, zone_failure};
+use super::{
+    ApiError, ApiRoutes, AppState, Authenticated, IdempotencyMapping, StrictJson,
+    map_common_command_error, refusal, zone_failure,
+};
 use crate::payload::{LabPayload, LabSetPayload, SetLabRequest};
 
-pub(super) async fn read_labs(
+pub(super) fn routes() -> ApiRoutes {
+    ApiRoutes::new().route("/labs", get(read_labs).post(post_lab))
+}
+
+async fn read_labs(
     State(app): State<AppState>,
     caller: Authenticated,
 ) -> Result<Json<Vec<LabPayload>>, ApiError> {
     let labs = app
-        .store
-        .call(move |db| {
-            let reader = Reader {
-                user_id: &caller.user_id,
-            };
-            labs::lab_directory(db, &reader)
-                .map(|rows| rows.into_iter().map(LabPayload::from).collect::<Vec<_>>())
+        .run_read(caller, |db, reader| {
+            labs::lab_directory(db, reader)
+                .map(|rows| rows.into_iter().map(LabPayload::from).collect())
                 .map_err(lab_read_failure)
         })
-        .await
-        .map_err(ApiError::internal)??;
+        .await?;
     Ok(Json(labs))
 }
 
-pub(super) async fn post_lab(
+async fn post_lab(
     State(app): State<AppState>,
     caller: Authenticated,
-    body: Result<Json<SetLabRequest>, JsonRejection>,
+    StrictJson(body): StrictJson<SetLabRequest>,
 ) -> Result<Json<LabSetPayload>, ApiError> {
-    let Json(body) = body.map_err(|_| ApiError::MalformedBody)?;
-    if body.idempotency_key.is_empty() {
-        return Err(ApiError::EmptyIdempotencyKey);
-    }
-    let user_id = caller.user_id;
+    let key = body.idempotency_key.clone();
     let set = app
-        .store
-        .call(move |db| {
-            let request_hash = payload_hash(&body)?;
-            let request = CommandRequest {
-                user_id: &user_id,
-                idempotency_key: &body.idempotency_key,
-                request_hash: &request_hash,
-            };
+        .run_command(caller, key, AppState::hash(&body), move |db, request| {
             labs::set_lab(
                 db,
-                &request,
+                request,
                 &body.name,
                 body.phone.as_deref(),
                 body.turnaround_business_days,
@@ -55,35 +46,18 @@ pub(super) async fn post_lab(
             .map(|id| LabSetPayload { id })
             .map_err(lab_write_failure)
         })
-        .await
-        .map_err(ApiError::internal)??;
+        .await?;
     Ok(Json(set))
 }
 
 fn lab_read_failure(failure: CommandError) -> ApiError {
-    match failure {
-        CommandError::SystemUser | CommandError::UnknownUser | CommandError::Deactivated => {
-            ApiError::Unauthenticated
-        }
-        CommandError::Forbidden { .. } => ApiError::Forbidden,
-        other => ApiError::internal(other),
-    }
+    map_common_command_error(failure, IdempotencyMapping::Unexpected, ApiError::internal)
 }
 
 fn lab_write_failure(failure: CommandError) -> ApiError {
-    match failure {
-        CommandError::SystemUser | CommandError::UnknownUser | CommandError::Deactivated => {
-            ApiError::Unauthenticated
-        }
-        CommandError::Forbidden { .. } => ApiError::Forbidden,
-        CommandError::IdempotencyKeyReused { .. } => ApiError::Conflict("idempotency_key_reused"),
-        CommandError::OfflineClockSkewExceeded {
-            office_pc_id,
-            skew_ms,
-            limit_ms,
-        } => ApiError::offline_clock_skew_exceeded(office_pc_id, skew_ms, limit_ms),
+    map_common_command_error(failure, IdempotencyMapping::Conflict, |other| match other {
         CommandError::Setup(error) => refusal(error.code(), error.sentence()),
         CommandError::Zone(error) => zone_failure(error),
         other => ApiError::internal(other),
-    }
+    })
 }

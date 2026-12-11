@@ -115,20 +115,7 @@ pub enum EditionError {
     Database(rusqlite::Error),
 }
 
-impl From<rusqlite::Error> for EditionError {
-    fn from(failure: rusqlite::Error) -> Self {
-        EditionError::Database(failure)
-    }
-}
-
-impl From<EditionError> for CommandError {
-    fn from(failure: EditionError) -> Self {
-        match failure {
-            EditionError::Database(failure) => CommandError::Database(failure),
-            other => CommandError::Edition(other),
-        }
-    }
-}
+crate::commands::command_error_impl!(EditionError => Edition);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Change {

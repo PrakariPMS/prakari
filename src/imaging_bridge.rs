@@ -63,11 +63,7 @@ pub enum ImagingBridgeError {
     Database(rusqlite::Error),
 }
 
-impl From<rusqlite::Error> for ImagingBridgeError {
-    fn from(failure: rusqlite::Error) -> Self {
-        Self::Database(failure)
-    }
-}
+crate::commands::command_error_impl!(db: ImagingBridgeError);
 
 impl From<DocumentError> for ImagingBridgeError {
     fn from(failure: DocumentError) -> Self {

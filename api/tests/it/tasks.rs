@@ -2,84 +2,15 @@ use api::app::{AppState, Mode, router};
 use api::startup;
 use api::store::Store;
 use axum::Router;
-use axum::body::{Body, to_bytes};
-use axum::http::{Method, Request, StatusCode, header};
+use axum::http::StatusCode;
 use prakari::dates::date_text;
 use prakari::db::OfflineMode;
 use prakari::demo::{DEMO_OFFICE_ID, DEMO_USER_ID};
 use prakari::local_time;
 use prakari::offline_clock::OFFLINE_SKEW_LIMIT_MS;
-use serde_json::{Value, json};
-use tower::ServiceExt;
+use serde_json::json;
 
-struct Reply {
-    status: StatusCode,
-    set_cookie: Option<String>,
-    body: Vec<u8>,
-}
-
-impl Reply {
-    fn json(&self) -> Value {
-        serde_json::from_slice(&self.body).unwrap()
-    }
-
-    fn session_pair(&self) -> String {
-        self.set_cookie
-            .as_deref()
-            .unwrap()
-            .split(';')
-            .next()
-            .unwrap()
-            .to_string()
-    }
-}
-
-async fn send(app: &Router, request: Request<Body>) -> Reply {
-    let response = app.clone().oneshot(request).await.unwrap();
-    let status = response.status();
-    let set_cookie = response
-        .headers()
-        .get(header::SET_COOKIE)
-        .map(|value| value.to_str().unwrap().to_string());
-    let body = to_bytes(response.into_body(), usize::MAX)
-        .await
-        .unwrap()
-        .to_vec();
-    Reply {
-        status,
-        set_cookie,
-        body,
-    }
-}
-
-fn get(path: &str, cookie: Option<&str>) -> Request<Body> {
-    let mut builder = Request::builder().method(Method::GET).uri(path);
-    if let Some(cookie) = cookie {
-        builder = builder.header(header::COOKIE, cookie);
-    }
-    builder.body(Body::empty()).unwrap()
-}
-
-fn post_json(path: &str, cookie: Option<&str>, body: Value) -> Request<Body> {
-    let mut builder = Request::builder()
-        .method(Method::POST)
-        .uri(path)
-        .header(header::CONTENT_TYPE, "application/json");
-    if let Some(cookie) = cookie {
-        builder = builder.header(header::COOKIE, cookie);
-    }
-    builder.body(Body::from(body.to_string())).unwrap()
-}
-
-async fn sign_in(app: &Router, user_id: &str) -> String {
-    let reply = send(
-        app,
-        post_json("/api/session", None, json!({ "user_id": user_id })),
-    )
-    .await;
-    assert_eq!(reply.status, StatusCode::OK);
-    reply.session_pair()
-}
+use crate::common::{get, post_json, send, sign_in};
 
 async fn demo_app() -> (Router, Store) {
     let store = startup::every_day_demo_store().unwrap();

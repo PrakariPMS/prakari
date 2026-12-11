@@ -1,79 +1,18 @@
 use api::app::{AppState, Mode, router};
 use api::store::Store;
 use axum::Router;
-use axum::body::{Body, to_bytes};
-use axum::http::{Method, Request, StatusCode, header};
+use axum::http::StatusCode;
 use chrono::{FixedOffset, NaiveDate, TimeZone};
 use prakari::commands::CommandRequest;
 use prakari::db::{Clock, Db};
 use prakari::demo::{self, DEMO_MANAGER_USER_ID, DEMO_STOCK_FRONT_DESK_USER_ID};
 use prakari::labs;
 use serde_json::{Value, json};
-use tower::ServiceExt;
+
+use crate::common::{get, post_json as post, send, sign_in};
 
 const DENTIST_USER_ID: &str = "01JD0000000000000000000012";
 const OWNER_USER_ID: &str = "01JD0000000000000000000013";
-
-struct Reply {
-    status: StatusCode,
-    body: Vec<u8>,
-}
-
-impl Reply {
-    fn json(&self) -> Value {
-        serde_json::from_slice(&self.body).unwrap()
-    }
-}
-
-async fn send(app: &Router, request: Request<Body>) -> (Reply, Option<String>) {
-    let response = app.clone().oneshot(request).await.unwrap();
-    let status = response.status();
-    let set_cookie = response.headers().get(header::SET_COOKIE).map(|value| {
-        value
-            .to_str()
-            .unwrap()
-            .split(';')
-            .next()
-            .unwrap()
-            .to_string()
-    });
-    let body = to_bytes(response.into_body(), usize::MAX)
-        .await
-        .unwrap()
-        .to_vec();
-    (Reply { status, body }, set_cookie)
-}
-
-fn get(path: &str, cookie: Option<&str>) -> Request<Body> {
-    let mut builder = Request::builder().method(Method::GET).uri(path);
-    if let Some(cookie) = cookie {
-        builder = builder.header(header::COOKIE, cookie);
-    }
-    builder.body(Body::empty()).unwrap()
-}
-
-fn post(path: &str, cookie: Option<&str>, body: Value) -> Request<Body> {
-    let mut builder = Request::builder()
-        .method(Method::POST)
-        .uri(path)
-        .header(header::CONTENT_TYPE, "application/json");
-    if let Some(cookie) = cookie {
-        builder = builder.header(header::COOKIE, cookie);
-    }
-    builder.body(Body::from(body.to_string())).unwrap()
-}
-
-async fn sign_in(app: &Router, user_id: &str) -> String {
-    let request = Request::builder()
-        .method(Method::POST)
-        .uri("/api/session")
-        .header(header::CONTENT_TYPE, "application/json")
-        .body(Body::from(json!({ "user_id": user_id }).to_string()))
-        .unwrap();
-    let (reply, cookie) = send(app, request).await;
-    assert_eq!(reply.status, StatusCode::OK);
-    cookie.unwrap()
-}
 
 fn friday_before_thanksgiving_store() -> (Router, Store, String, String, String) {
     let instant = FixedOffset::west_opt(6 * 3600)
@@ -123,7 +62,7 @@ fn friday_before_thanksgiving_store() -> (Router, Store, String, String, String)
 async fn the_labs_read_returns_each_lab_with_the_due_date_for_a_case_sent_today() {
     let (app, store, acme_id, dental_arts_id, zenith_id) = friday_before_thanksgiving_store();
     let cookie = sign_in(&app, DENTIST_USER_ID).await;
-    let (reply, _) = send(&app, get("/api/labs", Some(&cookie))).await;
+    let reply = send(&app, get("/api/labs", Some(&cookie))).await;
     assert_eq!(reply.status, StatusCode::OK);
     assert_eq!(
         reply.json(),
@@ -172,7 +111,7 @@ async fn the_labs_read_returns_each_lab_with_the_due_date_for_a_case_sent_today(
 async fn a_user_without_chart_record_gets_403_and_one_denied_row() {
     let (app, store, _, _, _) = friday_before_thanksgiving_store();
     let cookie = sign_in(&app, DEMO_STOCK_FRONT_DESK_USER_ID).await;
-    let (reply, _) = send(&app, get("/api/labs", Some(&cookie))).await;
+    let reply = send(&app, get("/api/labs", Some(&cookie))).await;
     assert_eq!(reply.status, StatusCode::FORBIDDEN);
     assert_eq!(reply.json(), json!({ "error": "forbidden" }));
     let denied: Vec<(String, String, Option<String>, Option<String>)> = store
@@ -207,7 +146,7 @@ async fn a_user_without_chart_record_gets_403_and_one_denied_row() {
 async fn an_unknown_query_key_is_refused() {
     let (app, _, _, _, _) = friday_before_thanksgiving_store();
     let cookie = sign_in(&app, DENTIST_USER_ID).await;
-    let (reply, _) = send(&app, get("/api/labs?extra=1", Some(&cookie))).await;
+    let reply = send(&app, get("/api/labs?extra=1", Some(&cookie))).await;
     assert_eq!(reply.status, StatusCode::BAD_REQUEST);
     assert_eq!(reply.json(), json!({ "error": "malformed_body" }));
 }
@@ -217,7 +156,7 @@ async fn the_office_manager_reads_adds_and_updates_labs_and_replays_idempotently
     let (app, store, acme_id, dental_arts_id, zenith_id) = friday_before_thanksgiving_store();
     let manager = sign_in(&app, DEMO_MANAGER_USER_ID).await;
 
-    let (initial, _) = send(&app, get("/api/labs", Some(&manager))).await;
+    let initial = send(&app, get("/api/labs", Some(&manager))).await;
     assert_eq!(initial.status, StatusCode::OK);
     assert_eq!(initial.json().as_array().unwrap().len(), 3);
 
@@ -227,16 +166,16 @@ async fn the_office_manager_reads_adds_and_updates_labs_and_replays_idempotently
         "phone": " 303-555-0188 ",
         "turnaround_business_days": 7,
     });
-    let (added, _) = send(&app, post("/api/labs", Some(&manager), add_body.clone())).await;
+    let added = send(&app, post("/api/labs", Some(&manager), add_body.clone())).await;
     assert_eq!(added.status, StatusCode::OK);
     let pacific_id = added.json()["id"].as_str().unwrap().to_string();
     assert!(!pacific_id.is_empty());
 
-    let (replayed, _) = send(&app, post("/api/labs", Some(&manager), add_body)).await;
+    let replayed = send(&app, post("/api/labs", Some(&manager), add_body)).await;
     assert_eq!(replayed.status, StatusCode::OK);
     assert_eq!(replayed.json(), json!({ "id": pacific_id }));
 
-    let (reused, _) = send(
+    let reused = send(
         &app,
         post(
             "/api/labs",
@@ -253,7 +192,7 @@ async fn the_office_manager_reads_adds_and_updates_labs_and_replays_idempotently
     assert_eq!(reused.status, StatusCode::CONFLICT);
     assert_eq!(reused.json(), json!({ "error": "idempotency_key_reused" }));
 
-    let (updated, _) = send(
+    let updated = send(
         &app,
         post(
             "/api/labs",
@@ -270,7 +209,7 @@ async fn the_office_manager_reads_adds_and_updates_labs_and_replays_idempotently
     assert_eq!(updated.status, StatusCode::OK);
     assert_eq!(updated.json(), json!({ "id": pacific_id }));
 
-    let (after, _) = send(&app, get("/api/labs", Some(&manager))).await;
+    let after = send(&app, get("/api/labs", Some(&manager))).await;
     assert_eq!(after.status, StatusCode::OK);
     assert_eq!(
         after.json(),
@@ -344,7 +283,7 @@ async fn the_office_manager_reads_adds_and_updates_labs_and_replays_idempotently
 #[tokio::test]
 async fn posting_a_lab_without_setup_catalog_is_forbidden_before_validation_and_audited() {
     let (app, store, _, _, _) = friday_before_thanksgiving_store();
-    let (unauth, _) = send(
+    let unauth = send(
         &app,
         post(
             "/api/labs",
@@ -366,7 +305,7 @@ async fn posting_a_lab_without_setup_catalog_is_forbidden_before_validation_and_
         (DEMO_STOCK_FRONT_DESK_USER_ID, "fd-lab"),
     ] {
         let cookie = sign_in(&app, user_id).await;
-        let (reply, _) = send(
+        let reply = send(
             &app,
             post(
                 "/api/labs",
@@ -425,7 +364,7 @@ async fn posting_a_lab_refuses_blank_names_bad_turnarounds_empty_keys_and_unknow
     let (app, _, _, _, _) = friday_before_thanksgiving_store();
     let manager = sign_in(&app, DEMO_MANAGER_USER_ID).await;
 
-    let (blank, _) = send(
+    let blank = send(
         &app,
         post(
             "/api/labs",
@@ -446,7 +385,7 @@ async fn posting_a_lab_refuses_blank_names_bad_turnarounds_empty_keys_and_unknow
     );
 
     for (key, days) in [("lab-zero", 0), ("lab-high", 61)] {
-        let (reply, _) = send(
+        let reply = send(
             &app,
             post(
                 "/api/labs",
@@ -470,7 +409,7 @@ async fn posting_a_lab_refuses_blank_names_bad_turnarounds_empty_keys_and_unknow
         );
     }
 
-    let (empty_key, _) = send(
+    let empty_key = send(
         &app,
         post(
             "/api/labs",
@@ -489,7 +428,7 @@ async fn posting_a_lab_refuses_blank_names_bad_turnarounds_empty_keys_and_unknow
         json!({ "error": "empty_idempotency_key" })
     );
 
-    let (extra_field, _) = send(
+    let extra_field = send(
         &app,
         post(
             "/api/labs",

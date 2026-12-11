@@ -1,6 +1,4 @@
-use prakari::saved_worklists::{
-    ColumnPredicate, PredicateOp, SavedWorklist, SavedWorklistFilters, SortDir,
-};
+use prakari::saved_worklists::{ColumnPredicate, SavedWorklist, SavedWorklistFilters, SortDir};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
@@ -29,36 +27,7 @@ impl From<SortDirPayload> for SortDir {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "snake_case")]
-pub enum PredicateOpPayload {
-    Eq,
-    Contains,
-    Gte,
-    Lte,
-}
-
-impl From<PredicateOp> for PredicateOpPayload {
-    fn from(value: PredicateOp) -> Self {
-        match value {
-            PredicateOp::Eq => PredicateOpPayload::Eq,
-            PredicateOp::Contains => PredicateOpPayload::Contains,
-            PredicateOp::Gte => PredicateOpPayload::Gte,
-            PredicateOp::Lte => PredicateOpPayload::Lte,
-        }
-    }
-}
-
-impl From<PredicateOpPayload> for PredicateOp {
-    fn from(value: PredicateOpPayload) -> Self {
-        match value {
-            PredicateOpPayload::Eq => PredicateOp::Eq,
-            PredicateOpPayload::Contains => PredicateOp::Contains,
-            PredicateOpPayload::Gte => PredicateOp::Gte,
-            PredicateOpPayload::Lte => PredicateOp::Lte,
-        }
-    }
-}
+pub use prakari::saved_worklists::PredicateOp as PredicateOpPayload;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(deny_unknown_fields)]
@@ -72,7 +41,7 @@ impl From<ColumnPredicate> for ColumnPredicatePayload {
     fn from(value: ColumnPredicate) -> Self {
         Self {
             column: value.column,
-            op: value.op.into(),
+            op: value.op,
             value: value.value,
         }
     }
@@ -82,7 +51,7 @@ impl From<ColumnPredicatePayload> for ColumnPredicate {
     fn from(value: ColumnPredicatePayload) -> Self {
         Self {
             column: value.column,
-            op: value.op.into(),
+            op: value.op,
             value: value.value,
         }
     }

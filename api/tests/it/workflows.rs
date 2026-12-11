@@ -1,77 +1,11 @@
 use api::app::{AppState, Mode, router};
 use api::startup;
-use axum::Router;
-use axum::body::{Body, to_bytes};
-use axum::http::{Method, Request, StatusCode, header};
+use axum::http::StatusCode;
 use prakari::demo::{DEMO_OFFICE_ID, DEMO_USER_ID};
 use prakari::permissions::Permission;
-use serde_json::{Value, json};
-use tower::ServiceExt;
+use serde_json::json;
 
-struct Reply {
-    status: StatusCode,
-    body: Vec<u8>,
-}
-
-impl Reply {
-    fn json(&self) -> Value {
-        serde_json::from_slice(&self.body).unwrap()
-    }
-}
-
-async fn send(app: &Router, req: Request<Body>) -> Reply {
-    let resp = app.clone().oneshot(req).await.unwrap();
-    let status = resp.status();
-    let body = to_bytes(resp.into_body(), usize::MAX)
-        .await
-        .unwrap()
-        .to_vec();
-    Reply { status, body }
-}
-
-fn authed_get(uri: &str, cookie: &str) -> Request<Body> {
-    Request::builder()
-        .method(Method::GET)
-        .uri(uri)
-        .header(header::COOKIE, cookie)
-        .body(Body::empty())
-        .unwrap()
-}
-
-fn authed_post(uri: &str, cookie: &str, body: Value) -> Request<Body> {
-    Request::builder()
-        .method(Method::POST)
-        .uri(uri)
-        .header(header::COOKIE, cookie)
-        .header(header::CONTENT_TYPE, "application/json")
-        .body(Body::from(body.to_string()))
-        .unwrap()
-}
-
-async fn demo_sign_in(app: &Router, user_id: &str) -> String {
-    let resp = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method(Method::POST)
-                .uri("/api/session")
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(json!({ "user_id": user_id }).to_string()))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), StatusCode::OK);
-    resp.headers()
-        .get(header::SET_COOKIE)
-        .unwrap()
-        .to_str()
-        .unwrap()
-        .split(';')
-        .next()
-        .unwrap()
-        .to_string()
-}
+use crate::common::{authed_get, authed_post_json as authed_post, send, sign_in as demo_sign_in};
 
 #[tokio::test]
 async fn workflow_http_api_lifecycle_preview_packs_unknown_fields_and_existence_leaks() {

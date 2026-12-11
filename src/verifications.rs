@@ -105,27 +105,11 @@ pub enum VerificationError {
     Database(rusqlite::Error),
 }
 
-impl From<rusqlite::Error> for VerificationError {
-    fn from(failure: rusqlite::Error) -> Self {
-        VerificationError::Database(failure)
-    }
-}
-
-impl From<ZoneError> for VerificationError {
-    fn from(failure: ZoneError) -> Self {
-        VerificationError::Zone(failure)
-    }
-}
-
-impl From<VerificationError> for CommandError {
-    fn from(failure: VerificationError) -> Self {
-        match failure {
-            VerificationError::Database(failure) => CommandError::Database(failure),
-            VerificationError::Zone(failure) => failure.into(),
-            other => CommandError::Verification(other),
-        }
-    }
-}
+crate::commands::command_error_impl!(
+    VerificationError => Verification,
+    zone: zone_wrap,
+    into: [Zone]
+);
 
 struct Subject {
     chart_id: String,

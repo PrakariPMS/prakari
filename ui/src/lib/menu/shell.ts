@@ -40,6 +40,125 @@ export type MenuContribution = {
   loading?: () => boolean;
 };
 
+export const SHELL_ACTION_IDS = [
+  'sign_out',
+  'toggle_privacy',
+  'register_patient',
+  'add_insurance',
+  'verify_coverage',
+  'record_predetermination',
+  'request_predetermination',
+  'emergency_visit',
+  'show_patient_card',
+  'update_person_details',
+  'set_provider_of_record',
+  'set_treatment_follow_up_owner',
+  'set_recall_plan',
+  'set_patient_referral',
+  'set_outreach_stop',
+  'manage_communication',
+  'record_follow_up_call',
+  'manage_forms',
+  'merge_patient',
+  'show_ledger',
+  'manage_membership',
+  'ledger_charge',
+  'ledger_payment',
+  'ledger_payment_plan',
+  'ledger_end_payment_plan',
+  'ledger_refund',
+  'ledger_unapply',
+  'ledger_apply_credit',
+  'ledger_waive_fee',
+  'ledger_reverse',
+  'ledger_statement',
+  'ledger_family_statement',
+  'show_day_sheet',
+  'show_morning_huddle',
+  'show_practice_scorecard',
+  'print_day_sheet',
+  'choose_day_sheet_day',
+  'show_reports',
+  'show_worklists',
+  'choose_report_period',
+  'choose_report_filter',
+  'drill_report_row',
+  'report_back',
+  'open_report_patient',
+  'print_report',
+  'report_export',
+  'deposit_funds',
+  'close_books',
+  'reopen_books',
+  'show_close_history',
+  'show_month_close',
+  'import_remittance',
+  'show_claims',
+  'claims_new',
+  'claims_attach',
+  'claims_submit',
+  'claims_eob',
+  'claims_recoup',
+  'claims_unpost',
+  'claims_close',
+  'claims_refuse',
+  'claims_discard',
+  'claims_replace',
+  'claims_fix',
+  'show_break_glass_reviews',
+  'reviews_review',
+  'reviews_flag',
+  'reviews_undo',
+  'show_users',
+  'show_sessions',
+  'set_up_second_factor',
+  'set_fee',
+  'create_dhmo_plan',
+  'set_provider_network',
+  'set_idle_lock',
+  'set_office_billing',
+  'set_analytics_goals',
+  'show_referral_sources',
+  'show_labs',
+  'show_referral_providers',
+  'set_practice_policies',
+  'export_practice',
+  'set_online_booking_rule',
+  'show_api_clients',
+  'show_integrations',
+  'show_workflows',
+  'show_quick_buttons',
+  'show_learn',
+  'show_waitlist',
+  'show_record_bundle',
+  'show_intake_requests',
+  'show_estimate',
+  'print_estimate',
+  'correct_annual_max',
+  'give_good_faith_estimate',
+  'print_good_faith_estimate',
+  'open_tasks',
+  'new_task',
+  'complete_task',
+  'reassign_task',
+  'snooze_task',
+  'reopen_task',
+  'cancel_task',
+  'open_daily_exceptions',
+  'open_exception_thresholds',
+] as const;
+
+export type ShellActionId = (typeof SHELL_ACTION_IDS)[number];
+
+export type ShellActionMap = Readonly<Record<ShellActionId, () => void>>;
+
+const POSTING_SHELL_ACTIONS: ReadonlySet<ShellActionId> = new Set([
+  'ledger_charge',
+  'claims_discard',
+  'claims_replace',
+  'export_practice',
+]);
+
 export type ShellDeps = {
   read(): Overlay;
   write(overlay: Overlay): void;
@@ -47,139 +166,35 @@ export type ShellDeps = {
   registry?: () => Registry;
   contribution(): MenuContribution | null;
   people: PeopleSearch;
-  signOut(): void;
   officeId(): string | null;
   current(): CurrentPatient | null;
   setCurrent(next: CurrentPatient | null): void;
   privacy(): boolean;
-  togglePrivacy(): void;
-  registerPatient(): void;
-  addInsurance(): void;
-  verifyCoverage(): void;
-  recordPredetermination(): void;
-  requestPredetermination(): void;
-  bookEmergencyVisit(): void;
   emergencyTypes(): number | null;
-  showPatientCard(): void;
-  updatePersonDetails(): void;
-  setProviderOfRecord(): void;
-  setTreatmentFollowUpOwner(): void;
-  setRecallPlan(): void;
-  setPatientReferral(): void;
-  setOutreachStop(): void;
-  manageCommunication(): void;
-  recordFollowUpCall(): void;
-  manageForms(): void;
-  mergePatient(): void;
   ledgerOpen(): boolean;
   ledgerRowActions(): readonly string[];
   ledgerPlanActions(): readonly string[] | null;
   ledgerApplicableCredit(): number | null;
-  showLedger(): void;
-  manageMembership(): void;
-  postLedgerCharges(): void;
-  takeLedgerPayment(): void;
-  setUpLedgerPaymentPlan(): void;
-  endLedgerPaymentPlan(): void;
-  refundLedger(): void;
-  unapplyLedger(): void;
-  applyLedgerCredit(): void;
-  waiveLedgerFee(): void;
-  reverseLedgerRow(): void;
-  printStatement(): void;
-  printFamilyStatement(): void;
   daySheetOpen(): boolean;
-  showDaySheet(): void;
-  printDaySheet(): void;
-  chooseDaySheetDay(): void;
-  showMorningHuddle?: () => void;
-  showPracticeScorecard?: () => void;
-  setAnalyticsGoals?: () => void;
   reportOpen(): boolean;
   reportRowActions(): readonly string[];
   reportDrilled(): boolean;
   reportFilterable(): boolean;
-  showReports(): void;
-  showWorklists(): void;
-  chooseReportPeriod(): void;
-  chooseReportFilter(): void;
-  drillReportRow(): void;
-  reportBack(): void;
-  openReportPatient(): void;
-  printReport(): void;
-  exportReport(): void;
-  depositFunds(): void;
-  closeBooks(): void;
-  reopenBooks(): void;
-  showCloseHistory(): void;
-  showMonthClose(): void;
-  importRemittance(): void;
   claimsOpen(): boolean;
   claimActions(): readonly string[];
   claimFixable(): boolean;
   claimRecoupable(): boolean;
-  showClaims(): void;
-  newClaim(): void;
-  attachClaim(): void;
-  submitClaim(): void;
-  postClaimEob(): void;
-  recoupClaim(): void;
-  unpostClaim(): void;
-  closeClaim(): void;
-  refuseClaim(): void;
-  discardClaim(): void;
-  replaceClaim(): void;
-  fixClaim(): void;
   reviewsOpen(): boolean;
   reviewActions(): readonly string[];
   reviewUndoable(): boolean;
   reviewCounts(): ReviewCounts;
-  showReviews(): void;
-  reviewUse(): void;
-  flagUse(): void;
-  undoReview(): void;
-  showUsers(): void;
-  showSessions(): void;
-  setUpSecondFactor(): void;
-  setFee(): void;
-  createDhmoPlan(): void;
-  setProviderNetwork(): void;
-  setIdleLock(): void;
-  setOfficeBilling?: () => void;
-  showReferralSources(): void;
-  showLabs(): void;
-  showReferralProviders(): void;
-  setPracticePolicies(): void;
-  exportPractice(): void;
-  setOnlineBookingRule(): void;
-  showApiClients(): void;
-  showIntegrations(): void;
-  showWorkflows?: () => void;
-  showQuickButtons?: () => void;
-  showLearn?: () => void;
-  showWaitlist(): void;
-  showRecordBundle(): void;
-  showIntakeRequests(): void;
   estimateOpen(): boolean;
-  showEstimate(): void;
-  printEstimate(): void;
-  correctAnnualMax(): void;
   goodFaithOpen(): boolean;
   goodFaithActions(): readonly string[];
   goodFaithGiven(): boolean;
-  giveGoodFaith(): void;
-  printGoodFaith(): void;
   tasksOpen?: () => boolean;
   taskActions?: () => readonly string[];
-  openTasks?: () => void;
-  newTask?: () => void;
-  completeTask?: () => void;
-  reassignTask?: () => void;
-  snoozeTask?: () => void;
-  reopenTask?: () => void;
-  cancelTask?: () => void;
-  openDailyExceptions?: () => void;
-  openExceptionThresholds?: () => void;
+  actions: ShellActionMap;
 };
 
 export type MenuShell = MenuSurface & {
@@ -202,226 +217,23 @@ export type MenuShell = MenuSurface & {
   hold(key: string): void;
 };
 
-export type ShellActions = {
+export type ShellBuiltInActions = {
   write(overlay: Overlay): void;
-  signOut(): void;
   clearPatient(): void;
-  togglePrivacy(): void;
-  registerPatient(): void;
-  addInsurance(): void;
-  verifyCoverage(): void;
-  recordPredetermination(): void;
-  requestPredetermination(): void;
-  bookEmergencyVisit(): void;
-  showPatientCard(): void;
-  updatePersonDetails(): void;
-  setProviderOfRecord(): void;
-  setTreatmentFollowUpOwner(): void;
-  setRecallPlan(): void;
-  setPatientReferral(): void;
-  setOutreachStop(): void;
-  manageCommunication(): void;
-  recordFollowUpCall(): void;
-  manageForms(): void;
-  mergePatient(): void;
-  showLedger(): void;
-  manageMembership(): void;
-  postLedgerCharges(): void;
-  takeLedgerPayment(): void;
-  setUpLedgerPaymentPlan(): void;
-  endLedgerPaymentPlan(): void;
-  refundLedger(): void;
-  unapplyLedger(): void;
-  applyLedgerCredit(): void;
-  waiveLedgerFee(): void;
-  reverseLedgerRow(): void;
-  printStatement(): void;
-  printFamilyStatement(): void;
-  showDaySheet(): void;
-  showMorningHuddle?: () => void;
-  showPracticeScorecard?: () => void;
-  setAnalyticsGoals?: () => void;
-  printDaySheet(): void;
-  chooseDaySheetDay(): void;
-  showReports(): void;
-  showWorklists(): void;
-  chooseReportPeriod(): void;
-  chooseReportFilter(): void;
-  drillReportRow(): void;
-  reportBack(): void;
-  openReportPatient(): void;
-  printReport(): void;
-  exportReport(): void;
-  depositFunds(): void;
-  closeBooks(): void;
-  reopenBooks(): void;
-  showCloseHistory(): void;
-  showMonthClose(): void;
-  importRemittance(): void;
-  showClaims(): void;
-  newClaim(): void;
-  attachClaim(): void;
-  submitClaim(): void;
-  postClaimEob(): void;
-  recoupClaim(): void;
-  unpostClaim(): void;
-  closeClaim(): void;
-  refuseClaim(): void;
-  discardClaim(): void;
-  replaceClaim(): void;
-  fixClaim(): void;
-  showReviews(): void;
-  reviewUse(): void;
-  flagUse(): void;
-  undoReview(): void;
-  showUsers(): void;
-  showSessions(): void;
-  setUpSecondFactor(): void;
-  setFee(): void;
-  createDhmoPlan(): void;
-  setProviderNetwork(): void;
-  setIdleLock(): void;
-  setOfficeBilling?: () => void;
-  showReferralSources(): void;
-  showLabs(): void;
-  showReferralProviders(): void;
-  setPracticePolicies(): void;
-  exportPractice(): void;
-  setOnlineBookingRule(): void;
-  showApiClients(): void;
-  showIntegrations(): void;
-  showWorkflows?: () => void;
-  showQuickButtons?: () => void;
-  showLearn?: () => void;
-  showWaitlist(): void;
-  showRecordBundle(): void;
-  showIntakeRequests(): void;
-  showEstimate(): void;
-  printEstimate(): void;
-  correctAnnualMax(): void;
-  giveGoodFaith(): void;
-  printGoodFaith(): void;
-  openTasks?: () => void;
-  newTask?: () => void;
-  completeTask?: () => void;
-  reassignTask?: () => void;
-  snoozeTask?: () => void;
-  reopenTask?: () => void;
-  cancelTask?: () => void;
-  openDailyExceptions?: () => void;
-  openExceptionThresholds?: () => void;
 };
 
-export function shellRun(actions: ShellActions): Record<string, RunHandler> {
-  return {
-    show_keybindings: { fn: () => actions.write({ type: 'keys', filter: '' }) },
-    sign_out: { fn: actions.signOut },
-    clear_patient: { fn: actions.clearPatient },
-    toggle_privacy: { fn: actions.togglePrivacy },
-    register_patient: { fn: actions.registerPatient },
-    add_insurance: { fn: actions.addInsurance },
-    verify_coverage: { fn: actions.verifyCoverage },
-    record_predetermination: { fn: actions.recordPredetermination },
-    request_predetermination: { fn: actions.requestPredetermination },
-    emergency_visit: { fn: actions.bookEmergencyVisit },
-    show_patient_card: { fn: actions.showPatientCard },
-    update_person_details: { fn: actions.updatePersonDetails },
-    set_provider_of_record: { fn: actions.setProviderOfRecord },
-    set_treatment_follow_up_owner: { fn: actions.setTreatmentFollowUpOwner },
-    set_recall_plan: { fn: actions.setRecallPlan },
-    set_patient_referral: { fn: actions.setPatientReferral },
-    set_outreach_stop: { fn: actions.setOutreachStop },
-    manage_communication: { fn: actions.manageCommunication },
-    record_follow_up_call: { fn: actions.recordFollowUpCall },
-    manage_forms: { fn: actions.manageForms },
-    merge_patient: { fn: actions.mergePatient },
-    show_ledger: { fn: actions.showLedger },
-    manage_membership: { fn: actions.manageMembership },
-    ledger_charge: { fn: actions.postLedgerCharges, posts: true },
-    ledger_payment: { fn: actions.takeLedgerPayment },
-    ledger_payment_plan: { fn: actions.setUpLedgerPaymentPlan },
-    ledger_end_payment_plan: { fn: actions.endLedgerPaymentPlan },
-    ledger_refund: { fn: actions.refundLedger },
-    ledger_unapply: { fn: actions.unapplyLedger },
-    ledger_apply_credit: { fn: actions.applyLedgerCredit },
-    ledger_waive_fee: { fn: actions.waiveLedgerFee },
-    ledger_reverse: { fn: actions.reverseLedgerRow },
-    ledger_statement: { fn: actions.printStatement },
-    ledger_family_statement: { fn: actions.printFamilyStatement },
-    show_day_sheet: { fn: actions.showDaySheet },
-    show_morning_huddle: { fn: () => actions.showMorningHuddle?.() },
-    show_practice_scorecard: { fn: () => actions.showPracticeScorecard?.() },
-    print_day_sheet: { fn: actions.printDaySheet },
-    choose_day_sheet_day: { fn: actions.chooseDaySheetDay },
-    show_reports: { fn: actions.showReports },
-    show_worklists: { fn: actions.showWorklists },
-    choose_report_period: { fn: actions.chooseReportPeriod },
-    choose_report_filter: { fn: actions.chooseReportFilter },
-    drill_report_row: { fn: actions.drillReportRow },
-    report_back: { fn: actions.reportBack },
-    open_report_patient: { fn: actions.openReportPatient },
-    print_report: { fn: actions.printReport },
-    report_export: { fn: actions.exportReport },
-    deposit_funds: { fn: actions.depositFunds },
-    close_books: { fn: actions.closeBooks },
-    reopen_books: { fn: actions.reopenBooks },
-    show_close_history: { fn: actions.showCloseHistory },
-    show_month_close: { fn: actions.showMonthClose },
-    import_remittance: { fn: actions.importRemittance },
-    show_claims: { fn: actions.showClaims },
-    claims_new: { fn: actions.newClaim },
-    claims_attach: { fn: actions.attachClaim },
-    claims_submit: { fn: actions.submitClaim },
-    claims_eob: { fn: actions.postClaimEob },
-    claims_recoup: { fn: actions.recoupClaim },
-    claims_unpost: { fn: actions.unpostClaim },
-    claims_close: { fn: actions.closeClaim },
-    claims_refuse: { fn: actions.refuseClaim },
-    claims_discard: { fn: actions.discardClaim, posts: true },
-    claims_replace: { fn: actions.replaceClaim, posts: true },
-    claims_fix: { fn: actions.fixClaim },
-    show_break_glass_reviews: { fn: actions.showReviews },
-    reviews_review: { fn: actions.reviewUse },
-    reviews_flag: { fn: actions.flagUse },
-    reviews_undo: { fn: actions.undoReview },
-    show_users: { fn: actions.showUsers },
-    show_sessions: { fn: actions.showSessions },
-    set_up_second_factor: { fn: actions.setUpSecondFactor },
-    set_fee: { fn: actions.setFee },
-    create_dhmo_plan: { fn: actions.createDhmoPlan },
-    set_provider_network: { fn: actions.setProviderNetwork },
-    set_idle_lock: { fn: actions.setIdleLock },
-    set_office_billing: { fn: () => actions.setOfficeBilling?.() },
-    set_analytics_goals: { fn: () => actions.setAnalyticsGoals?.() },
-    show_referral_sources: { fn: actions.showReferralSources },
-    show_labs: { fn: actions.showLabs },
-    show_referral_providers: { fn: actions.showReferralProviders },
-    set_practice_policies: { fn: actions.setPracticePolicies },
-    export_practice: { fn: actions.exportPractice, posts: true },
-    set_online_booking_rule: { fn: actions.setOnlineBookingRule },
-    show_api_clients: { fn: actions.showApiClients },
-    show_integrations: { fn: actions.showIntegrations },
-    show_workflows: { fn: () => actions.showWorkflows?.() },
-    show_quick_buttons: { fn: () => actions.showQuickButtons?.() },
-    show_learn: { fn: () => actions.showLearn?.() },
-    show_waitlist: { fn: actions.showWaitlist },
-    show_record_bundle: { fn: actions.showRecordBundle },
-    show_intake_requests: { fn: actions.showIntakeRequests },
-    show_estimate: { fn: actions.showEstimate },
-    print_estimate: { fn: actions.printEstimate },
-    correct_annual_max: { fn: actions.correctAnnualMax },
-    give_good_faith_estimate: { fn: actions.giveGoodFaith },
-    print_good_faith_estimate: { fn: actions.printGoodFaith },
-    open_tasks: { fn: () => actions.openTasks?.() },
-    new_task: { fn: () => actions.newTask?.() },
-    complete_task: { fn: () => actions.completeTask?.() },
-    reassign_task: { fn: () => actions.reassignTask?.() },
-    snooze_task: { fn: () => actions.snoozeTask?.() },
-    reopen_task: { fn: () => actions.reopenTask?.() },
-    cancel_task: { fn: () => actions.cancelTask?.() },
-    open_daily_exceptions: { fn: () => actions.openDailyExceptions?.() },
-    open_exception_thresholds: { fn: () => actions.openExceptionThresholds?.() },
+export function shellRun(
+  actions: ShellActionMap,
+  builtIn: ShellBuiltInActions = { write: noop, clearPatient: noop },
+): Record<string, RunHandler> {
+  const run: Record<string, RunHandler> = {
+    show_keybindings: { fn: () => builtIn.write({ type: 'keys', filter: '' }) },
+    clear_patient: { fn: builtIn.clearPatient },
   };
+  for (const id of SHELL_ACTION_IDS) {
+    run[id] = POSTING_SHELL_ACTIONS.has(id) ? { fn: actions[id], posts: true } : { fn: actions[id] };
+  }
+  return run;
 }
 
 const CLOSED: Overlay = { type: 'closed' };
@@ -437,12 +249,15 @@ export function confirming(overlay: Overlay): boolean {
 
 const noop = () => {};
 
+const NOOP_SHELL_ACTIONS = Object.fromEntries(
+  SHELL_ACTION_IDS.map((id) => [id, noop]),
+) as ShellActionMap;
+
 export function lintHandlers(): Handlers {
-  const noShell = new Proxy({}, { get: () => noop }) as ShellActions;
   const noSchedule = new Proxy({}, { get: () => noop }) as ScheduleActions;
   const noChart = new Proxy({}, { get: () => noop }) as ChartActions;
   return handlersFor(
-    { ...shellRun(noShell), ...scheduleRun(noSchedule), ...chartRun(noChart) },
+    { ...shellRun(NOOP_SHELL_ACTIONS), ...scheduleRun(noSchedule), ...chartRun(noChart) },
     { people: () => [] },
   );
 }
@@ -471,114 +286,9 @@ export function createMenuShell(deps: ShellDeps): MenuShell {
   }
 
   const controller = createMenuController({ read: deps.read, write: writeOverlay });
-  const shellHandlers = shellRun({
+  const shellHandlers = shellRun(deps.actions, {
     write: writeOverlay,
-    signOut: deps.signOut,
     clearPatient: () => deps.setCurrent(null),
-    togglePrivacy: deps.togglePrivacy,
-    registerPatient: deps.registerPatient,
-    addInsurance: deps.addInsurance,
-    verifyCoverage: deps.verifyCoverage,
-    recordPredetermination: deps.recordPredetermination,
-    requestPredetermination: deps.requestPredetermination,
-    bookEmergencyVisit: deps.bookEmergencyVisit,
-    showPatientCard: deps.showPatientCard,
-    updatePersonDetails: deps.updatePersonDetails,
-    setProviderOfRecord: deps.setProviderOfRecord,
-    setTreatmentFollowUpOwner: deps.setTreatmentFollowUpOwner,
-    setRecallPlan: deps.setRecallPlan,
-    setPatientReferral: deps.setPatientReferral,
-    setOutreachStop: deps.setOutreachStop,
-    manageCommunication: deps.manageCommunication,
-    recordFollowUpCall: deps.recordFollowUpCall,
-    manageForms: deps.manageForms,
-    mergePatient: deps.mergePatient,
-    showLedger: deps.showLedger,
-    manageMembership: deps.manageMembership,
-    postLedgerCharges: deps.postLedgerCharges,
-    takeLedgerPayment: deps.takeLedgerPayment,
-    setUpLedgerPaymentPlan: deps.setUpLedgerPaymentPlan,
-    endLedgerPaymentPlan: deps.endLedgerPaymentPlan,
-    refundLedger: deps.refundLedger,
-    unapplyLedger: deps.unapplyLedger,
-    applyLedgerCredit: deps.applyLedgerCredit,
-    waiveLedgerFee: deps.waiveLedgerFee,
-    reverseLedgerRow: deps.reverseLedgerRow,
-    printStatement: deps.printStatement,
-    printFamilyStatement: deps.printFamilyStatement,
-    showDaySheet: deps.showDaySheet,
-    showMorningHuddle: deps.showMorningHuddle,
-    showPracticeScorecard: deps.showPracticeScorecard,
-    printDaySheet: deps.printDaySheet,
-    chooseDaySheetDay: deps.chooseDaySheetDay,
-    showReports: deps.showReports,
-    showWorklists: deps.showWorklists,
-    chooseReportPeriod: deps.chooseReportPeriod,
-    chooseReportFilter: deps.chooseReportFilter,
-    drillReportRow: deps.drillReportRow,
-    reportBack: deps.reportBack,
-    openReportPatient: deps.openReportPatient,
-    printReport: deps.printReport,
-    exportReport: deps.exportReport,
-    depositFunds: deps.depositFunds,
-    closeBooks: deps.closeBooks,
-    reopenBooks: deps.reopenBooks,
-    showCloseHistory: deps.showCloseHistory,
-    showMonthClose: deps.showMonthClose,
-    importRemittance: deps.importRemittance,
-    showClaims: deps.showClaims,
-    newClaim: deps.newClaim,
-    attachClaim: deps.attachClaim,
-    submitClaim: deps.submitClaim,
-    postClaimEob: deps.postClaimEob,
-    recoupClaim: deps.recoupClaim,
-    unpostClaim: deps.unpostClaim,
-    closeClaim: deps.closeClaim,
-    refuseClaim: deps.refuseClaim,
-    discardClaim: deps.discardClaim,
-    replaceClaim: deps.replaceClaim,
-    fixClaim: deps.fixClaim,
-    showReviews: deps.showReviews,
-    reviewUse: deps.reviewUse,
-    flagUse: deps.flagUse,
-    undoReview: deps.undoReview,
-    showUsers: deps.showUsers,
-    showSessions: deps.showSessions,
-    setUpSecondFactor: deps.setUpSecondFactor,
-    setFee: deps.setFee,
-    createDhmoPlan: deps.createDhmoPlan,
-    setProviderNetwork: deps.setProviderNetwork,
-    setIdleLock: deps.setIdleLock,
-    setOfficeBilling: deps.setOfficeBilling,
-    setAnalyticsGoals: deps.setAnalyticsGoals,
-    showReferralSources: deps.showReferralSources,
-    showLabs: deps.showLabs,
-    showReferralProviders: deps.showReferralProviders,
-    setPracticePolicies: deps.setPracticePolicies,
-    exportPractice: deps.exportPractice,
-    setOnlineBookingRule: deps.setOnlineBookingRule,
-    showApiClients: deps.showApiClients,
-    showIntegrations: deps.showIntegrations,
-    showWorkflows: deps.showWorkflows,
-    showQuickButtons: deps.showQuickButtons,
-    showLearn: deps.showLearn,
-    showWaitlist: deps.showWaitlist,
-    showRecordBundle: deps.showRecordBundle,
-    showIntakeRequests: deps.showIntakeRequests,
-    showEstimate: deps.showEstimate,
-    printEstimate: deps.printEstimate,
-    correctAnnualMax: deps.correctAnnualMax,
-    giveGoodFaith: deps.giveGoodFaith,
-    printGoodFaith: deps.printGoodFaith,
-    openTasks: deps.openTasks,
-    newTask: deps.newTask,
-    completeTask: deps.completeTask,
-    reassignTask: deps.reassignTask,
-    snoozeTask: deps.snoozeTask,
-    reopenTask: deps.reopenTask,
-    cancelTask: deps.cancelTask,
-    openDailyExceptions: deps.openDailyExceptions,
-    openExceptionThresholds: deps.openExceptionThresholds,
   });
 
   function ctx(): MenuContext {

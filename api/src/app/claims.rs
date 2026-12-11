@@ -1,19 +1,18 @@
-use axum::extract::rejection::JsonRejection;
+use axum::Json;
 use axum::extract::{Path, State};
 use axum::routing::{get, post};
-use axum::{Json, Router};
 use prakari::claims::{
     self, ClaimError, EobLine, EobPayment, InsurerPaymentMethod, NewEob, NewRecoupment, Problem,
 };
 use prakari::clinical::ClinicalError;
-use prakari::commands::{CommandError, CommandRequest, Reader};
+use prakari::commands::CommandError;
 use prakari::dates::parse_date;
 use prakari::receipts::ReceiptError;
 use prakari::remittance::RemittanceError;
 use prakari::remittance_import::{self, ImportError};
 
 use super::ledger::{money_failure, receipt_refusal};
-use super::{ApiError, AppState, Authenticated, dollars, payload_hash, refusal};
+use super::{ApiError, ApiRoutes, AppState, Authenticated, StrictJson, dollars, refusal};
 use crate::payload::{
     AttachClaimDocumentsRequest, AttachableDocumentPayload, ClaimActionRequest,
     ClaimCreatedPayload, ClaimEventPayload, CreateClaimRequest, DenyClaimRequest, EobPostedPayload,
@@ -22,8 +21,8 @@ use crate::payload::{
     RejectClaimRequest, SubmitClaimRequest, UnpostPaymentRequest, UnpostedPaymentPayload,
 };
 
-pub(super) fn routes() -> Router<AppState> {
-    Router::new()
+pub(super) fn routes() -> ApiRoutes {
+    ApiRoutes::new()
         .route(
             "/patients/{patient_id}/claims",
             get(read_claims).post(post_claim),
@@ -506,16 +505,16 @@ pub(super) fn claim_refusal(failure: ClaimError) -> ApiError {
             attempted_cents,
             overridable,
             procedure_id: _procedure_id,
-        } => ApiError::BalanceBillingBlocked {
-            message: format!(
+        } => ApiError::balance_billing_blocked(
+            format!(
                 "Patient cannot be billed above the contracted allowed amount of {} for {code}. A manager override with a reason is required.",
                 dollars(contracted_allowed_cents),
             ),
-            procedure_code: code,
+            code,
             contracted_allowed_cents,
             attempted_cents,
             overridable,
-        },
+        ),
         ClaimError::BalanceBillingOverrideReasonRequired => refusal(
             "balance_billing_override_reason_required",
             "A reason is required to bill above the contracted amount.",
@@ -538,14 +537,14 @@ pub(super) fn claim_refusal(failure: ClaimError) -> ApiError {
             carrier,
             codes,
             displaced_cents,
-        } => ApiError::EobDisplacesPatientPayments {
-            message: format!(
+        } => ApiError::eob_displaces_patient_payments(
+            format!(
                 "{carrier} is paying {amount} that the patient already paid on {codes}. Move {amount} of the patient's payments to credit?",
                 amount = dollars(displaced_cents),
                 codes = codes.join(", ")
             ),
             displaced_cents,
-        },
+        ),
         ClaimError::Receipt(failure) => receipt_refusal(failure),
         ClaimError::AlreadyCreated => ApiError::internal(ClaimError::AlreadyCreated),
         ClaimError::UnknownCarrier => ApiError::internal(ClaimError::UnknownCarrier),
@@ -635,15 +634,10 @@ async fn read_attachable_documents(
     Path(patient_id): Path<String>,
 ) -> Result<Json<Vec<AttachableDocumentPayload>>, ApiError> {
     let documents = app
-        .store
-        .call(move |db| {
-            let reader = Reader {
-                user_id: &caller.user_id,
-            };
-            claims::attachable_documents(db, &reader, &patient_id).map_err(claim_failure)
+        .run_read(caller, move |db, reader| {
+            claims::attachable_documents(db, reader, &patient_id).map_err(claim_failure)
         })
-        .await
-        .map_err(ApiError::internal)??;
+        .await?;
     Ok(Json(documents.into_iter().map(Into::into).collect()))
 }
 
@@ -653,15 +647,10 @@ async fn read_claims(
     Path(patient_id): Path<String>,
 ) -> Result<Json<PatientClaimsPayload>, ApiError> {
     let view = app
-        .store
-        .call(move |db| {
-            let reader = Reader {
-                user_id: &caller.user_id,
-            };
-            claims::patient_claims(db, &reader, &patient_id).map_err(claim_failure)
+        .run_read(caller, move |db, reader| {
+            claims::patient_claims(db, reader, &patient_id).map_err(claim_failure)
         })
-        .await
-        .map_err(ApiError::internal)??;
+        .await?;
     Ok(Json(PatientClaimsPayload::from(view)))
 }
 
@@ -669,9 +658,8 @@ async fn post_claim(
     State(app): State<AppState>,
     caller: Authenticated,
     Path(patient_id): Path<String>,
-    body: Result<Json<CreateClaimRequest>, JsonRejection>,
+    StrictJson(mut body): StrictJson<CreateClaimRequest>,
 ) -> Result<Json<ClaimCreatedPayload>, ApiError> {
-    let Json(mut body) = body.map_err(|_| ApiError::MalformedBody)?;
     body.document_ids = Some(body.document_ids.unwrap_or_default());
     if body.idempotency_key.is_empty() {
         return Err(ApiError::EmptyIdempotencyKey);
@@ -679,37 +667,35 @@ async fn post_claim(
     if body.procedure_ids.is_empty() {
         return Err(ApiError::MalformedBody);
     }
-    let user_id = caller.user_id;
+    let key = body.idempotency_key.clone();
     let created = app
-        .store
-        .call(move |db| {
-            let request_hash = payload_hash(&(&patient_id, &body))?;
-            let request = CommandRequest {
-                user_id: &user_id,
-                idempotency_key: &body.idempotency_key,
-                request_hash: &request_hash,
-            };
-            let procedure_ids: Vec<&str> = body.procedure_ids.iter().map(String::as_str).collect();
-            let document_ids: Vec<&str> = body
-                .document_ids
-                .as_deref()
-                .unwrap_or(&[])
-                .iter()
-                .map(String::as_str)
-                .collect();
-            claims::create_patient_claim_detail(
-                db,
-                &request,
-                &patient_id,
-                &body.coverage_id,
-                &procedure_ids,
-                &document_ids,
-            )
-            .map(ClaimCreatedPayload::from)
-            .map_err(claim_failure)
-        })
-        .await
-        .map_err(ApiError::internal)??;
+        .run_command(
+            caller,
+            key,
+            AppState::hash(&(&patient_id, &body)),
+            move |db, request| {
+                let procedure_ids: Vec<&str> =
+                    body.procedure_ids.iter().map(String::as_str).collect();
+                let document_ids: Vec<&str> = body
+                    .document_ids
+                    .as_deref()
+                    .unwrap_or(&[])
+                    .iter()
+                    .map(String::as_str)
+                    .collect();
+                claims::create_patient_claim_detail(
+                    db,
+                    request,
+                    &patient_id,
+                    &body.coverage_id,
+                    &procedure_ids,
+                    &document_ids,
+                )
+                .map(ClaimCreatedPayload::from)
+                .map_err(claim_failure)
+            },
+        )
+        .await?;
     Ok(Json(created))
 }
 
@@ -717,32 +703,29 @@ async fn post_claim_attachments(
     State(app): State<AppState>,
     caller: Authenticated,
     Path(claim_id): Path<String>,
-    body: Result<Json<AttachClaimDocumentsRequest>, JsonRejection>,
+    StrictJson(body): StrictJson<AttachClaimDocumentsRequest>,
 ) -> Result<Json<ClaimEventPayload>, ApiError> {
-    let Json(body) = body.map_err(|_| ApiError::MalformedBody)?;
     if body.idempotency_key.is_empty() {
         return Err(ApiError::EmptyIdempotencyKey);
     }
     if body.document_ids.is_empty() {
         return Err(ApiError::MalformedBody);
     }
-    let user_id = caller.user_id;
+    let key = body.idempotency_key.clone();
     let attached = app
-        .store
-        .call(move |db| {
-            let request_hash = payload_hash(&(&claim_id, &body))?;
-            let request = CommandRequest {
-                user_id: &user_id,
-                idempotency_key: &body.idempotency_key,
-                request_hash: &request_hash,
-            };
-            let document_ids: Vec<&str> = body.document_ids.iter().map(String::as_str).collect();
-            claims::attach_claim_documents(db, &request, &claim_id, &document_ids)
-                .map(|event_id| ClaimEventPayload { event_id })
-                .map_err(claim_failure)
-        })
-        .await
-        .map_err(ApiError::internal)??;
+        .run_command(
+            caller,
+            key,
+            AppState::hash(&(&claim_id, &body)),
+            move |db, request| {
+                let document_ids: Vec<&str> =
+                    body.document_ids.iter().map(String::as_str).collect();
+                claims::attach_claim_documents(db, request, &claim_id, &document_ids)
+                    .map(|event_id| ClaimEventPayload { event_id })
+                    .map_err(claim_failure)
+            },
+        )
+        .await?;
     Ok(Json(attached))
 }
 
@@ -750,33 +733,26 @@ async fn post_claim_submit(
     State(app): State<AppState>,
     caller: Authenticated,
     Path(claim_id): Path<String>,
-    body: Result<Json<SubmitClaimRequest>, JsonRejection>,
+    StrictJson(body): StrictJson<SubmitClaimRequest>,
 ) -> Result<Json<ClaimEventPayload>, ApiError> {
-    let Json(body) = body.map_err(|_| ApiError::MalformedBody)?;
-    if body.idempotency_key.is_empty() {
-        return Err(ApiError::EmptyIdempotencyKey);
-    }
-    let user_id = caller.user_id;
+    let key = body.idempotency_key.clone();
     let submitted = app
-        .store
-        .call(move |db| {
-            let request_hash = payload_hash(&(&claim_id, &body))?;
-            let request = CommandRequest {
-                user_id: &user_id,
-                idempotency_key: &body.idempotency_key,
-                request_hash: &request_hash,
-            };
-            claims::submit_claim_paper_with_override(
-                db,
-                &request,
-                &claim_id,
-                body.override_reason.as_deref(),
-            )
-            .map(|event_id| ClaimEventPayload { event_id })
-            .map_err(claim_failure)
-        })
-        .await
-        .map_err(ApiError::internal)??;
+        .run_command(
+            caller,
+            key,
+            AppState::hash(&(&claim_id, &body)),
+            move |db, request| {
+                claims::submit_claim_paper_with_override(
+                    db,
+                    request,
+                    &claim_id,
+                    body.override_reason.as_deref(),
+                )
+                .map(|event_id| ClaimEventPayload { event_id })
+                .map_err(claim_failure)
+            },
+        )
+        .await?;
     Ok(Json(submitted))
 }
 
@@ -784,28 +760,21 @@ async fn post_claim_reject(
     State(app): State<AppState>,
     caller: Authenticated,
     Path(claim_id): Path<String>,
-    body: Result<Json<RejectClaimRequest>, JsonRejection>,
+    StrictJson(body): StrictJson<RejectClaimRequest>,
 ) -> Result<Json<ClaimEventPayload>, ApiError> {
-    let Json(body) = body.map_err(|_| ApiError::MalformedBody)?;
-    if body.idempotency_key.is_empty() {
-        return Err(ApiError::EmptyIdempotencyKey);
-    }
-    let user_id = caller.user_id;
+    let key = body.idempotency_key.clone();
     let rejected = app
-        .store
-        .call(move |db| {
-            let request_hash = payload_hash(&(&claim_id, &body))?;
-            let request = CommandRequest {
-                user_id: &user_id,
-                idempotency_key: &body.idempotency_key,
-                request_hash: &request_hash,
-            };
-            claims::reject_claim(db, &request, &claim_id, &body.code, &body.text)
-                .map(|event_id| ClaimEventPayload { event_id })
-                .map_err(claim_failure)
-        })
-        .await
-        .map_err(ApiError::internal)??;
+        .run_command(
+            caller,
+            key,
+            AppState::hash(&(&claim_id, &body)),
+            move |db, request| {
+                claims::reject_claim(db, request, &claim_id, &body.code, &body.text)
+                    .map(|event_id| ClaimEventPayload { event_id })
+                    .map_err(claim_failure)
+            },
+        )
+        .await?;
     Ok(Json(rejected))
 }
 
@@ -813,36 +782,32 @@ async fn post_claim_deny(
     State(app): State<AppState>,
     caller: Authenticated,
     Path(claim_id): Path<String>,
-    body: Result<Json<DenyClaimRequest>, JsonRejection>,
+    StrictJson(body): StrictJson<DenyClaimRequest>,
 ) -> Result<Json<ClaimEventPayload>, ApiError> {
-    let Json(body) = body.map_err(|_| ApiError::MalformedBody)?;
     if body.idempotency_key.is_empty() {
         return Err(ApiError::EmptyIdempotencyKey);
     }
     let appeal_due_on = parse_date(&body.appeal_due_on).ok_or(ApiError::InvalidDate)?;
-    let user_id = caller.user_id;
+    let key = body.idempotency_key.clone();
     let denied = app
-        .store
-        .call(move |db| {
-            let request_hash = payload_hash(&(&claim_id, &body))?;
-            let request = CommandRequest {
-                user_id: &user_id,
-                idempotency_key: &body.idempotency_key,
-                request_hash: &request_hash,
-            };
-            claims::deny_claim(
-                db,
-                &request,
-                &claim_id,
-                &body.code,
-                &body.text,
-                appeal_due_on,
-            )
-            .map(|event_id| ClaimEventPayload { event_id })
-            .map_err(claim_failure)
-        })
-        .await
-        .map_err(ApiError::internal)??;
+        .run_command(
+            caller,
+            key,
+            AppState::hash(&(&claim_id, &body)),
+            move |db, request| {
+                claims::deny_claim(
+                    db,
+                    request,
+                    &claim_id,
+                    &body.code,
+                    &body.text,
+                    appeal_due_on,
+                )
+                .map(|event_id| ClaimEventPayload { event_id })
+                .map_err(claim_failure)
+            },
+        )
+        .await?;
     Ok(Json(denied))
 }
 
@@ -850,28 +815,21 @@ async fn post_claim_close(
     State(app): State<AppState>,
     caller: Authenticated,
     Path(claim_id): Path<String>,
-    body: Result<Json<ClaimActionRequest>, JsonRejection>,
+    StrictJson(body): StrictJson<ClaimActionRequest>,
 ) -> Result<Json<ClaimEventPayload>, ApiError> {
-    let Json(body) = body.map_err(|_| ApiError::MalformedBody)?;
-    if body.idempotency_key.is_empty() {
-        return Err(ApiError::EmptyIdempotencyKey);
-    }
-    let user_id = caller.user_id;
+    let key = body.idempotency_key.clone();
     let closed = app
-        .store
-        .call(move |db| {
-            let request_hash = payload_hash(&(&claim_id, &body))?;
-            let request = CommandRequest {
-                user_id: &user_id,
-                idempotency_key: &body.idempotency_key,
-                request_hash: &request_hash,
-            };
-            claims::close_claim(db, &request, &claim_id)
-                .map(|event_id| ClaimEventPayload { event_id })
-                .map_err(claim_failure)
-        })
-        .await
-        .map_err(ApiError::internal)??;
+        .run_command(
+            caller,
+            key,
+            AppState::hash(&(&claim_id, &body)),
+            move |db, request| {
+                claims::close_claim(db, request, &claim_id)
+                    .map(|event_id| ClaimEventPayload { event_id })
+                    .map_err(claim_failure)
+            },
+        )
+        .await?;
     Ok(Json(closed))
 }
 
@@ -879,28 +837,21 @@ async fn post_claim_discard(
     State(app): State<AppState>,
     caller: Authenticated,
     Path(claim_id): Path<String>,
-    body: Result<Json<ClaimActionRequest>, JsonRejection>,
+    StrictJson(body): StrictJson<ClaimActionRequest>,
 ) -> Result<Json<ClaimEventPayload>, ApiError> {
-    let Json(body) = body.map_err(|_| ApiError::MalformedBody)?;
-    if body.idempotency_key.is_empty() {
-        return Err(ApiError::EmptyIdempotencyKey);
-    }
-    let user_id = caller.user_id;
+    let key = body.idempotency_key.clone();
     let discarded = app
-        .store
-        .call(move |db| {
-            let request_hash = payload_hash(&(&claim_id, &body))?;
-            let request = CommandRequest {
-                user_id: &user_id,
-                idempotency_key: &body.idempotency_key,
-                request_hash: &request_hash,
-            };
-            claims::discard_claim(db, &request, &claim_id)
-                .map(|event_id| ClaimEventPayload { event_id })
-                .map_err(claim_failure)
-        })
-        .await
-        .map_err(ApiError::internal)??;
+        .run_command(
+            caller,
+            key,
+            AppState::hash(&(&claim_id, &body)),
+            move |db, request| {
+                claims::discard_claim(db, request, &claim_id)
+                    .map(|event_id| ClaimEventPayload { event_id })
+                    .map_err(claim_failure)
+            },
+        )
+        .await?;
     Ok(Json(discarded))
 }
 
@@ -908,33 +859,26 @@ async fn post_claim_replace(
     State(app): State<AppState>,
     caller: Authenticated,
     Path(claim_id): Path<String>,
-    body: Result<Json<ClaimActionRequest>, JsonRejection>,
+    StrictJson(body): StrictJson<ClaimActionRequest>,
 ) -> Result<Json<ClaimCreatedPayload>, ApiError> {
-    let Json(body) = body.map_err(|_| ApiError::MalformedBody)?;
-    if body.idempotency_key.is_empty() {
-        return Err(ApiError::EmptyIdempotencyKey);
-    }
-    let user_id = caller.user_id;
+    let key = body.idempotency_key.clone();
     let replaced = app
-        .store
-        .call(move |db| {
-            let request_hash = payload_hash(&(&claim_id, &body))?;
-            let request = CommandRequest {
-                user_id: &user_id,
-                idempotency_key: &body.idempotency_key,
-                request_hash: &request_hash,
-            };
-            claims::replace_claim(db, &request, &claim_id)
-                .map(|claim_id| ClaimCreatedPayload {
-                    claim_id,
-                    predetermination_id: None,
-                    predetermination_number: None,
-                    predetermination_warnings: None,
-                })
-                .map_err(claim_failure)
-        })
-        .await
-        .map_err(ApiError::internal)??;
+        .run_command(
+            caller,
+            key,
+            AppState::hash(&(&claim_id, &body)),
+            move |db, request| {
+                claims::replace_claim(db, request, &claim_id)
+                    .map(|claim_id| ClaimCreatedPayload {
+                        claim_id,
+                        predetermination_id: None,
+                        predetermination_number: None,
+                        predetermination_warnings: None,
+                    })
+                    .map_err(claim_failure)
+            },
+        )
+        .await?;
     Ok(Json(replaced))
 }
 
@@ -959,65 +903,58 @@ async fn post_claim_eob(
     State(app): State<AppState>,
     caller: Authenticated,
     Path(claim_id): Path<String>,
-    body: Result<Json<PostEobRequest>, JsonRejection>,
+    StrictJson(body): StrictJson<PostEobRequest>,
 ) -> Result<Json<EobPostedPayload>, ApiError> {
-    let Json(body) = body.map_err(|_| ApiError::MalformedBody)?;
-    if body.idempotency_key.is_empty() {
-        return Err(ApiError::EmptyIdempotencyKey);
-    }
-    let user_id = caller.user_id;
+    let key = body.idempotency_key.clone();
     let posted = app
-        .store
-        .call(move |db| {
-            let request_hash = payload_hash(&(&claim_id, &body))?;
-            let request = CommandRequest {
-                user_id: &user_id,
-                idempotency_key: &body.idempotency_key,
-                request_hash: &request_hash,
-            };
-            let reasons: Vec<Vec<&str>> = body
-                .lines
-                .iter()
-                .map(|line| {
-                    line.reason_codes
-                        .iter()
-                        .flatten()
-                        .map(String::as_str)
-                        .collect()
-                })
-                .collect();
-            let lines: Vec<EobLine> = body
-                .lines
-                .iter()
-                .zip(&reasons)
-                .map(|(line, reasons)| EobLine {
-                    procedure_id: &line.procedure_id,
-                    allowed_cents: line.allowed_cents,
-                    write_off_cents: line.write_off_cents,
-                    insurer_cents: line.paid_cents,
-                    patient_cents: line.patient_cents,
-                    open_cents: line.open_cents.unwrap_or(0),
-                    reason_codes: reasons,
-                })
-                .collect();
-            let payment = eob_payment(&body)?;
-            claims::post_eob_with_override(
-                db,
-                &request,
-                &NewEob {
-                    claim_id: &claim_id,
-                    office_id: &body.office_id,
-                    payment,
-                    lines: &lines,
-                },
-                body.confirmed_displaced_cents,
-                body.balance_billing_override.as_deref(),
-            )
-            .map(EobPostedPayload::from)
-            .map_err(claim_failure)
-        })
-        .await
-        .map_err(ApiError::internal)??;
+        .run_command(
+            caller,
+            key,
+            AppState::hash(&(&claim_id, &body)),
+            move |db, request| {
+                let reasons: Vec<Vec<&str>> = body
+                    .lines
+                    .iter()
+                    .map(|line| {
+                        line.reason_codes
+                            .iter()
+                            .flatten()
+                            .map(String::as_str)
+                            .collect()
+                    })
+                    .collect();
+                let lines: Vec<EobLine> = body
+                    .lines
+                    .iter()
+                    .zip(&reasons)
+                    .map(|(line, reasons)| EobLine {
+                        procedure_id: &line.procedure_id,
+                        allowed_cents: line.allowed_cents,
+                        write_off_cents: line.write_off_cents,
+                        insurer_cents: line.paid_cents,
+                        patient_cents: line.patient_cents,
+                        open_cents: line.open_cents.unwrap_or(0),
+                        reason_codes: reasons,
+                    })
+                    .collect();
+                let payment = eob_payment(&body)?;
+                claims::post_eob_with_override(
+                    db,
+                    request,
+                    &NewEob {
+                        claim_id: &claim_id,
+                        office_id: &body.office_id,
+                        payment,
+                        lines: &lines,
+                    },
+                    body.confirmed_displaced_cents,
+                    body.balance_billing_override.as_deref(),
+                )
+                .map(EobPostedPayload::from)
+                .map_err(claim_failure)
+            },
+        )
+        .await?;
     Ok(Json(posted))
 }
 
@@ -1025,28 +962,21 @@ async fn post_claim_unpost_payment(
     State(app): State<AppState>,
     caller: Authenticated,
     Path(claim_id): Path<String>,
-    body: Result<Json<UnpostPaymentRequest>, JsonRejection>,
+    StrictJson(body): StrictJson<UnpostPaymentRequest>,
 ) -> Result<Json<UnpostedPaymentPayload>, ApiError> {
-    let Json(body) = body.map_err(|_| ApiError::MalformedBody)?;
-    if body.idempotency_key.is_empty() {
-        return Err(ApiError::EmptyIdempotencyKey);
-    }
-    let user_id = caller.user_id;
+    let key = body.idempotency_key.clone();
     let unposted = app
-        .store
-        .call(move |db| {
-            let request_hash = payload_hash(&(&claim_id, &body))?;
-            let request = CommandRequest {
-                user_id: &user_id,
-                idempotency_key: &body.idempotency_key,
-                request_hash: &request_hash,
-            };
-            claims::unpost_carrier_payment(db, &request, &claim_id, &body.reason)
-                .map(|entry_id| UnpostedPaymentPayload { entry_id })
-                .map_err(claim_failure)
-        })
-        .await
-        .map_err(ApiError::internal)??;
+        .run_command(
+            caller,
+            key,
+            AppState::hash(&(&claim_id, &body)),
+            move |db, request| {
+                claims::unpost_carrier_payment(db, request, &claim_id, &body.reason)
+                    .map(|entry_id| UnpostedPaymentPayload { entry_id })
+                    .map_err(claim_failure)
+            },
+        )
+        .await?;
     Ok(Json(unposted))
 }
 
@@ -1054,43 +984,36 @@ async fn post_claim_recoupment(
     State(app): State<AppState>,
     caller: Authenticated,
     Path(claim_id): Path<String>,
-    body: Result<Json<RecoupmentRequest>, JsonRejection>,
+    StrictJson(body): StrictJson<RecoupmentRequest>,
 ) -> Result<Json<RecoupmentPostedPayload>, ApiError> {
-    let Json(body) = body.map_err(|_| ApiError::MalformedBody)?;
-    if body.idempotency_key.is_empty() {
-        return Err(ApiError::EmptyIdempotencyKey);
-    }
-    let user_id = caller.user_id;
+    let key = body.idempotency_key.clone();
     let posted = app
-        .store
-        .call(move |db| {
-            let request_hash = payload_hash(&(&claim_id, &body))?;
-            let request = CommandRequest {
-                user_id: &user_id,
-                idempotency_key: &body.idempotency_key,
-                request_hash: &request_hash,
-            };
-            let method = match body.method {
-                InsurerMethodPayload::Check => InsurerPaymentMethod::Check,
-                InsurerMethodPayload::Eft => InsurerPaymentMethod::Eft,
-            };
-            claims::post_recoupment(
-                db,
-                &request,
-                &NewRecoupment {
-                    claim_id: &claim_id,
-                    procedure_id: &body.procedure_id,
-                    amount_cents: body.amount_cents,
-                    method,
-                    reason_code: body.reason_code.as_deref(),
-                    reason: &body.reason,
-                },
-            )
-            .map(RecoupmentPostedPayload::from)
-            .map_err(claim_failure)
-        })
-        .await
-        .map_err(ApiError::internal)??;
+        .run_command(
+            caller,
+            key,
+            AppState::hash(&(&claim_id, &body)),
+            move |db, request| {
+                let method = match body.method {
+                    InsurerMethodPayload::Check => InsurerPaymentMethod::Check,
+                    InsurerMethodPayload::Eft => InsurerPaymentMethod::Eft,
+                };
+                claims::post_recoupment(
+                    db,
+                    request,
+                    &NewRecoupment {
+                        claim_id: &claim_id,
+                        procedure_id: &body.procedure_id,
+                        amount_cents: body.amount_cents,
+                        method,
+                        reason_code: body.reason_code.as_deref(),
+                        reason: &body.reason,
+                    },
+                )
+                .map(RecoupmentPostedPayload::from)
+                .map_err(claim_failure)
+            },
+        )
+        .await?;
     Ok(Json(posted))
 }
 
@@ -1118,18 +1041,12 @@ fn import_failure(failure: ImportError) -> ApiError {
 async fn post_remittance(
     State(app): State<AppState>,
     caller: Authenticated,
-    body: Result<Json<ImportRemittanceRequest>, JsonRejection>,
+    StrictJson(body): StrictJson<ImportRemittanceRequest>,
 ) -> Result<Json<ImportedRemittancesPayload>, ApiError> {
-    let Json(body) = body.map_err(|_| ApiError::MalformedBody)?;
     let imported = app
-        .store
-        .call(move |db| {
-            let reader = Reader {
-                user_id: &caller.user_id,
-            };
-            remittance_import::import_remittance(db, &reader, &body.text).map_err(import_failure)
+        .run_read(caller, move |db, reader| {
+            remittance_import::import_remittance(db, reader, &body.text).map_err(import_failure)
         })
-        .await
-        .map_err(ApiError::internal)??;
+        .await?;
     Ok(Json(imported.into()))
 }

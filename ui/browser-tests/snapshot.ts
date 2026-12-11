@@ -1,4 +1,3 @@
-import { spawn } from 'node:child_process';
 import { mkdirSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -14,7 +13,6 @@ import {
   waitForUrl,
   type TrackedServer,
 } from './demo-office.ts';
-import { pinnedEnv } from './environment.ts';
 import { resolvePorts, type PortAllocation } from './ports.ts';
 import { DARK_COMMAND_BAR, SCENES, SNAPSHOT_WIDTHS, snapshotName, type Scene } from './scenes.ts';
 import { pinOfficeClock } from './server-clock.ts';
@@ -52,31 +50,19 @@ function readArgs(argv: string[]): Args {
   return { outDir, scene };
 }
 
-function driverMediaHelp(): Promise<string> {
-  return new Promise((resolveHelp) => {
-    const child = spawn('agent-browser', ['set', '--help'], { env: pinnedEnv(process.env) });
-    const chunks: Buffer[] = [];
-    child.stdout.on('data', (chunk: Buffer) => chunks.push(chunk));
-    child.stderr.on('data', (chunk: Buffer) => chunks.push(chunk));
-    child.on('error', () => resolveHelp('agent-browser set --help failed to start'));
-    child.on('exit', () => resolveHelp(Buffer.concat(chunks).toString()));
-  });
-}
-
 async function setScheme(page: Browser, scheme: 'dark' | 'light'): Promise<void> {
   try {
-    await page.run(['set', 'media', scheme]);
+    await page.setMedia(scheme);
   } catch (error) {
-    const help = await driverMediaHelp();
     throw new SchemeUnsupported(
-      `the browser driver cannot emulate ${scheme}\n${error instanceof Error ? error.message : error}\n${help}`,
+      `the CDP browser session cannot emulate ${scheme}\n${error instanceof Error ? error.message : error}`,
     );
   }
 }
 
 async function shoot(page: Browser, outDir: string, scene: string, width: number, dark: boolean): Promise<void> {
   const path = resolve(outDir, snapshotName(scene, width, dark));
-  await page.run(['screenshot', path]);
+  await page.screenshot(path);
   const size = statSync(path).size;
   if (size === 0) throw new Error(`empty screenshot ${path}`);
   console.log(path);

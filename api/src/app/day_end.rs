@@ -1,19 +1,28 @@
 use axum::Json;
 use axum::extract::State;
-use axum::extract::rejection::JsonRejection;
+use axum::routing::{get, post};
 use prakari::close;
-use prakari::commands::{CommandRequest, Reader};
 use prakari::dates::parse_date;
 use prakari::day_sheet;
 use prakari::reports::{self, DepositKind, NewDeposit};
 use serde::Deserialize;
 
 use super::ledger::money_failure;
-use super::{ApiError, AppState, Authenticated, Params, payload_hash};
+use super::{
+    ApiError, ApiRoutes, AppState, Authenticated, Params, StrictJson, require_idempotency_key,
+};
 use crate::payload::{
     ClosePeriodRequest, DaySheetPayload, DepositRequest, DepositedPayload, PeriodClosedPayload,
     ReopenPeriodRequest,
 };
+
+pub(super) fn routes() -> ApiRoutes {
+    ApiRoutes::new()
+        .query_route("/day-sheet", get(read_day_sheet))
+        .route("/deposits", post(post_deposit))
+        .route("/close-period", post(post_close_period))
+        .route("/reopen-period", post(post_reopen_period))
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -23,7 +32,7 @@ pub(super) struct DaySheetQuery {
     day: Option<String>,
 }
 
-pub(super) async fn read_day_sheet(
+async fn read_day_sheet(
     State(app): State<AppState>,
     caller: Authenticated,
     Params(query): Params<DaySheetQuery>,
@@ -34,40 +43,24 @@ pub(super) async fn read_day_sheet(
         .map(|text| parse_date(text).ok_or(ApiError::InvalidDate))
         .transpose()?;
     let sheet = app
-        .store
-        .call(move |db| {
-            let reader = Reader {
-                user_id: &caller.user_id,
-            };
-            day_sheet::day_sheet(db, &reader, &query.office_id, day).map_err(money_failure)
+        .run_read(caller, move |db, reader| {
+            day_sheet::day_sheet(db, reader, &query.office_id, day).map_err(money_failure)
         })
-        .await
-        .map_err(ApiError::internal)??;
+        .await?;
     Ok(Json(sheet.into()))
 }
 
-pub(super) async fn post_deposit(
+async fn post_deposit(
     State(app): State<AppState>,
     caller: Authenticated,
-    body: Result<Json<DepositRequest>, JsonRejection>,
+    StrictJson(body): StrictJson<DepositRequest>,
 ) -> Result<Json<DepositedPayload>, ApiError> {
-    let Json(body) = body.map_err(|_| ApiError::MalformedBody)?;
-    if body.idempotency_key.is_empty() {
-        return Err(ApiError::EmptyIdempotencyKey);
-    }
-    let user_id = caller.user_id;
+    let key = body.idempotency_key.clone();
     let deposited = app
-        .store
-        .call(move |db| {
-            let request_hash = payload_hash(&body)?;
-            let request = CommandRequest {
-                user_id: &user_id,
-                idempotency_key: &body.idempotency_key,
-                request_hash: &request_hash,
-            };
+        .run_command(caller, key, AppState::hash(&body), move |db, request| {
             reports::post_deposit(
                 db,
-                &request,
+                request,
                 &NewDeposit {
                     office_id: &body.office_id,
                     kind: body.kind.map_or(DepositKind::Bank, DepositKind::from),
@@ -78,65 +71,42 @@ pub(super) async fn post_deposit(
             .map(|entry_id| DepositedPayload { entry_id })
             .map_err(money_failure)
         })
-        .await
-        .map_err(ApiError::internal)??;
+        .await?;
     Ok(Json(deposited))
 }
 
-pub(super) async fn post_close_period(
+async fn post_close_period(
     State(app): State<AppState>,
     caller: Authenticated,
-    body: Result<Json<ClosePeriodRequest>, JsonRejection>,
+    StrictJson(body): StrictJson<ClosePeriodRequest>,
 ) -> Result<Json<PeriodClosedPayload>, ApiError> {
-    let Json(body) = body.map_err(|_| ApiError::MalformedBody)?;
-    if body.idempotency_key.is_empty() {
-        return Err(ApiError::EmptyIdempotencyKey);
-    }
+    require_idempotency_key(&body.idempotency_key)?;
     let through = parse_date(&body.through).ok_or(ApiError::InvalidDate)?;
-    let user_id = caller.user_id;
+    let key = body.idempotency_key.clone();
     let closed = app
-        .store
-        .call(move |db| {
-            let request_hash = payload_hash(&body)?;
-            let request = CommandRequest {
-                user_id: &user_id,
-                idempotency_key: &body.idempotency_key,
-                request_hash: &request_hash,
-            };
-            close::close_the_books(db, &request, through, body.override_reason.as_deref())
+        .run_command(caller, key, AppState::hash(&body), move |db, request| {
+            close::close_the_books(db, request, through, body.override_reason.as_deref())
                 .map(|closed_through| PeriodClosedPayload { closed_through })
                 .map_err(money_failure)
         })
-        .await
-        .map_err(ApiError::internal)??;
+        .await?;
     Ok(Json(closed))
 }
 
-pub(super) async fn post_reopen_period(
+async fn post_reopen_period(
     State(app): State<AppState>,
     caller: Authenticated,
-    body: Result<Json<ReopenPeriodRequest>, JsonRejection>,
+    StrictJson(body): StrictJson<ReopenPeriodRequest>,
 ) -> Result<Json<PeriodClosedPayload>, ApiError> {
-    let Json(body) = body.map_err(|_| ApiError::MalformedBody)?;
-    if body.idempotency_key.is_empty() {
-        return Err(ApiError::EmptyIdempotencyKey);
-    }
+    require_idempotency_key(&body.idempotency_key)?;
     let through = parse_date(&body.through).ok_or(ApiError::InvalidDate)?;
-    let user_id = caller.user_id;
+    let key = body.idempotency_key.clone();
     let reopened = app
-        .store
-        .call(move |db| {
-            let request_hash = payload_hash(&body)?;
-            let request = CommandRequest {
-                user_id: &user_id,
-                idempotency_key: &body.idempotency_key,
-                request_hash: &request_hash,
-            };
-            close::reopen_period(db, &request, through, &body.reason)
+        .run_command(caller, key, AppState::hash(&body), move |db, request| {
+            close::reopen_period(db, request, through, &body.reason)
                 .map(|closed_through| PeriodClosedPayload { closed_through })
                 .map_err(money_failure)
         })
-        .await
-        .map_err(ApiError::internal)??;
+        .await?;
     Ok(Json(reopened))
 }

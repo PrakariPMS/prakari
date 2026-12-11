@@ -1,7 +1,7 @@
 use api::app::{AppState, Mode, router};
 use api::startup;
 use axum::Router;
-use axum::body::{Body, to_bytes};
+use axum::body::Body;
 use axum::http::{Method, Request, StatusCode, header};
 use prakari::api_clients::{self, NewApiClient};
 use prakari::commands::CommandRequest;
@@ -9,22 +9,8 @@ use prakari::dates::date_text;
 use prakari::demo::{DEMO_MANAGER_USER_ID, DEMO_OFFICE_ID};
 use prakari::local_time;
 use serde_json::{Value, json};
-use tower::ServiceExt;
 
-struct Reply {
-    status: StatusCode,
-    body: Vec<u8>,
-}
-
-impl Reply {
-    fn json(&self) -> Value {
-        serde_json::from_slice(&self.body).unwrap()
-    }
-
-    fn text(&self) -> String {
-        String::from_utf8(self.body.clone()).unwrap()
-    }
-}
+use crate::common::{self, Reply};
 
 struct World {
     app: Router,
@@ -38,36 +24,12 @@ impl World {
         Self { app, store }
     }
 
-    async fn send(&self, request: Request<Body>) -> (Reply, Option<String>) {
-        let response = self.app.clone().oneshot(request).await.unwrap();
-        let status = response.status();
-        let headers = response.headers().clone();
-        let cookie = headers.get(header::SET_COOKIE).map(|value| {
-            value
-                .to_str()
-                .unwrap()
-                .split(';')
-                .next()
-                .unwrap()
-                .to_string()
-        });
-        let body = to_bytes(response.into_body(), usize::MAX)
-            .await
-            .unwrap()
-            .to_vec();
-        (Reply { status, body }, cookie)
+    async fn send(&self, request: Request<Body>) -> Reply {
+        common::send(&self.app, request).await
     }
 
     async fn sign_in(&self, user_id: &str) -> String {
-        let req = Request::builder()
-            .method(Method::POST)
-            .uri("/api/session")
-            .header(header::CONTENT_TYPE, "application/json")
-            .body(Body::from(json!({ "user_id": user_id }).to_string()))
-            .unwrap();
-        let (reply, cookie) = self.send(req).await;
-        assert_eq!(reply.status, StatusCode::OK);
-        cookie.unwrap()
+        common::sign_in(&self.app, user_id).await
     }
 
     async fn user_with(&self, user_id: &'static str, permissions: &[&'static str]) -> String {
@@ -105,24 +67,11 @@ impl World {
     }
 
     async fn get(&self, path: &str, cookie: &str) -> Reply {
-        let req = Request::builder()
-            .method(Method::GET)
-            .uri(path)
-            .header(header::COOKIE, cookie)
-            .body(Body::empty())
-            .unwrap();
-        self.send(req).await.0
+        common::send_get(&self.app, path, Some(cookie)).await
     }
 
     async fn post_json(&self, path: &str, cookie: &str, body: Value) -> Reply {
-        let req = Request::builder()
-            .method(Method::POST)
-            .uri(path)
-            .header(header::COOKIE, cookie)
-            .header(header::CONTENT_TYPE, "application/json")
-            .body(Body::from(body.to_string()))
-            .unwrap();
-        self.send(req).await.0
+        common::send_post_json(&self.app, path, Some(cookie), body).await
     }
 }
 
@@ -351,7 +300,7 @@ async fn mcp_huddle_and_scorecard_tools_enforce_scopes_and_return_payloads() {
                 .to_string(),
             ))
             .unwrap();
-        let (reply, _) = world.send(req).await;
+        let reply = world.send(req).await;
         assert_eq!(reply.status, StatusCode::OK, "{name}");
         let body = reply.json();
         assert!(body.get("error").is_none(), "{name} returned error: {body}");

@@ -5,8 +5,7 @@ use api::admin;
 use api::app::{AppState, Mode, router};
 use api::mcp::stdio::{StdioProxyOptions, run_stdio_proxy, run_stdio_proxy_with_options};
 use api::startup;
-use axum::Router;
-use axum::body::{Body, to_bytes};
+use axum::body::Body;
 use axum::http::{Method, Request, StatusCode, header};
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use hyper_util::server::conn::auto::Builder as AutoConnBuilder;
@@ -20,34 +19,8 @@ use rustls::pki_types::PrivateKeyDer;
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use tokio_rustls::TlsAcceptor;
-use tower::ServiceExt;
 
-struct Reply {
-    status: StatusCode,
-    headers: axum::http::HeaderMap,
-    body: Vec<u8>,
-}
-
-impl Reply {
-    fn json(&self) -> Value {
-        serde_json::from_slice(&self.body).unwrap()
-    }
-}
-
-async fn send(app: &Router, request: Request<Body>) -> Reply {
-    let response = app.clone().oneshot(request).await.unwrap();
-    let status = response.status();
-    let headers = response.headers().clone();
-    let body = to_bytes(response.into_body(), usize::MAX)
-        .await
-        .unwrap()
-        .to_vec();
-    Reply {
-        status,
-        headers,
-        body,
-    }
-}
+use crate::common::send;
 
 fn post_mcp_with_session(
     token: Option<&str>,
@@ -1658,7 +1631,7 @@ async fn stdio_proxy_supports_https_custom_ca_session_propagation_error_id_and_a
 
     server.abort();
 
-    // 3. prakari-admin mcp-stdio CLI parsing & round-trip
+    // 3. prakari-admin mcp-stdio CLI parsing
     let parsed = admin::parse(
         [
             "mcp-stdio",
@@ -1675,7 +1648,5 @@ async fn stdio_proxy_supports_https_custom_ca_session_propagation_error_id_and_a
     .unwrap();
     assert!(!parsed.is_write());
     assert!(!parsed.needs_password());
-    let roundtrip = admin::parse(parsed.to_arguments()).unwrap();
-    assert_eq!(parsed, roundtrip);
     assert!(admin::parse(["mcp-stdio", "--bogus", "1"].into_iter().map(String::from)).is_err());
 }

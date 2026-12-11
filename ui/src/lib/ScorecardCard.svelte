@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { KpiComparisonPayload, PracticeScorecardPayload } from './api/types';
+  import OverlayCard from './OverlayCard.svelte';
   import {
     formatBasisPoints,
     formatDeltaBp,
@@ -107,42 +108,43 @@
   });
 </script>
 
-<div class="layer" data-testid="scorecard-card" role="dialog" aria-label="Practice scorecard">
-  <button class="scrim" type="button" aria-label="Close" onclick={onclose}></button>
-  <div class="panel">
-    <div class="head">
-      <div class="title-group">
-        <h2 data-testid="scorecard-title">Practice scorecard · {scorecard.period.label}</h2>
-        <p class="subtitle muted" data-testid="scorecard-prior-period">
-          Compared to {scorecard.prior_period.label}
-        </p>
-      </div>
-      <div class="head-actions">
-        <label class="period-picker">
-          <span class="muted">Period</span>
-          <select
-            data-testid="scorecard-period"
-            value={selectedPeriod}
-            onchange={(event) => onperiodchange((event.currentTarget as HTMLSelectElement).value)}
-          >
-            {#each PERIOD_OPTIONS as option (option.id)}
-              <option value={option.id}>{option.label}</option>
-            {/each}
-          </select>
-        </label>
-        {#if canEditGoals && oneditgoals}
-          <button
-            type="button"
-            class="tool-btn"
-            data-testid="scorecard-edit-goals"
-            onclick={oneditgoals}
-          >
-            Set goals
-          </button>
-        {/if}
-        <button class="close" type="button" aria-label="Close" onclick={onclose}>×</button>
-      </div>
-    </div>
+<OverlayCard
+  testid="scorecard-card"
+  ariaLabel="Practice scorecard"
+  width="920px"
+  printable
+  {onclose}
+>
+  {#snippet heading()}
+    <h2 data-testid="scorecard-title">Practice scorecard · {scorecard.period.label}</h2>
+    <p class="subtitle muted" data-testid="scorecard-prior-period">
+      Compared to {scorecard.prior_period.label}
+    </p>
+  {/snippet}
+  {#snippet headerActions()}
+    <label class="period-picker">
+      <span class="muted">Period</span>
+      <select
+        data-testid="scorecard-period"
+        value={selectedPeriod}
+        onchange={(event) => onperiodchange((event.currentTarget as HTMLSelectElement).value)}
+      >
+        {#each PERIOD_OPTIONS as option (option.id)}
+          <option value={option.id}>{option.label}</option>
+        {/each}
+      </select>
+    </label>
+    {#if canEditGoals && oneditgoals}
+      <button
+        type="button"
+        class="tool-btn"
+        data-testid="scorecard-edit-goals"
+        onclick={oneditgoals}
+      >
+        Set goals
+      </button>
+    {/if}
+  {/snippet}
 
     <table data-testid="scorecard-table">
       <thead>
@@ -191,58 +193,9 @@
     {/if}
 
     <p class="keys muted"><kbd>t</kbd> Period… · <kbd>p</kbd> Print · <kbd>Esc</kbd> Close</p>
-  </div>
-</div>
+</OverlayCard>
 
 <style>
-  .layer {
-    position: fixed;
-    inset: 0;
-    z-index: 40;
-    display: flex;
-    justify-content: center;
-    align-items: flex-start;
-    padding: 8vh 16px 16px;
-  }
-
-  .scrim {
-    position: absolute;
-    inset: 0;
-    border: 0;
-    padding: 0;
-    background: color-mix(in srgb, var(--ink) 35%, transparent);
-    cursor: default;
-  }
-
-  .panel {
-    position: relative;
-    z-index: 1;
-    width: min(920px, 100%);
-    max-height: calc(100vh - 12vh - 16px);
-    overflow: auto;
-    padding: 0 16px 16px;
-    background: var(--surface);
-    border: 1px solid var(--hairline);
-    border-radius: var(--radius-panel);
-    box-shadow: var(--shadow);
-    font-size: var(--text-base);
-    color: var(--ink);
-  }
-
-  .head {
-    display: flex;
-    align-items: flex-start;
-    justify-content: space-between;
-    gap: 12px;
-    padding: 16px 0 8px;
-  }
-
-  .head-actions {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-  }
-
   .period-picker {
     display: flex;
     align-items: center;
@@ -269,12 +222,6 @@
     cursor: pointer;
   }
 
-  h2 {
-    margin: 0;
-    font-size: var(--text-lg);
-    font-weight: 650;
-  }
-
   .subtitle {
     margin: 2px 0 0;
     font-size: var(--text-sm);
@@ -288,75 +235,21 @@
     color: var(--secondary);
   }
 
-  .close {
-    width: 32px;
-    height: 32px;
-    border: 0;
-    border-radius: var(--radius-control);
-    background: transparent;
-    color: var(--secondary);
-    font-size: var(--text-lg);
-    line-height: 1;
-    cursor: pointer;
-  }
-
   table {
-    width: 100%;
     margin-top: 8px;
-    border-collapse: collapse;
   }
 
   th,
   td {
     padding: 5px 8px;
-    text-align: left;
-    border-bottom: 1px solid var(--hairline);
     font-variant-numeric: tabular-nums;
   }
 
   th {
-    color: var(--secondary);
-    font-weight: 600;
     font-size: var(--text-sm);
   }
 
   .right {
     text-align: right;
-  }
-
-  .keys {
-    margin: 16px 0 0;
-    font-size: var(--text-sm);
-  }
-
-  .muted {
-    color: var(--secondary);
-  }
-
-  @media print {
-    :global(.app-shell:has(> [data-print-host]) > :not([data-print-host])) {
-      display: none;
-    }
-
-    .layer {
-      position: static;
-      padding: 0;
-    }
-
-    .scrim,
-    .close,
-    .head-actions,
-    .keys {
-      display: none;
-    }
-
-    .panel {
-      width: 100%;
-      max-height: none;
-      overflow: visible;
-      border: 0;
-      box-shadow: none;
-      padding: 0;
-    }
   }
 </style>

@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { PracticeExportPayload } from './api/types';
+  import OverlayCard from './OverlayCard.svelte';
   import { formatCents } from './menu/ledger';
 
   type Props = {
@@ -31,13 +32,15 @@
   ]);
 </script>
 
-<div class="layer" data-testid="export-card" role="dialog" aria-label="Practice export">
-  <button class="scrim" type="button" aria-label="Close" onclick={onclose}></button>
-  <div class="panel">
-    <div class="head">
-      <h2 data-testid="export-title">Practice export · {bundle.practice_name}</h2>
-      <button class="close" type="button" aria-label="Close" onclick={onclose}>×</button>
-    </div>
+<OverlayCard
+  testid="export-card"
+  ariaLabel="Practice export"
+  title={`Practice export · ${bundle.practice_name}`}
+  titleTestid="export-title"
+  width="760px"
+  headAlign="center"
+  {onclose}
+>
     <p class="meta muted" data-testid="export-meta">
       Export {bundle.export_id} · {bundle.exported_at} · Format: {bundle.format}
     </p>
@@ -66,73 +69,15 @@
       </button>
     </div>
     <p class="keys muted"><kbd>Esc</kbd> Close</p>
-  </div>
-</div>
+</OverlayCard>
 
 <style>
-  .layer {
-    position: fixed;
-    inset: 0;
-    z-index: 40;
-    display: flex;
-    justify-content: center;
-    align-items: flex-start;
-    padding: 8vh 16px 16px;
-  }
-
-  .scrim {
-    position: absolute;
-    inset: 0;
-    border: 0;
-    padding: 0;
-    background: color-mix(in srgb, var(--ink) 35%, transparent);
-    cursor: default;
-  }
-
-  .panel {
-    position: relative;
-    z-index: 1;
-    width: min(760px, 100%);
-    max-height: calc(100vh - 12vh - 16px);
-    overflow: auto;
-    padding: 0 16px 16px;
-    background: var(--surface);
-    border: 1px solid var(--hairline);
-    border-radius: var(--radius-panel);
-    box-shadow: var(--shadow);
-    font-size: var(--text-base);
-  }
-
-  .head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    padding: 16px 0 8px;
-  }
-
-  h2 {
-    margin: 0;
-    font-size: var(--text-lg);
-    font-weight: 650;
-  }
-
   h3 {
     margin: 16px 0 6px;
     font-size: var(--text-sm);
     font-weight: 650;
     text-transform: uppercase;
     color: var(--secondary);
-  }
-
-  .close {
-    width: 32px;
-    height: 32px;
-    border: 0;
-    border-radius: 8px;
-    background: transparent;
-    color: var(--secondary);
-    font-size: var(--text-xl);
-    line-height: 1;
   }
 
   p {
@@ -148,19 +93,8 @@
     font-weight: 650;
   }
 
-  .muted {
-    color: var(--secondary);
-  }
-
-  table {
-    width: 100%;
-    border-collapse: collapse;
-  }
-
   td {
     padding: 4px 8px;
-    text-align: left;
-    border-bottom: 1px solid var(--hairline);
   }
 
   td:last-child {

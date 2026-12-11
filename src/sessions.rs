@@ -51,20 +51,7 @@ pub enum SessionError {
     Database(rusqlite::Error),
 }
 
-impl From<rusqlite::Error> for SessionError {
-    fn from(failure: rusqlite::Error) -> Self {
-        SessionError::Database(failure)
-    }
-}
-
-impl From<SessionError> for CommandError {
-    fn from(failure: SessionError) -> Self {
-        match failure {
-            SessionError::Database(failure) => CommandError::Database(failure),
-            other => CommandError::Session(other),
-        }
-    }
-}
+crate::commands::command_error_impl!(SessionError => Session);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NewSession<'a> {

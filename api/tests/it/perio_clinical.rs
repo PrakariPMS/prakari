@@ -1,81 +1,22 @@
 use api::app::{AppState, Mode, router};
 use api::startup;
 use axum::Router;
-use axum::body::{Body, to_bytes};
-use axum::http::{Method, Request, StatusCode, header};
+use axum::http::StatusCode;
 use prakari::demo::{DEMO_BILLING_USER_ID, DEMO_OFFICE_ID, DEMO_STOCK_FRONT_DESK_USER_ID};
 use serde_json::{Value, json};
-use tower::ServiceExt;
+
+use crate::common::{get, post_json as post, send, sign_in};
 
 const DENTIST_USER_ID: &str = "01JD0000000000000000000012";
 const HYGIENIST_USER_ID: &str = "01JD0000000000000000000017";
 const DENTIST_PROVIDER_ID: &str = "01JD0000000000000000000030";
-
-struct Reply {
-    status: StatusCode,
-    body: Vec<u8>,
-}
-
-impl Reply {
-    fn json(&self) -> Value {
-        serde_json::from_slice(&self.body).unwrap()
-    }
-}
-
-async fn send(app: &Router, request: Request<Body>) -> (Reply, Option<String>) {
-    let response = app.clone().oneshot(request).await.unwrap();
-    let status = response.status();
-    let set_cookie = response.headers().get(header::SET_COOKIE).map(|value| {
-        value
-            .to_str()
-            .unwrap()
-            .split(';')
-            .next()
-            .unwrap()
-            .to_string()
-    });
-    let body = to_bytes(response.into_body(), usize::MAX)
-        .await
-        .unwrap()
-        .to_vec();
-    (Reply { status, body }, set_cookie)
-}
-
-fn get(path: &str, cookie: Option<&str>) -> Request<Body> {
-    let mut builder = Request::builder().method(Method::GET).uri(path);
-    if let Some(cookie) = cookie {
-        builder = builder.header(header::COOKIE, cookie);
-    }
-    builder.body(Body::empty()).unwrap()
-}
-
-fn post(path: &str, cookie: Option<&str>, body: Value) -> Request<Body> {
-    let mut builder = Request::builder()
-        .method(Method::POST)
-        .uri(path)
-        .header(header::CONTENT_TYPE, "application/json");
-    if let Some(cookie) = cookie {
-        builder = builder.header(header::COOKIE, cookie);
-    }
-    builder.body(Body::from(body.to_string())).unwrap()
-}
-
-async fn sign_in(app: &Router, user_id: &str) -> String {
-    let (reply, cookie) = send(
-        app,
-        post("/api/session", None, json!({ "user_id": user_id })),
-    )
-    .await;
-    assert_eq!(reply.status, StatusCode::OK, "{}", reply.json());
-    cookie.unwrap()
-}
 
 async fn register_covered_patient(
     app: &Router,
     front_desk: &str,
     effective_from: &str,
 ) -> (String, String, String) {
-    let (reg, _) = send(
+    let reg = send(
         app,
         post(
             "/api/patients",
@@ -100,7 +41,7 @@ async fn register_covered_patient(
     let chart_id = body["chart_id"].as_str().unwrap().to_string();
     let person_id = body["person_id"].as_str().unwrap().to_string();
 
-    let (plans, _) = send(app, get("/api/insurance-plans", Some(front_desk))).await;
+    let plans = send(app, get("/api/insurance-plans", Some(front_desk))).await;
     assert_eq!(plans.status, StatusCode::OK);
     let plan_id = plans
         .json()
@@ -113,7 +54,7 @@ async fn register_covered_patient(
         .unwrap()
         .to_string();
 
-    let (cov, _) = send(
+    let cov = send(
         app,
         post(
             &format!("/api/patients/{patient_id}/coverage"),
@@ -153,7 +94,7 @@ async fn srp_recommendations_route_accepts_overrides_and_refuses_hygienist_and_i
         .await
         .unwrap();
 
-    let (recorded, _) = send(
+    let recorded = send(
         &app,
         post(
             &format!("/api/charts/{chart_id}/commands"),
@@ -178,7 +119,7 @@ async fn srp_recommendations_route_accepts_overrides_and_refuses_hygienist_and_i
     .await;
     assert_eq!(recorded.status, StatusCode::OK, "{}", recorded.json());
 
-    let (current, _) = send(
+    let current = send(
         &app,
         get(&format!("/api/charts/{chart_id}/perio"), Some(&dentist)),
     )
@@ -187,7 +128,7 @@ async fn srp_recommendations_route_accepts_overrides_and_refuses_hygienist_and_i
     let exam_id = current.json()["id"].as_str().unwrap().to_string();
     assert_eq!(current.json()["srp_recommendations"], json!([]));
 
-    let (unfinalized, _) = send(
+    let unfinalized = send(
         &app,
         post(
             &format!("/api/charts/{chart_id}/perio/exams/{exam_id}/srp-decisions"),
@@ -203,7 +144,7 @@ async fn srp_recommendations_route_accepts_overrides_and_refuses_hygienist_and_i
     assert_eq!(unfinalized.status, StatusCode::CONFLICT);
     assert_eq!(unfinalized.json()["error"], "perio_exam_not_finished");
 
-    let (finished, _) = send(
+    let finished = send(
         &app,
         post(
             &format!("/api/charts/{chart_id}/commands"),
@@ -221,7 +162,7 @@ async fn srp_recommendations_route_accepts_overrides_and_refuses_hygienist_and_i
     .await;
     assert_eq!(finished.status, StatusCode::OK, "{}", finished.json());
 
-    let (after_finish, _) = send(
+    let after_finish = send(
         &app,
         get(&format!("/api/charts/{chart_id}/perio"), Some(&dentist)),
     )
@@ -234,7 +175,7 @@ async fn srp_recommendations_route_accepts_overrides_and_refuses_hygienist_and_i
     assert_eq!(recs[0]["qualifying_tooth_count"], 4);
     assert_eq!(recs[1]["quadrant"], "UL");
 
-    let (hyg_forbidden, _) = send(
+    let hyg_forbidden = send(
         &app,
         post(
             &format!("/api/charts/{chart_id}/perio/exams/{exam_id}/srp-decisions"),
@@ -249,7 +190,7 @@ async fn srp_recommendations_route_accepts_overrides_and_refuses_hygienist_and_i
     .await;
     assert_eq!(hyg_forbidden.status, StatusCode::FORBIDDEN);
 
-    let (stray, _) = send(
+    let stray = send(
         &app,
         post(
             &format!("/api/charts/{chart_id}/perio/exams/{exam_id}/srp-decisions"),
@@ -265,7 +206,7 @@ async fn srp_recommendations_route_accepts_overrides_and_refuses_hygienist_and_i
     .await;
     assert_eq!(stray.status, StatusCode::BAD_REQUEST);
 
-    let (accepted, _) = send(
+    let accepted = send(
         &app,
         post(
             &format!("/api/charts/{chart_id}/perio/exams/{exam_id}/srp-decisions"),
@@ -281,7 +222,7 @@ async fn srp_recommendations_route_accepts_overrides_and_refuses_hygienist_and_i
     assert_eq!(accepted.status, StatusCode::OK, "{}", accepted.json());
     assert!(accepted.json()["plan_item_id"].as_str().is_some());
 
-    let (overridden, _) = send(
+    let overridden = send(
         &app,
         post(
             &format!("/api/charts/{chart_id}/perio/exams/{exam_id}/srp-decisions"),
@@ -298,7 +239,7 @@ async fn srp_recommendations_route_accepts_overrides_and_refuses_hygienist_and_i
     assert_eq!(overridden.status, StatusCode::OK, "{}", overridden.json());
     assert_eq!(overridden.json()["plan_item_id"], Value::Null);
 
-    let (summary, _) = send(
+    let summary = send(
         &app,
         get(&format!("/api/charts/{chart_id}/summary"), Some(&dentist)),
     )
@@ -333,7 +274,7 @@ async fn api_proves_d4341_auto_attachment_d4910_interval_warning_on_claim_and_st
     let (patient_id, chart_id, coverage_id) =
         register_covered_patient(&app, &front_desk, "2026-01-01").await;
 
-    let (codes_reply, _) = send(
+    let codes_reply = send(
         &app,
         get(
             &format!("/api/charts/{chart_id}/procedure-codes"),
@@ -353,7 +294,7 @@ async fn api_proves_d4341_auto_attachment_d4910_interval_warning_on_claim_and_st
     let d4910_id = find_code("D4910");
     let prophy_id = find_code("DEMO-PROPHY");
 
-    let (perio_post, _) = send(
+    let perio_post = send(
         &app,
         post(
             &format!("/api/charts/{chart_id}/commands"),
@@ -375,14 +316,14 @@ async fn api_proves_d4341_auto_attachment_d4910_interval_warning_on_claim_and_st
     )
     .await;
     assert_eq!(perio_post.status, StatusCode::OK, "{}", perio_post.json());
-    let (exam_reply, _) = send(
+    let exam_reply = send(
         &app,
         get(&format!("/api/charts/{chart_id}/perio"), Some(&dentist)),
     )
     .await;
     let exam_id = exam_reply.json()["id"].as_str().unwrap().to_string();
 
-    let (staged, _) = send(
+    let staged = send(
         &app,
         post(
             &format!("/api/charts/{chart_id}/commands"),
@@ -401,7 +342,7 @@ async fn api_proves_d4341_auto_attachment_d4910_interval_warning_on_claim_and_st
     .await;
     assert_eq!(staged.status, StatusCode::OK, "{}", staged.json());
 
-    let (srp_post, _) = send(
+    let srp_post = send(
         &app,
         post(
             &format!("/api/charts/{chart_id}/commands"),
@@ -428,7 +369,7 @@ async fn api_proves_d4341_auto_attachment_d4910_interval_warning_on_claim_and_st
     .await;
     assert_eq!(srp_post.status, StatusCode::OK, "{}", srp_post.json());
 
-    let (claims_before, _) = send(
+    let claims_before = send(
         &app,
         get(
             &format!("/api/patients/{patient_id}/claims"),
@@ -441,7 +382,7 @@ async fn api_proves_d4341_auto_attachment_d4910_interval_warning_on_claim_and_st
         .unwrap()
         .to_string();
 
-    let (srp_claim, _) = send(
+    let srp_claim = send(
         &app,
         post(
             &format!("/api/patients/{patient_id}/claims"),
@@ -458,7 +399,7 @@ async fn api_proves_d4341_auto_attachment_d4910_interval_warning_on_claim_and_st
     assert_eq!(srp_claim.status, StatusCode::OK, "{}", srp_claim.json());
     let srp_claim_id = srp_claim.json()["claim_id"].as_str().unwrap().to_string();
 
-    let (srp_submit, _) = send(
+    let srp_submit = send(
         &app,
         post(
             &format!("/api/claims/{srp_claim_id}/submit"),
@@ -469,7 +410,7 @@ async fn api_proves_d4341_auto_attachment_d4910_interval_warning_on_claim_and_st
     .await;
     assert_eq!(srp_submit.status, StatusCode::OK, "{}", srp_submit.json());
 
-    let (claims_after_srp, _) = send(
+    let claims_after_srp = send(
         &app,
         get(
             &format!("/api/patients/{patient_id}/claims"),
@@ -492,7 +433,7 @@ async fn api_proves_d4341_auto_attachment_d4910_interval_warning_on_claim_and_st
     );
     assert_eq!(submitted_srp["attachments"][0]["sent"], true);
 
-    let (prophy_warn, _) = send(
+    let prophy_warn = send(
         &app,
         post(
             &format!("/api/charts/{chart_id}/commands"),
@@ -529,7 +470,7 @@ async fn api_proves_d4341_auto_attachment_d4910_interval_warning_on_claim_and_st
             })
     );
 
-    let (early_d4910, _) = send(
+    let early_d4910 = send(
         &app,
         post(
             &format!("/api/charts/{chart_id}/commands"),
@@ -567,7 +508,7 @@ async fn api_proves_d4341_auto_attachment_d4910_interval_warning_on_claim_and_st
     assert!(interval_msg.contains("8 weeks"));
     assert!(interval_msg.contains("payable on"));
 
-    let (unclaimed_reply, _) = send(
+    let unclaimed_reply = send(
         &app,
         get(
             &format!("/api/patients/{patient_id}/claims"),
@@ -586,7 +527,7 @@ async fn api_proves_d4341_auto_attachment_d4910_interval_warning_on_claim_and_st
         .unwrap()
         .to_string();
 
-    let (d4910_claim, _) = send(
+    let d4910_claim = send(
         &app,
         post(
             &format!("/api/patients/{patient_id}/claims"),
@@ -603,7 +544,7 @@ async fn api_proves_d4341_auto_attachment_d4910_interval_warning_on_claim_and_st
     assert_eq!(d4910_claim.status, StatusCode::OK, "{}", d4910_claim.json());
     let d4910_claim_id = d4910_claim.json()["claim_id"].as_str().unwrap().to_string();
 
-    let (claims_final, _) = send(
+    let claims_final = send(
         &app,
         get(
             &format!("/api/patients/{patient_id}/claims"),
@@ -623,12 +564,12 @@ async fn api_proves_d4341_auto_attachment_d4910_interval_warning_on_claim_and_st
         Some(interval_msg.as_str())
     );
 
-    let (providers_reply, _) = send(&app, get("/api/referral-providers", Some(&dentist))).await;
+    let providers_reply = send(&app, get("/api/referral-providers", Some(&dentist))).await;
     let recipient_id = providers_reply.json()[0]["id"]
         .as_str()
         .unwrap()
         .to_string();
-    let (ref_reply, _) = send(
+    let ref_reply = send(
         &app,
         post(
             &format!("/api/charts/{chart_id}/referrals"),
@@ -651,7 +592,7 @@ async fn api_proves_d4341_auto_attachment_d4910_interval_warning_on_claim_and_st
         ref_reply.json()
     );
 
-    let (refs_list, _) = send(
+    let refs_list = send(
         &app,
         get(&format!("/api/charts/{chart_id}/referrals"), Some(&dentist)),
     )
@@ -670,14 +611,14 @@ async fn practice_perio_thresholds_persist_validate_and_audit() {
     let manager = sign_in(&app, prakari::demo::DEMO_MANAGER_USER_ID).await;
     let dentist = sign_in(&app, DENTIST_USER_ID).await;
 
-    let (initial, _) = send(&app, get("/api/practice/perio-thresholds", Some(&dentist))).await;
+    let initial = send(&app, get("/api/practice/perio-thresholds", Some(&dentist))).await;
     assert_eq!(initial.status, StatusCode::OK);
     assert_eq!(
         initial.json(),
         json!({ "perio_warn_mm": 4, "perio_alert_mm": 6 })
     );
 
-    let (forbidden, _) = send(
+    let forbidden = send(
         &app,
         post(
             "/api/practice/perio-thresholds",
@@ -688,7 +629,7 @@ async fn practice_perio_thresholds_persist_validate_and_audit() {
     .await;
     assert_eq!(forbidden.status, StatusCode::FORBIDDEN);
 
-    let (invalid_order, _) = send(
+    let invalid_order = send(
         &app,
         post(
             "/api/practice/perio-thresholds",
@@ -703,7 +644,7 @@ async fn practice_perio_thresholds_persist_validate_and_audit() {
         json!("invalid_perio_thresholds")
     );
 
-    let (invalid_range, _) = send(
+    let invalid_range = send(
         &app,
         post(
             "/api/practice/perio-thresholds",
@@ -714,7 +655,7 @@ async fn practice_perio_thresholds_persist_validate_and_audit() {
     .await;
     assert_eq!(invalid_range.status, StatusCode::BAD_REQUEST);
 
-    let (unknown_field, _) = send(
+    let unknown_field = send(
         &app,
         post(
             "/api/practice/perio-thresholds",
@@ -725,7 +666,7 @@ async fn practice_perio_thresholds_persist_validate_and_audit() {
     .await;
     assert_eq!(unknown_field.status, StatusCode::BAD_REQUEST);
 
-    let (saved, _) = send(
+    let saved = send(
         &app,
         post(
             "/api/practice/perio-thresholds",
@@ -740,7 +681,7 @@ async fn practice_perio_thresholds_persist_validate_and_audit() {
         json!({ "perio_warn_mm": 3, "perio_alert_mm": 5 })
     );
 
-    let (reloaded, _) = send(&app, get("/api/practice/perio-thresholds", Some(&dentist))).await;
+    let reloaded = send(&app, get("/api/practice/perio-thresholds", Some(&dentist))).await;
     assert_eq!(reloaded.status, StatusCode::OK);
     assert_eq!(
         reloaded.json(),
@@ -771,7 +712,7 @@ async fn perio_plaque_calculus_indices_revisions_and_cal_comparison_work_end_to_
     let (_patient_id, chart_id, _plan_id) =
         register_covered_patient(&app, &front_desk, "2026-01-01").await;
 
-    let (prior_res, _) = send(
+    let prior_res = send(
         &app,
         post(
             &format!("/api/charts/{chart_id}/commands"),
@@ -795,7 +736,7 @@ async fn perio_plaque_calculus_indices_revisions_and_cal_comparison_work_end_to_
     .await;
     assert_eq!(prior_res.status, StatusCode::OK, "{}", prior_res.json());
 
-    let (curr_res, _) = send(
+    let curr_res = send(
         &app,
         post(
             &format!("/api/charts/{chart_id}/commands"),
@@ -819,7 +760,7 @@ async fn perio_plaque_calculus_indices_revisions_and_cal_comparison_work_end_to_
     .await;
     assert_eq!(curr_res.status, StatusCode::OK, "{}", curr_res.json());
 
-    let (perio_res, _) = send(
+    let perio_res = send(
         &app,
         get(&format!("/api/charts/{chart_id}/perio"), Some(&dentist)),
     )
@@ -832,7 +773,7 @@ async fn perio_plaque_calculus_indices_revisions_and_cal_comparison_work_end_to_
     assert_eq!(exam["calculus_sites"], json!(1));
     assert_eq!(exam["calculus_pct_tenths"], json!(500));
 
-    let (summary_res, _) = send(
+    let summary_res = send(
         &app,
         get(&format!("/api/charts/{chart_id}/summary"), Some(&dentist)),
     )
@@ -844,7 +785,7 @@ async fn perio_plaque_calculus_indices_revisions_and_cal_comparison_work_end_to_
     assert_eq!(latest_summary["calculus_sites"], json!(1));
     assert_eq!(latest_summary["calculus_pct_tenths"], json!(500));
 
-    let (cmp_res, _) = send(
+    let cmp_res = send(
         &app,
         get(
             &format!("/api/charts/{chart_id}/perio/exams/{exam_id}/comparison"),
@@ -864,7 +805,7 @@ async fn perio_plaque_calculus_indices_revisions_and_cal_comparison_work_end_to_
     assert_eq!(db_site["previous_cal_mm"], json!(4));
     assert_eq!(db_site["cal_change_mm"], json!(3));
 
-    let (finish_res, _) = send(
+    let finish_res = send(
         &app,
         post(
             &format!("/api/charts/{chart_id}/commands"),
@@ -882,7 +823,7 @@ async fn perio_plaque_calculus_indices_revisions_and_cal_comparison_work_end_to_
     .await;
     assert_eq!(finish_res.status, StatusCode::OK, "{}", finish_res.json());
 
-    let (revise_res, _) = send(
+    let revise_res = send(
         &app,
         post(
             &format!("/api/charts/{chart_id}/commands"),
@@ -903,7 +844,7 @@ async fn perio_plaque_calculus_indices_revisions_and_cal_comparison_work_end_to_
     .await;
     assert_eq!(revise_res.status, StatusCode::OK, "{}", revise_res.json());
 
-    let (versions_res, _) = send(
+    let versions_res = send(
         &app,
         get(
             &format!("/api/charts/{chart_id}/perio/exams/{exam_id}/versions"),

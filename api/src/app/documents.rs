@@ -2,12 +2,26 @@ use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, HeaderValue, header};
 use axum::response::{IntoResponse, Response};
-use prakari::commands::Reader;
+use axum::routing::get;
 use prakari::documents::{self, DocumentError, DocumentFile};
 
 use super::chart_refusals::clinical_command_failure;
-use super::{ApiError, AppState, Authenticated, chart_read_failure, refusal};
+use super::{ApiError, ApiRoutes, AppState, Authenticated, chart_read_failure, refusal};
 use crate::payload::DocumentPayload;
+
+pub(super) fn routes() -> ApiRoutes {
+    ApiRoutes::new()
+        .route("/charts/{chart_id}/documents", get(read_chart_documents))
+        .route(
+            "/charts/{chart_id}/documents/files",
+            get(read_unregistered_files),
+        )
+        .route(
+            "/charts/{chart_id}/documents/{document_id}/file",
+            get(read_chart_document_file),
+        )
+        .route("/documents/{document_id}/file", get(read_document_file))
+}
 
 const DOCUMENT_CACHE_CONTROL: &str = "private, no-store";
 const NOSNIFF: &str = "nosniff";
@@ -21,54 +35,41 @@ const INLINE_MEDIA_TYPES: [&str; 5] = [
     "application/pdf",
 ];
 
-pub(super) async fn read_chart_documents(
+async fn read_chart_documents(
     State(app): State<AppState>,
     Path(chart_id): Path<String>,
     caller: Authenticated,
 ) -> Result<Json<Vec<DocumentPayload>>, ApiError> {
     let listed = app
-        .store
-        .call(move |db| {
-            let reader = Reader {
-                user_id: &caller.user_id,
-            };
-            documents::chart_documents(db, &reader, &chart_id)
+        .run_read(caller, move |db, reader| {
+            documents::chart_documents(db, reader, &chart_id)
                 .map(|listed| listed.into_iter().map(DocumentPayload::from).collect())
                 .map_err(chart_read_failure)
         })
-        .await
-        .map_err(ApiError::internal)??;
+        .await?;
     Ok(Json(listed))
 }
 
-pub(super) async fn read_unregistered_files(
+async fn read_unregistered_files(
     State(app): State<AppState>,
     Path(chart_id): Path<String>,
     caller: Authenticated,
 ) -> Result<Json<Vec<String>>, ApiError> {
     let pending = app
-        .store
-        .call(move |db| {
-            let reader = Reader {
-                user_id: &caller.user_id,
-            };
-            documents::prepare_unregistered_files(db, &reader, &chart_id)
-                .map_err(chart_read_failure)
+        .run_read(caller, move |db, reader| {
+            documents::prepare_unregistered_files(db, reader, &chart_id).map_err(chart_read_failure)
         })
-        .await
-        .map_err(ApiError::internal)??;
+        .await?;
     let scanned = tokio::task::spawn_blocking(move || pending.scan_disk())
         .await
         .map_err(ApiError::internal)?;
     let files = app
-        .store
-        .call(move |db| scanned.finish(db).map_err(chart_read_failure))
-        .await
-        .map_err(ApiError::internal)??;
+        .run_call(move |db| scanned.finish(db).map_err(chart_read_failure))
+        .await?;
     Ok(Json(files))
 }
 
-pub(super) async fn read_document_file(
+async fn read_document_file(
     State(app): State<AppState>,
     Path(document_id): Path<String>,
     caller: Result<Authenticated, ApiError>,
@@ -80,7 +81,7 @@ pub(super) async fn read_document_file(
     with_document_security_headers(response)
 }
 
-pub(super) async fn read_chart_document_file(
+async fn read_chart_document_file(
     State(app): State<AppState>,
     Path((chart_id, document_id)): Path<(String, String)>,
     caller: Result<Authenticated, ApiError>,
@@ -133,23 +134,16 @@ async fn document_file_response(
 ) -> Result<Response, ApiError> {
     let caller = caller?;
     let pending = app
-        .store
-        .call(move |db| {
-            let reader = Reader {
-                user_id: &caller.user_id,
-            };
-            documents::prepare_document_file(db, &reader, &document_id).map_err(chart_read_failure)
+        .run_read(caller, move |db, reader| {
+            documents::prepare_document_file(db, reader, &document_id).map_err(chart_read_failure)
         })
-        .await
-        .map_err(ApiError::internal)??;
+        .await?;
     let loaded = tokio::task::spawn_blocking(move || pending.read_from_disk())
         .await
         .map_err(ApiError::internal)?;
     let file = app
-        .store
-        .call(move |db| loaded.finish(db).map_err(chart_read_failure))
-        .await
-        .map_err(ApiError::internal)??;
+        .run_call(move |db| loaded.finish(db).map_err(chart_read_failure))
+        .await?;
     stored_file_response(file)
 }
 
@@ -161,24 +155,17 @@ async fn chart_document_file_response(
 ) -> Result<Response, ApiError> {
     let caller = caller?;
     let pending = app
-        .store
-        .call(move |db| {
-            let reader = Reader {
-                user_id: &caller.user_id,
-            };
-            documents::prepare_chart_document_file(db, &reader, &chart_id, &document_id)
+        .run_read(caller, move |db, reader| {
+            documents::prepare_chart_document_file(db, reader, &chart_id, &document_id)
                 .map_err(chart_read_failure)
         })
-        .await
-        .map_err(ApiError::internal)??;
+        .await?;
     let loaded = tokio::task::spawn_blocking(move || pending.read_from_disk())
         .await
         .map_err(ApiError::internal)?;
     let file = app
-        .store
-        .call(move |db| loaded.finish(db).map_err(chart_read_failure))
-        .await
-        .map_err(ApiError::internal)??;
+        .run_call(move |db| loaded.finish(db).map_err(chart_read_failure))
+        .await?;
     stored_file_response(file)
 }
 

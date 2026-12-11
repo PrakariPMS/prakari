@@ -11,6 +11,8 @@ use prakari_rules::visit_state::{
     self, AppointmentConfirmation, AppointmentStatus, VisitAction, VisitCtx, VisitState,
 };
 use rusqlite::params;
+use serde::Serialize;
+use ts_rs::TS;
 
 use crate::chart_events;
 use crate::commands::{self, CommandError, CommandRequest, ReadOutcome, Reader};
@@ -42,7 +44,9 @@ pub enum ExceptionKind {
     OverdueStaffTasks,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(rename = "ThresholdDirectionPayload")]
 pub enum ThresholdDirection {
     Lookahead,
     Aging,
@@ -152,7 +156,9 @@ impl ExceptionSeverity {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(rename = "ExceptionTargetKindPayload")]
 pub enum ExceptionTargetKind {
     Appointment,
     LabCase,
@@ -177,7 +183,9 @@ impl ExceptionTargetKind {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(rename = "ExceptionActionPayload")]
 pub enum ExceptionAction {
     ConfirmVisit,
     OpenSchedule,
@@ -303,20 +311,7 @@ pub enum ExceptionError {
     Database(rusqlite::Error),
 }
 
-impl From<rusqlite::Error> for ExceptionError {
-    fn from(failure: rusqlite::Error) -> Self {
-        ExceptionError::Database(failure)
-    }
-}
-
-impl From<ExceptionError> for CommandError {
-    fn from(failure: ExceptionError) -> Self {
-        match failure {
-            ExceptionError::Database(inner) => CommandError::Database(inner),
-            other => CommandError::Exception(other),
-        }
-    }
-}
+crate::commands::command_error_impl!(ExceptionError => Exception);
 
 pub fn set_exception_thresholds(
     db: &Db,

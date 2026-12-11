@@ -72,20 +72,7 @@ pub enum OfflineClockError {
     Database(rusqlite::Error),
 }
 
-impl From<rusqlite::Error> for OfflineClockError {
-    fn from(failure: rusqlite::Error) -> Self {
-        Self::Database(failure)
-    }
-}
-
-impl From<OfflineClockError> for CommandError {
-    fn from(failure: OfflineClockError) -> Self {
-        match failure {
-            OfflineClockError::Database(failure) => CommandError::Database(failure),
-            other => CommandError::OfflineClock(other),
-        }
-    }
-}
+crate::commands::command_error_impl!(OfflineClockError => OfflineClock);
 
 pub(crate) fn exceeds_limit(skew_ms: i64, limit_ms: i64) -> bool {
     limit_ms <= 0 || skew_ms.unsigned_abs() > limit_ms.unsigned_abs()

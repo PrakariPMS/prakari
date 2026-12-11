@@ -1,13 +1,31 @@
 use axum::Json;
-use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, State};
+use axum::routing::{get, post};
 use prakari::access::{self, AccessError};
 use prakari::commands::{CommandError, CommandRequest, Reader};
-use prakari::deactivation::{DeactivationEvent, DeactivationState};
+use prakari::deactivation::DeactivationState;
 use prakari::second_factor::{self, SecondFactorError};
 
-use super::{ApiError, AppState, Authenticated, payload_hash, refusal};
-use crate::payload::{UserActionPayload, UserChangeRequest, UserPayload, UserStatePayload};
+use super::{
+    ApiError, ApiRoutes, AppState, Authenticated, IdempotencyMapping, StrictJson,
+    map_common_command_error, refusal,
+};
+use crate::payload::{UserChangeRequest, UserPayload, UserStatePayload};
+
+pub(super) fn routes() -> ApiRoutes {
+    ApiRoutes::new()
+        .route("/users", get(read_users))
+        .route("/users/{user_id}/deactivate", post(post_deactivate_user))
+        .route(
+            "/users/{user_id}/undo-deactivation",
+            post(post_undo_deactivation),
+        )
+        .route("/users/{user_id}/reactivate", post(post_reactivate_user))
+        .route(
+            "/users/{user_id}/clear-second-factor",
+            post(post_clear_second_factor),
+        )
+}
 
 #[derive(Clone, Copy)]
 enum UserChange {
@@ -17,55 +35,52 @@ enum UserChange {
     ClearSecondFactor,
 }
 
-pub(super) async fn read_users(
+async fn read_users(
     State(app): State<AppState>,
     caller: Authenticated,
 ) -> Result<Json<Vec<UserPayload>>, ApiError> {
-    let user_id = caller.user_id;
     let users = app
-        .store
-        .call(move |db| {
-            access::list_users(db, &Reader { user_id: &user_id })
+        .run_read(caller, |db, reader| {
+            access::list_users(db, reader)
                 .map(|users| users.into_iter().map(UserPayload::from).collect())
                 .map_err(user_failure)
         })
-        .await
-        .map_err(ApiError::internal)??;
+        .await?;
     Ok(Json(users))
 }
 
-pub(super) async fn post_deactivate_user(
+async fn post_deactivate_user(
     state: State<AppState>,
     caller: Authenticated,
     user_id: Path<String>,
-    body: Result<Json<UserChangeRequest>, JsonRejection>,
+    body: StrictJson<UserChangeRequest>,
 ) -> Result<Json<UserPayload>, ApiError> {
     post_user_change(state, caller, user_id, body, UserChange::Deactivate).await
 }
 
-pub(super) async fn post_undo_deactivation(
+async fn post_undo_deactivation(
     state: State<AppState>,
     caller: Authenticated,
     user_id: Path<String>,
-    body: Result<Json<UserChangeRequest>, JsonRejection>,
+    body: StrictJson<UserChangeRequest>,
 ) -> Result<Json<UserPayload>, ApiError> {
     post_user_change(state, caller, user_id, body, UserChange::Undo).await
 }
 
-pub(super) async fn post_reactivate_user(
+async fn post_reactivate_user(
     state: State<AppState>,
     caller: Authenticated,
     user_id: Path<String>,
-    body: Result<Json<UserChangeRequest>, JsonRejection>,
+    body: StrictJson<UserChangeRequest>,
 ) -> Result<Json<UserPayload>, ApiError> {
     post_user_change(state, caller, user_id, body, UserChange::Reactivate).await
 }
 
-pub(super) async fn post_clear_second_factor(
+async fn post_clear_second_factor(
     state: State<AppState>,
     caller: Authenticated,
     user_id: Path<String>,
-    body: Result<Json<UserChangeRequest>, JsonRejection>,
+    body: StrictJson<UserChangeRequest>,
 ) -> Result<Json<UserPayload>, ApiError> {
     post_user_change(state, caller, user_id, body, UserChange::ClearSecondFactor).await
 }
@@ -74,20 +89,19 @@ async fn post_user_change(
     State(app): State<AppState>,
     caller: Authenticated,
     Path(user_id): Path<String>,
-    body: Result<Json<UserChangeRequest>, JsonRejection>,
+    StrictJson(body): StrictJson<UserChangeRequest>,
     change: UserChange,
 ) -> Result<Json<UserPayload>, ApiError> {
-    let Json(body) = body.map_err(|_| ApiError::MalformedBody)?;
-    if body.idempotency_key.is_empty() {
-        return Err(ApiError::EmptyIdempotencyKey);
-    }
-    let actor = caller.user_id;
     let target = user_id.clone();
+    let key = body.idempotency_key.clone();
     let shown = app
-        .store
-        .call(move |db| changed_user(db, &actor, &target, &body, change))
-        .await
-        .map_err(ApiError::internal)??;
+        .run_command(
+            caller,
+            key,
+            AppState::hash(&(&target, &body.idempotency_key)),
+            move |db, request| changed_user(db, request, &target, change),
+        )
+        .await?;
     if matches!(change, UserChange::Deactivate) {
         app.sessions.close_user(&user_id);
     }
@@ -96,25 +110,24 @@ async fn post_user_change(
 
 fn changed_user(
     db: &prakari::db::Db,
-    actor: &str,
+    request: &CommandRequest<'_>,
     user_id: &str,
-    body: &UserChangeRequest,
     change: UserChange,
 ) -> Result<UserPayload, ApiError> {
-    let request_hash = payload_hash(&(user_id, &body.idempotency_key))?;
-    let request = CommandRequest {
-        user_id: actor,
-        idempotency_key: &body.idempotency_key,
-        request_hash: &request_hash,
-    };
     match change {
-        UserChange::Deactivate => access::deactivate_user(db, &request, user_id),
-        UserChange::Undo => access::undo_deactivation(db, &request, user_id),
-        UserChange::Reactivate => access::reactivate_user(db, &request, user_id),
-        UserChange::ClearSecondFactor => second_factor::clear_second_factor(db, &request, user_id),
+        UserChange::Deactivate => access::deactivate_user(db, request, user_id),
+        UserChange::Undo => access::undo_deactivation(db, request, user_id),
+        UserChange::Reactivate => access::reactivate_user(db, request, user_id),
+        UserChange::ClearSecondFactor => second_factor::clear_second_factor(db, request, user_id),
     }
     .map_err(user_failure)?;
-    let listed = access::list_users(db, &Reader { user_id: actor }).map_err(user_failure)?;
+    let listed = access::list_users(
+        db,
+        &Reader {
+            user_id: request.user_id,
+        },
+    )
+    .map_err(user_failure)?;
     listed
         .into_iter()
         .find(|user| user.id == user_id)
@@ -123,21 +136,11 @@ fn changed_user(
 }
 
 fn user_failure(failure: CommandError) -> ApiError {
-    match failure {
-        CommandError::SystemUser | CommandError::UnknownUser | CommandError::Deactivated => {
-            ApiError::Unauthenticated
-        }
-        CommandError::Forbidden { .. } => ApiError::Forbidden,
-        CommandError::IdempotencyKeyReused { .. } => ApiError::Conflict("idempotency_key_reused"),
-        CommandError::OfflineClockSkewExceeded {
-            office_pc_id,
-            skew_ms,
-            limit_ms,
-        } => ApiError::offline_clock_skew_exceeded(office_pc_id, skew_ms, limit_ms),
+    map_common_command_error(failure, IdempotencyMapping::Conflict, |other| match other {
         CommandError::Access(error) => access_failure(error),
         CommandError::SecondFactor(error) => second_factor_failure(error),
         other => ApiError::internal(other),
-    }
+    })
 }
 
 fn second_factor_failure(error: SecondFactorError) -> ApiError {
@@ -200,18 +203,7 @@ fn access_failure(error: AccessError) -> ApiError {
 
 impl From<access::ListedUser> for UserPayload {
     fn from(user: access::ListedUser) -> Self {
-        let mut allowed_actions: Vec<UserActionPayload> = user
-            .allowed_actions
-            .into_iter()
-            .map(|event| match event {
-                DeactivationEvent::Deactivate => UserActionPayload::Deactivate,
-                DeactivationEvent::Undo => UserActionPayload::Undo,
-                DeactivationEvent::Reactivate => UserActionPayload::Reactivate,
-            })
-            .collect();
-        if user.can_clear_second_factor {
-            allowed_actions.push(UserActionPayload::ClearSecondFactor);
-        }
+        let allowed_actions = user.user_actions();
         UserPayload {
             id: user.id,
             name: user.name,

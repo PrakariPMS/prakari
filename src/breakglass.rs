@@ -151,20 +151,7 @@ pub enum BreakglassError {
     Database(rusqlite::Error),
 }
 
-impl From<rusqlite::Error> for BreakglassError {
-    fn from(failure: rusqlite::Error) -> Self {
-        BreakglassError::Database(failure)
-    }
-}
-
-impl From<ZoneError> for BreakglassError {
-    fn from(failure: ZoneError) -> Self {
-        match failure {
-            ZoneError::Database(failure) => BreakglassError::Database(failure),
-            other => BreakglassError::Zone(other),
-        }
-    }
-}
+crate::commands::command_error_impl!(BreakglassError => Breakglass, zone: zone, into: [Zone]);
 
 impl From<ReviewRefusal> for BreakglassError {
     fn from(refusal: ReviewRefusal) -> Self {
@@ -174,16 +161,6 @@ impl From<ReviewRefusal> for BreakglassError {
             ReviewRefusal::NotReviewed => BreakglassError::NotReviewed,
             ReviewRefusal::NotTheReviewer => BreakglassError::NotTheReviewer,
             ReviewRefusal::ReviewNotToday => BreakglassError::ReviewNotToday,
-        }
-    }
-}
-
-impl From<BreakglassError> for CommandError {
-    fn from(failure: BreakglassError) -> Self {
-        match failure {
-            BreakglassError::Database(failure) => CommandError::Database(failure),
-            BreakglassError::Zone(failure) => CommandError::Zone(failure),
-            other => CommandError::Breakglass(other),
         }
     }
 }

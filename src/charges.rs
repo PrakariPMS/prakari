@@ -40,21 +40,7 @@ pub enum ChargeError {
     Database(rusqlite::Error),
 }
 
-impl From<rusqlite::Error> for ChargeError {
-    fn from(failure: rusqlite::Error) -> Self {
-        ChargeError::Database(failure)
-    }
-}
-
-impl From<ChargeError> for CommandError {
-    fn from(failure: ChargeError) -> Self {
-        match failure {
-            ChargeError::Database(failure) => CommandError::Database(failure),
-            ChargeError::Journal(failure) => failure.into(),
-            other => CommandError::Charge(other),
-        }
-    }
-}
+crate::commands::command_error_impl!(ChargeError => Charge, into: [Journal]);
 
 struct ChargedProcedure {
     id: String,

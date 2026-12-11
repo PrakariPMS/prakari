@@ -1,5 +1,7 @@
 use chrono::NaiveDate;
 use rusqlite::{Row, params};
+use serde::Serialize;
+use ts_rs::TS;
 
 use crate::commands::{self, CommandError, ReadTarget, Reader};
 use crate::dates::SqlDate;
@@ -52,7 +54,9 @@ pub struct DepositLine {
     pub reason: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(rename = "CorrectionKindPayload")]
 pub enum CorrectionKind {
     Charge,
     Payment,

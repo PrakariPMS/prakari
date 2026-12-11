@@ -9,21 +9,20 @@ use crate::dates::{self, date_text};
 use crate::db::Db;
 use crate::fee_catalog;
 use crate::local_time;
-use crate::patients;
 use crate::permissions::Permission;
 use crate::plans::{ACCEPTED_STATUS, ITEM_ADDED_EVENT, PlanItemState};
 use crate::visit_state::AppointmentStatus;
 
+use super::common::{checked_rate_basis_points, group_by_applied_filters, patient_name};
 use super::model::{
-    AppliedFilter, Cell, Column, ColumnKind, DefaultPeriod, Definition, Filter, GroupByOption,
-    Period, Report, ReportDef, ReportError, ReportGroup, ReportRequest, Row,
+    Cell, Column, ColumnKind, DefaultPeriod, Definition, Filter, GroupByOption, Period, Report,
+    ReportDef, ReportError, ReportGroup, ReportRequest, Row,
 };
 
 const NAME: &str = "case_acceptance";
 const BY_PATIENTS: &str = "patients";
 const BY_PATIENTS_LABEL: &str = "By patient count";
 const ALL_KEY: &str = "all";
-const RATE_SCALE: i128 = 10_000;
 const SCHEDULED_VISIT: &str = AppointmentStatus::Scheduled.as_str();
 const COMPLETED_VISIT: &str = AppointmentStatus::Completed.as_str();
 const DECLINED_STATUS: &str = PlanItemState::Declined.as_str();
@@ -110,40 +109,15 @@ struct CohortItem {
     scheduled: bool,
 }
 
-fn phi_column(key: &str, label: &str, kind: ColumnKind, basis: Option<&str>) -> Column {
-    Column {
-        key: key.to_string(),
-        label: label.to_string(),
-        kind,
-        basis: basis.map(str::to_string),
-        phi: true,
-    }
-}
-
-fn column(key: &str, label: &str, kind: ColumnKind, basis: Option<&str>) -> Column {
-    Column {
-        key: key.to_string(),
-        label: label.to_string(),
-        kind,
-        basis: basis.map(str::to_string),
-        phi: false,
-    }
-}
-
 fn columns(basis: Basis) -> Vec<Column> {
     let kind = basis.figure_kind();
     let (presented, accepted, scheduled) = basis.figure_bases();
     vec![
-        column("basis", "Basis", ColumnKind::Text, None),
-        column("presented", "Presented", kind, Some(presented)),
-        column("accepted", "Accepted", kind, Some(accepted)),
-        column("scheduled", "Scheduled", kind, Some(scheduled)),
-        column(
-            "rate",
-            "Acceptance rate",
-            ColumnKind::Percent,
-            Some(RATE_BASIS),
-        ),
+        Column::text("basis", "Basis"),
+        Column::new("presented", "Presented", kind, Some(presented), false),
+        Column::new("accepted", "Accepted", kind, Some(accepted), false),
+        Column::new("scheduled", "Scheduled", kind, Some(scheduled), false),
+        Column::percent("rate", "Acceptance rate", RATE_BASIS),
     ]
 }
 
@@ -419,61 +393,6 @@ fn totals_for(basis: Basis, items: &[CohortItem]) -> (i64, i64, i64) {
     }
 }
 
-fn rate_basis_points(accepted: i64, presented: i64) -> Result<Cell, ReportError> {
-    if presented == 0 {
-        return Ok(Cell::Empty);
-    }
-    let numerator = i128::from(accepted);
-    let denominator = i128::from(presented);
-    let scaled = numerator
-        .checked_mul(RATE_SCALE)
-        .ok_or(ReportError::Invalid("rate"))?;
-    let quotient = scaled / denominator;
-    let remainder = scaled % denominator;
-    let rounded = if remainder * 2 >= denominator {
-        quotient + 1
-    } else {
-        quotient
-    };
-    i64::try_from(rounded)
-        .map(Cell::Number)
-        .map_err(|_| ReportError::Invalid("rate"))
-}
-
-fn applied_filters(request: &ReportRequest) -> Vec<AppliedFilter> {
-    let Some(value) = &request.group_by else {
-        return Vec::new();
-    };
-    let label = DEF
-        .group_by
-        .iter()
-        .find(|option| option.value == value)
-        .map(|option| option.label)
-        .unwrap_or(value.as_str());
-    vec![AppliedFilter {
-        name: Filter::GroupBy.name().to_string(),
-        value: value.clone(),
-        label: label.to_string(),
-    }]
-}
-
-fn patient_name(db: &Db, patient_id: &str) -> Result<String, ReportError> {
-    let name: Option<(String, String)> = db
-        .conn()
-        .prepare_cached(
-            "SELECT person.first_name, person.last_name
-             FROM patient
-             JOIN person ON person.id = patient.person_id
-             WHERE patient.id = ?1",
-        )?
-        .query_row([patient_id], |row| Ok((row.get(0)?, row.get(1)?)))
-        .optional()?;
-    Ok(match name {
-        Some((first, last)) => patients::display_name(&first, &last),
-        None => patient_id.to_string(),
-    })
-}
-
 fn procedure_code(db: &Db, procedure_code_id: &str) -> Result<String, ReportError> {
     let code: Option<String> = db
         .conn()
@@ -485,17 +404,12 @@ fn procedure_code(db: &Db, procedure_code_id: &str) -> Result<String, ReportErro
 
 fn drill_columns() -> Vec<Column> {
     vec![
-        phi_column("patient", "Patient", ColumnKind::Text, None),
-        column("presented", "Presented", ColumnKind::Date, None),
-        column("code", "Code", ColumnKind::Text, None),
-        column(
-            "fee",
-            "Fee",
-            ColumnKind::Money,
-            Some(PRESENTED_DOLLAR_BASIS),
-        ),
-        column("decision", "Decision", ColumnKind::Text, None),
-        column("scheduled", "Scheduled", ColumnKind::Text, None),
+        Column::phi_text("patient", "Patient"),
+        Column::date("presented", "Presented"),
+        Column::text("code", "Code"),
+        Column::money("fee", "Fee", PRESENTED_DOLLAR_BASIS),
+        Column::text("decision", "Decision"),
+        Column::text("scheduled", "Scheduled"),
     ]
 }
 
@@ -543,7 +457,7 @@ fn build_drill(
         generated_at: db.now_utc(),
         period: Some(period.clone()),
         office_id: request.office_id.clone(),
-        filters: applied_filters(request),
+        filters: group_by_applied_filters(&DEF, request),
         columns: drill_columns(),
         rows,
         totals: Some(vec![
@@ -580,14 +494,14 @@ fn run(
         return build_drill(db, request, &period, items);
     }
     let (presented, accepted, scheduled) = totals_for(basis, &items);
-    let rate = rate_basis_points(accepted, presented)?;
+    let rate = checked_rate_basis_points(accepted, presented, "rate")?;
     Ok(Report {
         name: NAME.to_string(),
         title: DEF.title.to_string(),
         generated_at: db.now_utc(),
         period: Some(period),
         office_id: request.office_id.clone(),
-        filters: applied_filters(request),
+        filters: group_by_applied_filters(&DEF, request),
         columns: columns(basis),
         rows: vec![Row {
             key: ALL_KEY.to_string(),

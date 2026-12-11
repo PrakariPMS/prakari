@@ -1,8 +1,9 @@
 use axum::Json;
-use axum::extract::State;
-use axum::extract::rejection::JsonRejection;
+use axum::extract::{Extension, Request, State};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
+use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
 use prakari::api_clients::{self, ApiClientAuthError, ApiClientOpError, AuthenticatedApiClient};
 use prakari::commands::CommandError;
 use prakari::dates::{parse_date, parse_local_datetime};
@@ -13,7 +14,10 @@ use prakari::schedule::{BookingError, NewAppointment, ResourceSegment};
 use serde::Deserialize;
 
 use super::documents::document_refusal;
-use super::{ApiError, AppState, Params, payload_hash, refusal};
+use super::{
+    ApiError, ApiRoutes, AppState, IdempotencyMapping, Params, StrictJson,
+    map_common_command_error, payload_hash, refusal, require_idempotency_key,
+};
 use crate::payload::{
     ErrorPayload, IntegrationPayload, V1AppointmentRowPayload, V1BookAppointmentRequest,
     V1BookedAppointmentPayload, V1IngestImageRequest, V1IngestedImagePayload, V1PaymentPayload,
@@ -28,16 +32,79 @@ const ENV_HEADER: HeaderName = HeaderName::from_static("x-prakari-environment");
 const ENV_PRODUCTION: &str = "production";
 const ENV_SANDBOX: &str = "sandbox";
 
+#[derive(Clone, Copy)]
+struct AlreadyLogged;
+
+fn mark_already_logged(mut response: Response) -> Response {
+    response.extensions_mut().insert(AlreadyLogged);
+    response
+}
+
+pub(super) fn routes(state: &AppState) -> ApiRoutes {
+    let state = state.clone();
+    ApiRoutes::new()
+        .route("/v1/openapi.json", get(read_openapi))
+        .merge(v1_authed_routes().layer_router(|router| {
+            router.route_layer(middleware::from_fn_with_state(state, v1_auth_middleware))
+        }))
+}
+
+fn v1_authed_routes() -> ApiRoutes {
+    ApiRoutes::new()
+        .route("/v1/sandbox/status", get(read_v1_sandbox_status))
+        .query_route("/v1/production", get(read_v1_production))
+        .query_route(
+            "/v1/appointments",
+            get(read_v1_appointments).post(post_v1_appointment),
+        )
+        .route("/v1/payments", post(post_v1_payment))
+        .route("/v1/imaging/ingest", post(post_v1_imaging_ingest))
+        .route("/v1/integrations", get(read_v1_integrations))
+}
+
+async fn v1_auth_middleware(
+    State(app): State<AppState>,
+    mut request: Request,
+    next: Next,
+) -> Response {
+    let method = request.method().as_str().to_string();
+    let raw_path = request.uri().path();
+    let path = if raw_path.starts_with("/api/") {
+        raw_path.to_string()
+    } else {
+        format!("/api{raw_path}")
+    };
+    let client = match authenticate(&app, request.headers(), &method, &path).await {
+        Ok(client) => client,
+        Err(response) => return *response,
+    };
+    let sandbox = client.sandbox;
+    let client_id = client.id.clone();
+    request.extensions_mut().insert(client);
+    let response = next.run(request).await;
+    if response.extensions().get::<AlreadyLogged>().is_none() {
+        log_client_status(
+            &app,
+            client_id,
+            method,
+            path,
+            response.status().as_u16() as i64,
+        )
+        .await;
+    }
+    with_v1_headers(response, sandbox)
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct V1DateRangeQuery {
+struct V1DateRangeQuery {
     from: String,
     to: String,
     #[serde(default)]
     office_id: Option<String>,
 }
 
-pub(super) async fn read_openapi() -> Response {
+async fn read_openapi() -> Response {
     let mut headers = HeaderMap::new();
     headers.insert(
         header::CONTENT_TYPE,
@@ -48,30 +115,11 @@ pub(super) async fn read_openapi() -> Response {
     (StatusCode::OK, headers, OPENAPI_JSON).into_response()
 }
 
-pub(super) async fn read_v1_sandbox_status(
-    State(app): State<AppState>,
-    headers: HeaderMap,
-) -> Response {
-    let client = match authenticate(&app, &headers, "GET", "/api/v1/sandbox/status").await {
-        Ok(client) => client,
-        Err(response) => return *response,
-    };
+async fn read_v1_sandbox_status(
+    Extension(client): Extension<AuthenticatedApiClient>,
+) -> Json<V1SandboxStatusPayload> {
     let sandbox = client.sandbox;
-    let client_id = client.id.clone();
-    let _ = app
-        .store
-        .call(move |db| {
-            api_clients::record_api_client_log(
-                db,
-                &client_id,
-                "GET",
-                "/api/v1/sandbox/status",
-                200,
-                false,
-            )
-        })
-        .await;
-    let payload = V1SandboxStatusPayload {
+    Json(V1SandboxStatusPayload {
         api_version: API_SEMVER,
         environment: env_name(sandbox),
         sandbox,
@@ -80,23 +128,16 @@ pub(super) async fn read_v1_sandbox_status(
         scopes: client.scope_names(),
         rate_limit_per_minute: client.rate_limit_per_minute,
         remaining_in_window: client.remaining_in_window,
-    };
-    with_v1_headers((StatusCode::OK, Json(payload)).into_response(), sandbox)
+    })
 }
 
-pub(super) async fn read_v1_production(
+async fn read_v1_production(
     State(app): State<AppState>,
-    headers: HeaderMap,
+    Extension(client): Extension<AuthenticatedApiClient>,
     Params(query): Params<V1DateRangeQuery>,
-) -> Response {
-    let client = match authenticate(&app, &headers, "GET", "/api/v1/production").await {
-        Ok(client) => client,
-        Err(response) => return *response,
-    };
-    let sandbox = client.sandbox;
+) -> Result<Response, ApiError> {
     let (Some(from), Some(to)) = (parse_date(&query.from), parse_date(&query.to)) else {
-        log_client_status(&app, client.id.clone(), "GET", "/api/v1/production", 400).await;
-        return with_v1_headers(ApiError::InvalidDate.into_response(), sandbox);
+        return Err(ApiError::InvalidDate);
     };
     let office_id = query.office_id;
     let outcome = app
@@ -110,28 +151,22 @@ pub(super) async fn read_v1_production(
                 })
                 .map_err(v1_op_failure)
         })
-        .await;
+        .await
+        .map_err(ApiError::internal)?;
     let response = match outcome {
-        Ok(Ok(rows)) => (StatusCode::OK, Json(rows)).into_response(),
-        Ok(Err(err)) => err.into_response(),
-        Err(err) => ApiError::internal(err).into_response(),
+        Ok(rows) => (StatusCode::OK, Json(rows)).into_response(),
+        Err(err) => err.into_response(),
     };
-    with_v1_headers(response, sandbox)
+    Ok(mark_already_logged(response))
 }
 
-pub(super) async fn read_v1_appointments(
+async fn read_v1_appointments(
     State(app): State<AppState>,
-    headers: HeaderMap,
+    Extension(client): Extension<AuthenticatedApiClient>,
     Params(query): Params<V1DateRangeQuery>,
-) -> Response {
-    let client = match authenticate(&app, &headers, "GET", "/api/v1/appointments").await {
-        Ok(client) => client,
-        Err(response) => return *response,
-    };
-    let sandbox = client.sandbox;
+) -> Result<Response, ApiError> {
     let (Some(from), Some(to)) = (parse_date(&query.from), parse_date(&query.to)) else {
-        log_client_status(&app, client.id.clone(), "GET", "/api/v1/appointments", 400).await;
-        return with_v1_headers(ApiError::InvalidDate.into_response(), sandbox);
+        return Err(ApiError::InvalidDate);
     };
     let office_id = query.office_id;
     let outcome = app
@@ -145,24 +180,19 @@ pub(super) async fn read_v1_appointments(
                 })
                 .map_err(v1_op_failure)
         })
-        .await;
+        .await
+        .map_err(ApiError::internal)?;
     let response = match outcome {
-        Ok(Ok(rows)) => (StatusCode::OK, Json(rows)).into_response(),
-        Ok(Err(err)) => err.into_response(),
-        Err(err) => ApiError::internal(err).into_response(),
+        Ok(rows) => (StatusCode::OK, Json(rows)).into_response(),
+        Err(err) => err.into_response(),
     };
-    with_v1_headers(response, sandbox)
+    Ok(mark_already_logged(response))
 }
 
-pub(super) async fn read_v1_integrations(
+async fn read_v1_integrations(
     State(app): State<AppState>,
-    headers: HeaderMap,
-) -> Response {
-    let client = match authenticate(&app, &headers, "GET", "/api/v1/integrations").await {
-        Ok(client) => client,
-        Err(response) => return *response,
-    };
-    let sandbox = client.sandbox;
+    Extension(client): Extension<AuthenticatedApiClient>,
+) -> Result<Response, ApiError> {
     let outcome = app
         .store
         .call(move |db| {
@@ -174,51 +204,29 @@ pub(super) async fn read_v1_integrations(
                 })
                 .map_err(v1_op_failure)
         })
-        .await;
+        .await
+        .map_err(ApiError::internal)?;
     let response = match outcome {
-        Ok(Ok(rows)) => (StatusCode::OK, Json(rows)).into_response(),
-        Ok(Err(err)) => err.into_response(),
-        Err(err) => ApiError::internal(err).into_response(),
+        Ok(rows) => (StatusCode::OK, Json(rows)).into_response(),
+        Err(err) => err.into_response(),
     };
-    with_v1_headers(response, sandbox)
+    Ok(mark_already_logged(response))
 }
 
-pub(super) async fn post_v1_appointment(
+async fn post_v1_appointment(
     State(app): State<AppState>,
-    headers: HeaderMap,
-    body: Result<Json<V1BookAppointmentRequest>, JsonRejection>,
-) -> Response {
-    let client = match authenticate(&app, &headers, "POST", "/api/v1/appointments").await {
-        Ok(client) => client,
-        Err(response) => return *response,
-    };
-    let sandbox = client.sandbox;
-    let client_id = client.id.clone();
-    let Json(body) = match body {
-        Ok(parsed) => parsed,
-        Err(_) => {
-            log_client_status(&app, client_id, "POST", "/api/v1/appointments", 400).await;
-            return with_v1_headers(ApiError::MalformedBody.into_response(), sandbox);
-        }
-    };
-    if body.idempotency_key.trim().is_empty() {
-        log_client_status(&app, client_id, "POST", "/api/v1/appointments", 400).await;
-        return with_v1_headers(ApiError::EmptyIdempotencyKey.into_response(), sandbox);
+    Extension(client): Extension<AuthenticatedApiClient>,
+    StrictJson(body): StrictJson<V1BookAppointmentRequest>,
+) -> Result<(StatusCode, Json<V1BookedAppointmentPayload>), ApiError> {
+    require_idempotency_key(&body.idempotency_key)?;
+    if parse_local_datetime(&body.starts_local).is_none()
+        || parse_local_datetime(&body.ends_local).is_none()
+    {
+        return Err(ApiError::InvalidDate);
     }
-    let (Some(_), Some(_)) = (
-        parse_local_datetime(&body.starts_local),
-        parse_local_datetime(&body.ends_local),
-    ) else {
-        log_client_status(&app, client_id, "POST", "/api/v1/appointments", 400).await;
-        return with_v1_headers(ApiError::InvalidDate.into_response(), sandbox);
-    };
-    let hash = match payload_hash(&body) {
-        Ok(hash) => hash,
-        Err(err) => return with_v1_headers(err.into_response(), sandbox),
-    };
-    let outcome = app
-        .store
-        .call(move |db| {
+    let hash = payload_hash(&body)?;
+    let appointment_id = app
+        .run_call(move |db| {
             let visit = LocalRange {
                 starts_local: Some(&body.starts_local),
                 ends_local: Some(&body.ends_local),
@@ -251,62 +259,23 @@ pub(super) async fn post_v1_appointment(
             api_clients::v1_book_appointment(db, &client, &body.idempotency_key, &hash, &booking)
                 .map_err(v1_write_failure)
         })
-        .await;
-    let response = match outcome {
-        Ok(Ok(appointment_id)) => {
-            log_client_status(&app, client_id, "POST", "/api/v1/appointments", 201).await;
-            (
-                StatusCode::CREATED,
-                Json(V1BookedAppointmentPayload { appointment_id }),
-            )
-                .into_response()
-        }
-        Ok(Err(err)) => {
-            let status = err.status_and_code().0.as_u16() as i64;
-            log_client_status(&app, client_id, "POST", "/api/v1/appointments", status).await;
-            err.into_response()
-        }
-        Err(err) => {
-            log_client_status(&app, client_id, "POST", "/api/v1/appointments", 500).await;
-            ApiError::internal(err).into_response()
-        }
-    };
-    with_v1_headers(response, sandbox)
+        .await?;
+    Ok((
+        StatusCode::CREATED,
+        Json(V1BookedAppointmentPayload { appointment_id }),
+    ))
 }
 
-pub(super) async fn post_v1_payment(
+async fn post_v1_payment(
     State(app): State<AppState>,
-    headers: HeaderMap,
-    body: Result<Json<V1PaymentRequest>, JsonRejection>,
-) -> Response {
-    let client = match authenticate(&app, &headers, "POST", "/api/v1/payments").await {
-        Ok(client) => client,
-        Err(response) => return *response,
-    };
-    let sandbox = client.sandbox;
-    let client_id = client.id.clone();
-    let Json(body) = match body {
-        Ok(parsed) => parsed,
-        Err(_) => {
-            log_client_status(&app, client_id, "POST", "/api/v1/payments", 400).await;
-            return with_v1_headers(ApiError::MalformedBody.into_response(), sandbox);
-        }
-    };
-    if body.idempotency_key.trim().is_empty() {
-        log_client_status(&app, client_id, "POST", "/api/v1/payments", 400).await;
-        return with_v1_headers(ApiError::EmptyIdempotencyKey.into_response(), sandbox);
-    }
-    let Some(tender) = Tender::parse(&body.tender) else {
-        log_client_status(&app, client_id, "POST", "/api/v1/payments", 400).await;
-        return with_v1_headers(ApiError::UnknownTender.into_response(), sandbox);
-    };
-    let hash = match payload_hash(&body) {
-        Ok(hash) => hash,
-        Err(err) => return with_v1_headers(err.into_response(), sandbox),
-    };
-    let outcome = app
-        .store
-        .call(move |db| {
+    Extension(client): Extension<AuthenticatedApiClient>,
+    StrictJson(body): StrictJson<V1PaymentRequest>,
+) -> Result<(StatusCode, Json<V1PaymentPayload>), ApiError> {
+    require_idempotency_key(&body.idempotency_key)?;
+    let tender = Tender::parse(&body.tender).ok_or(ApiError::UnknownTender)?;
+    let hash = payload_hash(&body)?;
+    let payment = app
+        .run_call(move |db| {
             let payment = NewPayment {
                 patient_id: &body.patient_id,
                 tender,
@@ -323,78 +292,30 @@ pub(super) async fn post_v1_payment(
                 })
                 .map_err(v1_write_failure)
         })
-        .await;
-    let response = match outcome {
-        Ok(Ok(payment)) => {
-            log_client_status(&app, client_id, "POST", "/api/v1/payments", 201).await;
-            (StatusCode::CREATED, Json(payment)).into_response()
-        }
-        Ok(Err(err)) => {
-            let status = err.status_and_code().0.as_u16() as i64;
-            log_client_status(&app, client_id, "POST", "/api/v1/payments", status).await;
-            err.into_response()
-        }
-        Err(err) => {
-            log_client_status(&app, client_id, "POST", "/api/v1/payments", 500).await;
-            ApiError::internal(err).into_response()
-        }
-    };
-    with_v1_headers(response, sandbox)
+        .await?;
+    Ok((StatusCode::CREATED, Json(payment)))
 }
 
-pub(super) async fn post_v1_imaging_ingest(
+async fn post_v1_imaging_ingest(
     State(app): State<AppState>,
-    headers: HeaderMap,
-    body: Result<Json<V1IngestImageRequest>, JsonRejection>,
-) -> Response {
-    let client = match authenticate(&app, &headers, "POST", "/api/v1/imaging/ingest").await {
-        Ok(client) => client,
-        Err(response) => return *response,
-    };
-    let sandbox = client.sandbox;
-    let client_id = client.id.clone();
-    let Json(body) = match body {
-        Ok(parsed) => parsed,
-        Err(_) => {
-            log_client_status(&app, client_id, "POST", "/api/v1/imaging/ingest", 400).await;
-            return with_v1_headers(ApiError::MalformedBody.into_response(), sandbox);
-        }
-    };
-    if body.idempotency_key.trim().is_empty() {
-        log_client_status(&app, client_id, "POST", "/api/v1/imaging/ingest", 400).await;
-        return with_v1_headers(ApiError::EmptyIdempotencyKey.into_response(), sandbox);
-    }
-    let acquired_on = match body.acquired_on.as_deref() {
-        None => None,
-        Some(text) => match parse_date(text) {
-            Some(day) => Some(day),
-            None => {
-                log_client_status(&app, client_id, "POST", "/api/v1/imaging/ingest", 400).await;
-                return with_v1_headers(ApiError::InvalidDate.into_response(), sandbox);
-            }
-        },
-    };
-    let decoded = tokio::task::spawn_blocking(move || {
+    Extension(client): Extension<AuthenticatedApiClient>,
+    StrictJson(body): StrictJson<V1IngestImageRequest>,
+) -> Result<(StatusCode, Json<V1IngestedImagePayload>), ApiError> {
+    require_idempotency_key(&body.idempotency_key)?;
+    let acquired_on = body
+        .acquired_on
+        .as_deref()
+        .map(|text| parse_date(text).ok_or(ApiError::InvalidDate))
+        .transpose()?;
+    let (body, bytes, hash) = tokio::task::spawn_blocking(move || {
         let bytes = decode_base64(&body.content_base64);
         let hash = payload_hash(&body);
         (body, bytes, hash)
     })
-    .await;
-    let (body, bytes, hash) = match decoded {
-        Ok((body, Some(bytes), Ok(hash))) => (body, bytes, hash),
-        Ok((_, None, _)) => {
-            log_client_status(&app, client_id, "POST", "/api/v1/imaging/ingest", 400).await;
-            return with_v1_headers(ApiError::MalformedBody.into_response(), sandbox);
-        }
-        Ok((_, Some(_), Err(err))) => {
-            log_client_status(&app, client_id, "POST", "/api/v1/imaging/ingest", 500).await;
-            return with_v1_headers(err.into_response(), sandbox);
-        }
-        Err(err) => {
-            log_client_status(&app, client_id, "POST", "/api/v1/imaging/ingest", 500).await;
-            return with_v1_headers(ApiError::internal(err).into_response(), sandbox);
-        }
-    };
+    .await
+    .map_err(ApiError::internal)?;
+    let bytes = bytes.ok_or(ApiError::MalformedBody)?;
+    let hash = hash?;
     let mut teeth = body.teeth;
     if let Some(tooth) = body.tooth
         && !teeth.contains(&tooth)
@@ -418,83 +339,48 @@ pub(super) async fn post_v1_imaging_ingest(
         let meta = std::sync::Arc::clone(&meta);
         let idempotency_key = idempotency_key.clone();
         let hash = hash.clone();
-        app.store
-            .call(move |db| {
-                prakari::documents::prepare_v1_image_ingest(
-                    db,
-                    &client,
-                    &idempotency_key,
-                    &hash,
-                    &meta,
-                    bytes_empty,
-                )
-                .map_err(v1_write_failure)
-            })
-            .await
+        app.run_call(move |db| {
+            prakari::documents::prepare_v1_image_ingest(
+                db,
+                &client,
+                &idempotency_key,
+                &hash,
+                &meta,
+                bytes_empty,
+            )
+            .map_err(v1_write_failure)
+        })
+        .await?
     };
     let commit = match plan {
-        Ok(Ok(prakari::documents::V1ImageIngestPlan::Replayed(ingested))) => {
-            log_client_status(&app, client_id, "POST", "/api/v1/imaging/ingest", 201).await;
-            return with_v1_headers(
-                (
-                    StatusCode::CREATED,
-                    Json(V1IngestedImagePayload::from(ingested)),
-                )
-                    .into_response(),
-                sandbox,
-            );
+        prakari::documents::V1ImageIngestPlan::Replayed(ingested) => {
+            return Ok((
+                StatusCode::CREATED,
+                Json(V1IngestedImagePayload::from(ingested)),
+            ));
         }
-        Ok(Ok(prakari::documents::V1ImageIngestPlan::Refused(refused))) => refused,
-        Ok(Ok(prakari::documents::V1ImageIngestPlan::Write(prepared))) => {
-            match tokio::task::spawn_blocking(move || prepared.write_and_hash(&bytes)).await {
-                Ok(staged_or_refused) => staged_or_refused,
-                Err(err) => {
-                    log_client_status(&app, client_id, "POST", "/api/v1/imaging/ingest", 500).await;
-                    return with_v1_headers(ApiError::internal(err).into_response(), sandbox);
-                }
-            }
-        }
-        Ok(Err(err)) => {
-            let status = err.status_and_code().0.as_u16() as i64;
-            log_client_status(&app, client_id, "POST", "/api/v1/imaging/ingest", status).await;
-            return with_v1_headers(err.into_response(), sandbox);
-        }
-        Err(err) => {
-            log_client_status(&app, client_id, "POST", "/api/v1/imaging/ingest", 500).await;
-            return with_v1_headers(ApiError::internal(err).into_response(), sandbox);
+        prakari::documents::V1ImageIngestPlan::Refused(refused) => refused,
+        prakari::documents::V1ImageIngestPlan::Write(prepared) => {
+            tokio::task::spawn_blocking(move || prepared.write_and_hash(&bytes))
+                .await
+                .map_err(ApiError::internal)?
         }
     };
-    let outcome = app
-        .store
-        .call(move |db| {
+    let ingested = app
+        .run_call(move |db| {
             prakari::documents::commit_v1_image_ingest(db, &client, commit, &hash, &meta)
                 .map(V1IngestedImagePayload::from)
                 .map_err(v1_write_failure)
         })
-        .await;
-    let response = match outcome {
-        Ok(Ok(ingested)) => {
-            log_client_status(&app, client_id, "POST", "/api/v1/imaging/ingest", 201).await;
-            (StatusCode::CREATED, Json(ingested)).into_response()
-        }
-        Ok(Err(err)) => {
-            let status = err.status_and_code().0.as_u16() as i64;
-            log_client_status(&app, client_id, "POST", "/api/v1/imaging/ingest", status).await;
-            err.into_response()
-        }
-        Err(err) => {
-            log_client_status(&app, client_id, "POST", "/api/v1/imaging/ingest", 500).await;
-            ApiError::internal(err).into_response()
-        }
-    };
-    with_v1_headers(response, sandbox)
+        .await?;
+    Ok((StatusCode::CREATED, Json(ingested)))
 }
 
 async fn authenticate(
     app: &AppState,
     headers: &HeaderMap,
-    method: &'static str,
-    path: &'static str,
+    method: &str,
+    path: &str,
 ) -> Result<AuthenticatedApiClient, Box<Response>> {
     let Some(token) = bearer_token(headers).map(str::to_owned) else {
         return Err(Box::new(with_v1_headers(
@@ -502,9 +388,11 @@ async fn authenticate(
             false,
         )));
     };
+    let method = method.to_string();
+    let path = path.to_string();
     let result = app
         .store
-        .call(move |db| api_clients::authenticate_api_client(db, &token, method, path))
+        .call(move |db| api_clients::authenticate_api_client(db, &token, &method, &path))
         .await
         .map_err(|err| {
             Box::new(with_v1_headers(
@@ -543,14 +431,14 @@ async fn authenticate(
 async fn log_client_status(
     app: &AppState,
     client_id: String,
-    method: &'static str,
-    path: &'static str,
+    method: String,
+    path: String,
     status: i64,
 ) {
     let _ = app
         .store
         .call(move |db| {
-            api_clients::record_api_client_log(db, &client_id, method, path, status, false)
+            api_clients::record_api_client_log(db, &client_id, &method, &path, status, false)
         })
         .await;
 }
@@ -586,17 +474,7 @@ fn v1_op_failure(failure: ApiClientOpError) -> ApiError {
 }
 
 fn v1_write_failure(failure: CommandError) -> ApiError {
-    match failure {
-        CommandError::SystemUser | CommandError::UnknownUser | CommandError::Deactivated => {
-            ApiError::Unauthenticated
-        }
-        CommandError::Forbidden { .. } => ApiError::Forbidden,
-        CommandError::IdempotencyKeyReused { .. } => ApiError::Conflict("idempotency_key_reused"),
-        CommandError::OfflineClockSkewExceeded {
-            office_pc_id,
-            skew_ms,
-            limit_ms,
-        } => ApiError::offline_clock_skew_exceeded(office_pc_id, skew_ms, limit_ms),
+    map_common_command_error(failure, IdempotencyMapping::Conflict, |other| match other {
         CommandError::Booking(BookingError::ResourceAlreadyReserved { .. }) => {
             ApiError::Conflict("slot_conflict")
         }
@@ -650,7 +528,7 @@ fn v1_write_failure(failure: CommandError) -> ApiError {
             ImagingBridgeError::Database(err) => ApiError::internal(err),
         },
         other => ApiError::internal(other),
-    }
+    })
 }
 
 fn decode_base64(input: &str) -> Option<Vec<u8>> {

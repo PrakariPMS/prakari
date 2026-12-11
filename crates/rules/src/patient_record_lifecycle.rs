@@ -6,33 +6,16 @@ pub const MERGED_RECORD_STATE: &str = "merged";
 
 pub const MERGE_EVENT: &str = "merge";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum PatientRecordState {
-    Active,
-    EnteredInError,
-    Merged,
+closed_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub enum PatientRecordState {
+        Active => ACTIVE_RECORD_STATE,
+        EnteredInError => ENTERED_IN_ERROR_RECORD_STATE,
+        Merged => MERGED_RECORD_STATE,
+    }
 }
 
 impl PatientRecordState {
-    pub const ALL: [PatientRecordState; 3] = [Self::Active, Self::EnteredInError, Self::Merged];
-
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Active => ACTIVE_RECORD_STATE,
-            Self::EnteredInError => ENTERED_IN_ERROR_RECORD_STATE,
-            Self::Merged => MERGED_RECORD_STATE,
-        }
-    }
-
-    pub fn parse(stored: &str) -> Option<Self> {
-        match stored {
-            ACTIVE_RECORD_STATE => Some(Self::Active),
-            ENTERED_IN_ERROR_RECORD_STATE => Some(Self::EnteredInError),
-            MERGED_RECORD_STATE => Some(Self::Merged),
-            _ => None,
-        }
-    }
-
     pub const fn is_active(self) -> bool {
         match self {
             Self::Active => true,
@@ -48,33 +31,14 @@ impl PatientRecordState {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum PatientRecordEvent {
-    Merge,
-}
-
-impl PatientRecordEvent {
-    pub const ALL: [PatientRecordEvent; 1] = [Self::Merge];
-
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Merge => MERGE_EVENT,
-        }
+closed_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub enum PatientRecordEvent {
+        Merge => MERGE_EVENT,
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum PatientRecordAction {
-    Merge,
-}
-
-impl PatientRecordAction {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Merge => MERGE_EVENT,
-        }
-    }
-}
+pub type PatientRecordAction = PatientRecordEvent;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PatientMergeCtx {
@@ -82,28 +46,16 @@ pub struct PatientMergeCtx {
     pub target_state: PatientRecordState,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PatientRecordRefusal {
-    CannotMergeIntoSelf,
-    SourceAlreadyMerged,
-    SourceNotActive,
-    TargetAlreadyMerged,
-    TargetNotActive,
-}
-
-impl core::fmt::Display for PatientRecordRefusal {
-    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        formatter.write_str(match self {
-            Self::CannotMergeIntoSelf => "cannot merge a patient into itself",
-            Self::SourceAlreadyMerged => "source patient is already merged",
-            Self::SourceNotActive => "source patient is not active",
-            Self::TargetAlreadyMerged => "target patient is already merged",
-            Self::TargetNotActive => "target patient is not active",
-        })
+closed_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum PatientRecordRefusal: error {
+        CannotMergeIntoSelf => "cannot merge a patient into itself",
+        SourceAlreadyMerged => "source patient is already merged",
+        SourceNotActive => "source patient is not active",
+        TargetAlreadyMerged => "target patient is already merged",
+        TargetNotActive => "target patient is not active",
     }
 }
-
-impl core::error::Error for PatientRecordRefusal {}
 
 pub fn transition(
     source_state: PatientRecordState,

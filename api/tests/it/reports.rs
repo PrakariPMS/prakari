@@ -2,8 +2,8 @@ use api::app::{AppState, Mode, router};
 use api::startup;
 use api::store::Store;
 use axum::Router;
-use axum::body::{Body, to_bytes};
-use axum::http::{HeaderMap, Method, Request, StatusCode, header};
+use axum::body::Body;
+use axum::http::{Method, Request, StatusCode};
 use chrono::{Datelike, Days, Months, NaiveDate};
 use prakari::charges;
 use prakari::clinical::{self, AnatomicalTargetInput, CompletedProcedure};
@@ -12,7 +12,8 @@ use prakari::dates::date_text;
 use prakari::demo::{DEMO_BILLING_USER_ID, DEMO_MANAGER_USER_ID, DEMO_OFFICE_ID, EVERY_WEEKDAY};
 use prakari::local_time;
 use serde_json::{Value, json};
-use tower::ServiceExt;
+
+use crate::common::{self, Reply};
 
 const PRODUCTION_READER: &str = "01JD00000000000000000R0001";
 const FINANCIAL_READER: &str = "01JD00000000000000000R0002";
@@ -32,26 +33,6 @@ const EVERYTHING: &str = "from=2000-01-01&to=2099-12-31";
 const AUDIT_READER: &str = "01JD00000000000000000R0006";
 const DEMO_OWNER_USER: &str = "01JD0000000000000000000013";
 
-struct Reply {
-    status: StatusCode,
-    headers: HeaderMap,
-    body: Vec<u8>,
-}
-
-impl Reply {
-    fn json(&self) -> Value {
-        serde_json::from_slice(&self.body).unwrap()
-    }
-
-    fn text(&self) -> String {
-        String::from_utf8(self.body.clone()).unwrap()
-    }
-
-    fn header(&self, name: &str) -> Option<&str> {
-        self.headers.get(name).and_then(|value| value.to_str().ok())
-    }
-}
-
 struct World {
     app: Router,
     store: Store,
@@ -64,31 +45,8 @@ impl World {
         World { app, store }
     }
 
-    async fn send(&self, request: Request<Body>) -> (Reply, Option<String>) {
-        let response = self.app.clone().oneshot(request).await.unwrap();
-        let status = response.status();
-        let headers = response.headers().clone();
-        let cookie = headers.get(header::SET_COOKIE).map(|value| {
-            value
-                .to_str()
-                .unwrap()
-                .split(';')
-                .next()
-                .unwrap()
-                .to_string()
-        });
-        let body = to_bytes(response.into_body(), usize::MAX)
-            .await
-            .unwrap()
-            .to_vec();
-        (
-            Reply {
-                status,
-                headers,
-                body,
-            },
-            cookie,
-        )
+    async fn send(&self, request: Request<Body>) -> Reply {
+        common::send(&self.app, request).await
     }
 
     async fn user_with(&self, user_id: &'static str, permission: &'static str) -> String {
@@ -119,27 +77,11 @@ impl World {
             })
             .await
             .unwrap();
-        let request = Request::builder()
-            .method(Method::POST)
-            .uri("/api/session")
-            .header(header::CONTENT_TYPE, "application/json")
-            .body(Body::from(json!({ "user_id": user_id }).to_string()))
-            .unwrap();
-        let (reply, cookie) = self.send(request).await;
-        assert_eq!(reply.status, StatusCode::OK);
-        cookie.unwrap()
+        self.sign_in(user_id).await
     }
 
     async fn sign_in(&self, user_id: &str) -> String {
-        let request = Request::builder()
-            .method(Method::POST)
-            .uri("/api/session")
-            .header(header::CONTENT_TYPE, "application/json")
-            .body(Body::from(json!({ "user_id": user_id }).to_string()))
-            .unwrap();
-        let (reply, cookie) = self.send(request).await;
-        assert_eq!(reply.status, StatusCode::OK);
-        cookie.unwrap()
+        common::sign_in(&self.app, user_id).await
     }
 
     async fn audit_rows(&self) -> i64 {
@@ -167,13 +109,7 @@ impl World {
     }
 
     async fn get(&self, path: &str, cookie: &str) -> Reply {
-        let request = Request::builder()
-            .method(Method::GET)
-            .uri(path)
-            .header(header::COOKIE, cookie)
-            .body(Body::empty())
-            .unwrap();
-        self.send(request).await.0
+        common::send_get(&self.app, path, Some(cookie)).await
     }
 }
 
@@ -574,7 +510,7 @@ async fn a_report_needs_a_session() {
         .uri("/api/reports")
         .body(Body::empty())
         .unwrap();
-    assert_eq!(world.send(request).await.0.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(world.send(request).await.status, StatusCode::UNAUTHORIZED);
 }
 
 #[tokio::test]

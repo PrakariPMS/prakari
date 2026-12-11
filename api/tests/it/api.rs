@@ -24,73 +24,16 @@ use prakari::schedule::{self, NewAppointment, ResourceSegment};
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
+use crate::common::{
+    Reply, delete, get, post_json, send, sign_in as sign_in_user, sign_in_request,
+};
 const MIN_APPOINTMENTS_TODAY: usize = 12;
 const MIN_TOKEN_LENGTH: usize = 32;
 const UNKNOWN_USER: &str = "01JD0000000000000000009999";
 const UNKNOWN_OFFICE: &str = "01JD0000000000000000009998";
 const TECHNICIAN: &str = "01JD0000000000000000009997";
 
-struct Reply {
-    status: StatusCode,
-    set_cookie: Option<String>,
-    body: Vec<u8>,
-}
-
-impl Reply {
-    fn json(&self) -> Value {
-        serde_json::from_slice(&self.body).unwrap()
-    }
-
-    fn text(&self) -> String {
-        String::from_utf8(self.body.clone()).unwrap()
-    }
-
-    fn session_pair(&self) -> String {
-        let cookie = self.set_cookie.as_deref().unwrap();
-        cookie.split(';').next().unwrap().to_string()
-    }
-}
-
-async fn send(app: &Router, request: Request<Body>) -> Reply {
-    let response = app.clone().oneshot(request).await.unwrap();
-    let status = response.status();
-    let set_cookie = response
-        .headers()
-        .get(header::SET_COOKIE)
-        .map(|value| value.to_str().unwrap().to_string());
-    let body = to_bytes(response.into_body(), usize::MAX)
-        .await
-        .unwrap()
-        .to_vec();
-    Reply {
-        status,
-        set_cookie,
-        body,
-    }
-}
-
-fn get(path: &str, cookie: Option<&str>) -> Request<Body> {
-    let mut builder = Request::builder().method(Method::GET).uri(path);
-    if let Some(cookie) = cookie {
-        builder = builder.header(header::COOKIE, cookie);
-    }
-    builder.body(Body::empty()).unwrap()
-}
-
-fn sign_in_request(user_id: &str) -> Request<Body> {
-    Request::builder()
-        .method(Method::POST)
-        .uri("/api/session")
-        .header(header::CONTENT_TYPE, "application/json")
-        .body(Body::from(json!({ "user_id": user_id }).to_string()))
-        .unwrap()
-}
-
 fn post(path: &str, cookie: Option<&str>) -> Request<Body> {
-    post_json(path, cookie, Value::Null)
-}
-
-fn post_json(path: &str, cookie: Option<&str>, body: Value) -> Request<Body> {
     let mut builder = Request::builder()
         .method(Method::POST)
         .uri(path)
@@ -98,21 +41,11 @@ fn post_json(path: &str, cookie: Option<&str>, body: Value) -> Request<Body> {
     if let Some(cookie) = cookie {
         builder = builder.header(header::COOKIE, cookie);
     }
-    let payload = if body.is_null() {
-        String::new()
-    } else {
-        body.to_string()
-    };
-    builder.body(Body::from(payload)).unwrap()
+    builder.body(Body::empty()).unwrap()
 }
 
 fn delete_session(cookie: &str) -> Request<Body> {
-    Request::builder()
-        .method(Method::DELETE)
-        .uri("/api/session")
-        .header(header::COOKIE, cookie)
-        .body(Body::empty())
-        .unwrap()
+    delete("/api/session", Some(cookie))
 }
 
 fn demo_app() -> (Router, Store) {
@@ -2330,7 +2263,7 @@ fn the_only_custom_extractors_under_api_src_are_params_and_authenticated() {
     implemented.sort_unstable();
     assert_eq!(
         implemented,
-        ["Authenticated<REPORT>", "Params<T>"],
+        ["Authenticated<REPORT>", "Params<T>", "StrictJson<T>"],
         "a new extractor can read the query where the scan cannot see it: read the query through Params, or teach the scan about the new extractor"
     );
 }
@@ -2408,18 +2341,7 @@ fn get_routes() -> Vec<GetRoute> {
 }
 
 fn listed_query_routes() -> BTreeSet<String> {
-    let list = APP_SOURCE
-        .split("ROUTES_WITH_QUERY_STRUCT: [&str;")
-        .nth(1)
-        .unwrap()
-        .split("];")
-        .next()
-        .unwrap();
-    list.split('"')
-        .skip(1)
-        .step_by(2)
-        .map(String::from)
-        .collect()
+    super::router_source::declared_query_routes()
 }
 
 fn tested_query_templates(ids: &DemoIds) -> BTreeSet<String> {
@@ -2451,7 +2373,7 @@ async fn the_get_routes_that_read_a_query_are_the_ones_the_layer_lets_through_an
         .map(|route| route.template)
         .collect();
     let lists = [
-        ("ROUTES_WITH_QUERY_STRUCT", listed_query_routes()),
+        ("declared .query_route(...) calls", listed_query_routes()),
         ("query_routes() in api.rs", tested_query_templates(&ids)),
     ];
     for (name, list) in lists {
@@ -2720,12 +2642,6 @@ async fn birth_on_chart(store: &Store, chart_id: String) -> String {
         })
         .await
         .unwrap()
-}
-
-async fn sign_in_user(app: &Router, user_id: &str) -> String {
-    let reply = send(app, sign_in_request(user_id)).await;
-    assert_eq!(reply.status, StatusCode::OK);
-    reply.session_pair()
 }
 
 fn insert_user(db: &Db, user_id: &str, name: &str) {
@@ -3120,4 +3036,287 @@ async fn booking_history_route_returns_iso_dates_and_hygienist_name_or_nulls_and
     )
     .await;
     assert_eq!(denied.status, StatusCode::FORBIDDEN);
+}
+
+#[test]
+fn openapi_spec_covers_every_v1_route_and_error_mapper_status() {
+    let spec: Value = serde_json::from_str(include_str!("../../../docs/api/v1/openapi.json"))
+        .expect("docs/api/v1/openapi.json must be valid JSON");
+    let paths = spec["paths"]
+        .as_object()
+        .expect("openapi.json must define paths");
+
+    let mut documented_ops = BTreeSet::new();
+    for (path, item) in paths {
+        for (method, _) in item.as_object().expect("path item must be an object") {
+            documented_ops.insert((method.to_ascii_uppercase(), path.clone()));
+        }
+    }
+
+    let router = super::router_source::composed_router();
+    let mut mounted_v1_ops = BTreeSet::new();
+    for chunk in router.split(".route(").skip(1) {
+        let Some(path) = chunk
+            .trim_start()
+            .strip_prefix('"')
+            .and_then(|rest| rest.split('"').next())
+        else {
+            continue;
+        };
+        let Some(v1_path) = path.strip_prefix("/v1") else {
+            continue;
+        };
+        let after_path = &chunk[chunk.find('"').unwrap() + path.len() + 2..];
+        let end = after_path
+            .find("\n        .route(")
+            .unwrap_or(after_path.len());
+        let handlers = &after_path[..end];
+        for (method, marker) in [
+            ("GET", "get("),
+            ("POST", "post("),
+            ("PUT", "put("),
+            ("DELETE", "delete("),
+            ("PATCH", "patch("),
+        ] {
+            if handlers.contains(marker) {
+                mounted_v1_ops.insert((method.to_string(), v1_path.to_string()));
+            }
+        }
+    }
+
+    assert_eq!(
+        documented_ops, mounted_v1_ops,
+        "docs/api/v1/openapi.json paths/methods drifted from mounted /api/v1/* routes"
+    );
+
+    let v1_source = include_str!("../../src/app/v1.rs");
+    let op_failure_body = v1_source
+        .split_once("fn v1_op_failure(")
+        .unwrap()
+        .1
+        .split_once("\n}")
+        .unwrap()
+        .0;
+    let write_failure_body = v1_source
+        .split_once("fn v1_write_failure(")
+        .unwrap()
+        .1
+        .split_once("\n}")
+        .unwrap()
+        .0;
+
+    let mapper_statuses = |body: &str| -> BTreeSet<&'static str> {
+        let mut codes = BTreeSet::new();
+        if body.contains("ApiError::InvalidDate") || body.contains("ApiError::MalformedBody") {
+            codes.insert("400");
+        }
+        if body.contains("ApiError::Unauthenticated") || body.contains("map_common_command_error") {
+            codes.insert("401");
+        }
+        if body.contains("ApiError::Forbidden") || body.contains("map_common_command_error") {
+            codes.insert("403");
+        }
+        if body.contains("ApiError::UnknownResource(") || body.contains("document_refusal") {
+            codes.insert("404");
+        }
+        if body.contains("ApiError::Conflict(")
+            || body.contains("refusal(")
+            || body.contains("IdempotencyMapping::Conflict")
+        {
+            codes.insert("409");
+        }
+        codes
+    };
+
+    let op_statuses = mapper_statuses(op_failure_body);
+    let write_statuses = mapper_statuses(write_failure_body);
+
+    for (method, path) in &mounted_v1_ops {
+        let op = &paths[path][&method.to_ascii_lowercase()];
+        let responses = op["responses"]
+            .as_object()
+            .unwrap_or_else(|| panic!("{method} {path} missing responses"));
+        let mut required: BTreeSet<&str> = BTreeSet::new();
+        if method == "GET" {
+            required.insert("200");
+            required.insert("400");
+        } else {
+            required.insert("201");
+            required.insert("400");
+        }
+        if path != "/openapi.json" {
+            required.insert("401");
+            required.insert("429");
+        }
+        if path == "/production" || path == "/appointments" && method == "GET" {
+            required.extend(&op_statuses);
+        }
+        if path == "/integrations" {
+            required.insert("403");
+        }
+        if method == "POST" {
+            required.extend(&write_statuses);
+        }
+        for code in required {
+            assert!(
+                responses.contains_key(code),
+                "docs/api/v1/openapi.json {method} {path} is missing response status {code}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn openapi_spec_documents_live_400_and_404_responses_from_v1_endpoints() {
+    let (app, store, _cookie, _share) = signed_in_manager_app().await;
+    let today = store
+        .call(|db| prakari::local_time::local_today(db, DEMO_OFFICE_ID).unwrap())
+        .await
+        .unwrap();
+    let v1_token = store
+        .call(|db| {
+            let owner = prakari::users::owner_user_id(db).unwrap().unwrap();
+            let req = prakari::commands::CommandRequest {
+                user_id: &owner,
+                idempotency_key: "openapi-live-probe-client",
+                request_hash: "openapi-live-probe-hash",
+            };
+            let input = prakari::api_clients::NewApiClient {
+                name: "OpenAPI Live Probe",
+                office_id: None,
+                acting_user_id: None,
+                scopes: &[
+                    "report.production",
+                    "schedule.view",
+                    "schedule.book",
+                    "money.receive",
+                    "chart.record",
+                    "setup.office",
+                ],
+                rate_limit_per_minute: Some(120),
+                sandbox: false,
+            };
+            prakari::api_clients::create_api_client(db, &req, &input)
+                .unwrap()
+                .token
+                .unwrap()
+        })
+        .await
+        .unwrap();
+
+    let spec: Value = serde_json::from_str(include_str!("../../../docs/api/v1/openapi.json"))
+        .expect("docs/api/v1/openapi.json must be valid JSON");
+    let assert_documented = |method: &str, v1_path: &str, status: StatusCode| {
+        let code = status.as_u16().to_string();
+        assert!(
+            spec["paths"][v1_path][method.to_ascii_lowercase()]["responses"]
+                .as_object()
+                .is_some_and(|map| map.contains_key(&code)),
+            "live {method} /api/v1{v1_path} returned {code}, which is not documented in openapi.json"
+        );
+    };
+
+    let bearer = format!("Bearer {v1_token}");
+    let get_probe = |uri: String, authed: bool| {
+        let mut builder = Request::builder().method(Method::GET).uri(uri);
+        if authed {
+            builder = builder.header(header::AUTHORIZATION, &bearer);
+        }
+        builder.body(Body::empty()).unwrap()
+    };
+    let post_probe = |uri: &str, body: &str| {
+        Request::builder()
+            .method(Method::POST)
+            .uri(uri)
+            .header(header::AUTHORIZATION, &bearer)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap()
+    };
+
+    for (v1_path, uri, authed, expected) in [
+        (
+            "/openapi.json",
+            "/api/v1/openapi.json?x=1".to_string(),
+            false,
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "/sandbox/status",
+            "/api/v1/sandbox/status?x=1".to_string(),
+            true,
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "/integrations",
+            "/api/v1/integrations?x=1".to_string(),
+            true,
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "/production",
+            format!("/api/v1/production?from={today}&to={today}&office_id=no-such-office"),
+            true,
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            "/appointments",
+            format!("/api/v1/appointments?from={today}&to={today}&office_id=no-such-office"),
+            true,
+            StatusCode::NOT_FOUND,
+        ),
+    ] {
+        let reply = send(&app, get_probe(uri, authed)).await;
+        assert_eq!(reply.status, expected, "GET {v1_path}");
+        assert_documented("GET", v1_path, reply.status);
+    }
+
+    for (v1_path, uri, bad_body, not_found_body) in [
+        (
+            "/appointments",
+            "/api/v1/appointments",
+            "{}",
+            json!({
+                "idempotency_key": "probe-appt-404",
+                "office_id": DEMO_OFFICE_ID,
+                "patient_id": "no-such-patient",
+                "starts_local": format!("{today}T09:00:00"),
+                "ends_local": format!("{today}T09:30:00"),
+            })
+            .to_string(),
+        ),
+        (
+            "/payments",
+            "/api/v1/payments",
+            "{}",
+            json!({
+                "idempotency_key": "probe-pay-404",
+                "patient_id": "no-such-patient",
+                "tender": "cash",
+                "amount_cents": 1000,
+            })
+            .to_string(),
+        ),
+        (
+            "/imaging/ingest",
+            "/api/v1/imaging/ingest",
+            "{}",
+            json!({
+                "idempotency_key": "probe-img-404",
+                "patient_id": "no-such-patient",
+                "kind": "radiograph",
+                "file_name": "bw.png",
+                "content_base64": "AQID",
+            })
+            .to_string(),
+        ),
+    ] {
+        let bad = send(&app, post_probe(uri, bad_body)).await;
+        assert_eq!(bad.status, StatusCode::BAD_REQUEST, "POST {v1_path} 400");
+        assert_documented("POST", v1_path, bad.status);
+
+        let missing = send(&app, post_probe(uri, &not_found_body)).await;
+        assert_eq!(missing.status, StatusCode::NOT_FOUND, "POST {v1_path} 404");
+        assert_documented("POST", v1_path, missing.status);
+    }
 }

@@ -1,24 +1,59 @@
 use axum::Json;
 use axum::extract::{Path, State};
+use axum::routing::get;
 use prakari::chart_state::{self, PlanView, SelectedPlan};
 use prakari::chart_summary;
-use prakari::commands::Reader;
 use prakari::dates::parse_date;
 use prakari::estimates;
-use prakari::history::{self};
-use prakari::notes::{self};
+use prakari::history;
+use prakari::notes;
 use prakari::plans;
 use prakari::procedure_codes;
 use prakari::staging_evidence;
 use serde::Deserialize;
 
-use super::{ApiError, AppState, Authenticated, OfficeQuery, Params, chart_read_failure, nonempty};
+use super::{
+    ApiError, ApiRoutes, AppState, Authenticated, OfficeQuery, Params, chart_read_failure, nonempty,
+};
 use crate::payload::StagingEvidencePayload;
 use crate::payload::{
     self, ChartEntryPayload, ChartHeaderPayload, ChartNotePayload, ChartStatePayload,
     ChartStopPayload, MedicalHistoryPayload, OpenPlannedItemPayload, PlanVersionPayload,
     ProcedureCodeCatalogPayload,
 };
+
+pub(super) fn routes() -> ApiRoutes {
+    ApiRoutes::new()
+        .query_route("/charts/{chart_id}/state", get(read_chart_state))
+        .route("/charts/{chart_id}/header", get(read_chart_header))
+        .query_route("/charts/{chart_id}/summary", get(read_chart_summary))
+        .query_route("/charts/{chart_id}/estimate", get(read_chart_estimate))
+        .route("/charts/{chart_id}/history", get(read_medical_history))
+        .route("/charts/{chart_id}/notes", get(read_chart_notes))
+        .route("/charts/{chart_id}/plan-version", get(read_plan_version))
+        .route(
+            "/charts/{chart_id}/perio/staging-evidence",
+            get(read_staging_evidence),
+        )
+        .route("/charts/{chart_id}/entries", get(read_chart_entries))
+        .route(
+            "/charts/{chart_id}/procedure-codes",
+            get(read_chart_procedure_codes),
+        )
+        .route(
+            "/charts/{chart_id}/planned-items",
+            get(read_chart_planned_items),
+        )
+        .query_route(
+            "/charts/{chart_id}/bookable-plan-items",
+            get(read_bookable_plan_items),
+        )
+        .query_route(
+            "/charts/{chart_id}/booking-history",
+            get(read_booking_history),
+        )
+        .route("/charts/{chart_id}/stops", get(read_chart_stops))
+}
 
 #[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields)]
@@ -53,7 +88,7 @@ fn selected_plan<'a>(
     }
 }
 
-pub(super) async fn read_chart_state(
+async fn read_chart_state(
     State(app): State<AppState>,
     Path(chart_id): Path<String>,
     caller: Authenticated,
@@ -65,42 +100,34 @@ pub(super) async fn read_chart_state(
         .map(|text| parse_date(text).ok_or(ApiError::InvalidDate))
         .transpose()?;
     let state = app
-        .store
-        .call(move |db| {
-            let reader = Reader {
-                user_id: &caller.user_id,
-            };
+        .run_read(caller, move |db, reader| {
             let selected =
                 selected_plan(query.plan_version_id.as_deref(), query.plan_view.as_deref())?;
             let state = match requested {
-                Some(day) => chart_state::chart_state(db, &reader, &chart_id, day, selected),
-                None => chart_state::chart_state_on_building_day(db, &reader, &chart_id, selected),
+                Some(day) => chart_state::chart_state(db, reader, &chart_id, day, selected),
+                None => chart_state::chart_state_on_building_day(db, reader, &chart_id, selected),
             };
             state
                 .map(ChartStatePayload::from)
                 .map_err(chart_read_failure)
         })
-        .await
-        .map_err(ApiError::internal)??;
+        .await?;
     Ok(Json(state))
 }
 
-pub(super) async fn read_chart_header(
+async fn read_chart_header(
     State(app): State<AppState>,
     Path(chart_id): Path<String>,
     caller: Authenticated,
 ) -> Result<Json<ChartHeaderPayload>, ApiError> {
     let header = app
-        .store
-        .call(move |db| {
-            let reader = Reader {
-                user_id: &caller.user_id,
-            };
-            history::chart_header(db, &reader, &chart_id).map_err(chart_read_failure)
+        .run_read(caller, move |db, reader| {
+            history::chart_header(db, reader, &chart_id)
+                .map(ChartHeaderPayload::from)
+                .map_err(chart_read_failure)
         })
-        .await
-        .map_err(ApiError::internal)??;
-    Ok(Json(ChartHeaderPayload::from(header)))
+        .await?;
+    Ok(Json(header))
 }
 
 #[derive(Deserialize, Default)]
@@ -121,7 +148,7 @@ fn deciding_ids(text: Option<&str>) -> Result<Vec<String>, ApiError> {
     Ok(ids)
 }
 
-pub(super) async fn read_chart_summary(
+async fn read_chart_summary(
     State(app): State<AppState>,
     Path(chart_id): Path<String>,
     caller: Authenticated,
@@ -129,18 +156,14 @@ pub(super) async fn read_chart_summary(
 ) -> Result<Json<payload::ChartSummaryPayload>, ApiError> {
     let deciding = deciding_ids(query.deciding.as_deref())?;
     let summary = app
-        .store
-        .call(move |db| {
-            let reader = Reader {
-                user_id: &caller.user_id,
-            };
+        .run_read(caller, move |db, reader| {
             let deciding: Vec<&str> = deciding.iter().map(String::as_str).collect();
-            chart_summary::chart_summary_deciding(db, &reader, &chart_id, &deciding)
+            chart_summary::chart_summary_deciding(db, reader, &chart_id, &deciding)
+                .map(payload::ChartSummaryPayload::from)
                 .map_err(chart_read_failure)
         })
-        .await
-        .map_err(ApiError::internal)??;
-    Ok(Json(payload::ChartSummaryPayload::from(summary)))
+        .await?;
+    Ok(Json(summary))
 }
 
 #[derive(Deserialize, Default)]
@@ -150,7 +173,7 @@ pub(super) struct ChartEstimateQuery {
     provider_id: Option<String>,
 }
 
-pub(super) async fn read_chart_estimate(
+async fn read_chart_estimate(
     State(app): State<AppState>,
     Path(chart_id): Path<String>,
     caller: Authenticated,
@@ -160,156 +183,117 @@ pub(super) async fn read_chart_estimate(
         return Err(ApiError::InvalidQuery);
     }
     let estimate = app
-        .store
-        .call(move |db| {
-            let reader = Reader {
-                user_id: &caller.user_id,
-            };
+        .run_read(caller, move |db, reader| {
             estimates::patient_estimate_for_provider(
                 db,
-                &reader,
+                reader,
                 &chart_id,
                 query.provider_id.as_deref(),
             )
+            .map(payload::ChartEstimatePayload::from)
             .map_err(chart_read_failure)
         })
-        .await
-        .map_err(ApiError::internal)??;
-    Ok(Json(payload::ChartEstimatePayload::from(estimate)))
+        .await?;
+    Ok(Json(estimate))
 }
 
-pub(super) async fn read_chart_notes(
+async fn read_chart_notes(
     State(app): State<AppState>,
     Path(chart_id): Path<String>,
     caller: Authenticated,
 ) -> Result<Json<Vec<ChartNotePayload>>, ApiError> {
     let chart_notes = app
-        .store
-        .call(move |db| {
-            let reader = Reader {
-                user_id: &caller.user_id,
-            };
-            notes::chart_notes(db, &reader, &chart_id).map_err(chart_read_failure)
+        .run_read(caller, move |db, reader| {
+            notes::chart_notes(db, reader, &chart_id)
+                .map(|rows| rows.into_iter().map(ChartNotePayload::from).collect())
+                .map_err(chart_read_failure)
         })
-        .await
-        .map_err(ApiError::internal)??;
-    Ok(Json(
-        chart_notes
-            .into_iter()
-            .map(ChartNotePayload::from)
-            .collect(),
-    ))
+        .await?;
+    Ok(Json(chart_notes))
 }
 
-pub(super) async fn read_medical_history(
+async fn read_medical_history(
     State(app): State<AppState>,
     Path(chart_id): Path<String>,
     caller: Authenticated,
 ) -> Result<Json<MedicalHistoryPayload>, ApiError> {
     let medical_history = app
-        .store
-        .call(move |db| {
-            let reader = Reader {
-                user_id: &caller.user_id,
-            };
-            history::medical_history(db, &reader, &chart_id).map_err(chart_read_failure)
+        .run_read(caller, move |db, reader| {
+            history::medical_history(db, reader, &chart_id)
+                .map(MedicalHistoryPayload::from)
+                .map_err(chart_read_failure)
         })
-        .await
-        .map_err(ApiError::internal)??;
-    Ok(Json(MedicalHistoryPayload::from(medical_history)))
+        .await?;
+    Ok(Json(medical_history))
 }
 
-pub(super) async fn read_plan_version(
+async fn read_plan_version(
     State(app): State<AppState>,
     Path(chart_id): Path<String>,
     caller: Authenticated,
 ) -> Result<Json<PlanVersionPayload>, ApiError> {
     let version_id = app
-        .store
-        .call(move |db| {
-            let reader = Reader {
-                user_id: &caller.user_id,
-            };
-            plans::latest_plan_version_id(db, &reader, &chart_id).map_err(chart_read_failure)
+        .run_read(caller, move |db, reader| {
+            plans::latest_plan_version_id(db, reader, &chart_id).map_err(chart_read_failure)
         })
-        .await
-        .map_err(ApiError::internal)??;
+        .await?;
     Ok(Json(PlanVersionPayload { version_id }))
 }
 
-pub(super) async fn read_staging_evidence(
+async fn read_staging_evidence(
     State(app): State<AppState>,
     Path(chart_id): Path<String>,
     caller: Authenticated,
 ) -> Result<Json<Option<StagingEvidencePayload>>, ApiError> {
     let evidence = app
-        .store
-        .call(move |db| {
-            let reader = Reader {
-                user_id: &caller.user_id,
-            };
-            staging_evidence::staging_evidence(db, &reader, &chart_id)
+        .run_read(caller, move |db, reader| {
+            staging_evidence::staging_evidence(db, reader, &chart_id)
                 .map(|evidence| evidence.map(StagingEvidencePayload::from))
                 .map_err(chart_read_failure)
         })
-        .await
-        .map_err(ApiError::internal)??;
+        .await?;
     Ok(Json(evidence))
 }
 
-pub(super) async fn read_chart_entries(
+async fn read_chart_entries(
     State(app): State<AppState>,
     Path(chart_id): Path<String>,
     caller: Authenticated,
 ) -> Result<Json<Vec<ChartEntryPayload>>, ApiError> {
     let entries = app
-        .store
-        .call(move |db| {
-            let reader = Reader {
-                user_id: &caller.user_id,
-            };
-            chart_state::chart_entries(db, &reader, &chart_id)
+        .run_read(caller, move |db, reader| {
+            chart_state::chart_entries(db, reader, &chart_id)
                 .map(|entries| entries.into_iter().map(ChartEntryPayload::from).collect())
                 .map_err(chart_read_failure)
         })
-        .await
-        .map_err(ApiError::internal)??;
+        .await?;
     Ok(Json(entries))
 }
 
-pub(super) async fn read_chart_procedure_codes(
+async fn read_chart_procedure_codes(
     State(app): State<AppState>,
     Path(chart_id): Path<String>,
     caller: Authenticated,
 ) -> Result<Json<ProcedureCodeCatalogPayload>, ApiError> {
     let catalog = app
-        .store
-        .call(move |db| {
-            let reader = Reader {
-                user_id: &caller.user_id,
-            };
-            procedure_codes::chart_procedure_codes(db, &reader, &chart_id)
+        .run_read(caller, move |db, reader| {
+            procedure_codes::chart_procedure_codes(db, reader, &chart_id)
                 .map(ProcedureCodeCatalogPayload::from)
                 .map_err(chart_read_failure)
         })
-        .await
-        .map_err(ApiError::internal)??;
+        .await?;
     Ok(Json(catalog))
 }
 
-pub(super) async fn read_bookable_plan_items(
+async fn read_bookable_plan_items(
     State(app): State<AppState>,
     Path(chart_id): Path<String>,
     caller: Authenticated,
     Params(query): Params<OfficeQuery>,
 ) -> Result<Json<Vec<payload::BookablePlanItemPayload>>, ApiError> {
     let items = app
-        .store
-        .call(move |db| {
-            let reader = Reader {
-                user_id: &caller.user_id,
-            };
-            chart_summary::bookable_plan_items(db, &reader, &chart_id, &query.office_id)
+        .run_read(caller, move |db, reader| {
+            chart_summary::bookable_plan_items(db, reader, &chart_id, &query.office_id)
                 .map(|items| {
                     items
                         .into_iter()
@@ -318,44 +302,34 @@ pub(super) async fn read_bookable_plan_items(
                 })
                 .map_err(chart_read_failure)
         })
-        .await
-        .map_err(ApiError::internal)??;
+        .await?;
     Ok(Json(items))
 }
 
-pub(super) async fn read_booking_history(
+async fn read_booking_history(
     State(app): State<AppState>,
     Path(chart_id): Path<String>,
     caller: Authenticated,
     Params(query): Params<OfficeQuery>,
 ) -> Result<Json<payload::BookingHistoryPayload>, ApiError> {
     let history = app
-        .store
-        .call(move |db| {
-            let reader = Reader {
-                user_id: &caller.user_id,
-            };
-            chart_summary::booking_history(db, &reader, &chart_id, &query.office_id)
+        .run_read(caller, move |db, reader| {
+            chart_summary::booking_history(db, reader, &chart_id, &query.office_id)
                 .map(payload::BookingHistoryPayload::from)
                 .map_err(chart_read_failure)
         })
-        .await
-        .map_err(ApiError::internal)??;
+        .await?;
     Ok(Json(history))
 }
 
-pub(super) async fn read_chart_planned_items(
+async fn read_chart_planned_items(
     State(app): State<AppState>,
     Path(chart_id): Path<String>,
     caller: Authenticated,
 ) -> Result<Json<Vec<OpenPlannedItemPayload>>, ApiError> {
     let items = app
-        .store
-        .call(move |db| {
-            let reader = Reader {
-                user_id: &caller.user_id,
-            };
-            plans::open_planned_items(db, &reader, &chart_id)
+        .run_read(caller, move |db, reader| {
+            plans::open_planned_items(db, reader, &chart_id)
                 .map(|items| {
                     items
                         .into_iter()
@@ -364,27 +338,21 @@ pub(super) async fn read_chart_planned_items(
                 })
                 .map_err(chart_read_failure)
         })
-        .await
-        .map_err(ApiError::internal)??;
+        .await?;
     Ok(Json(items))
 }
 
-pub(super) async fn read_chart_stops(
+async fn read_chart_stops(
     State(app): State<AppState>,
     Path(chart_id): Path<String>,
     caller: Authenticated,
 ) -> Result<Json<Vec<ChartStopPayload>>, ApiError> {
     let stops = app
-        .store
-        .call(move |db| {
-            let reader = Reader {
-                user_id: &caller.user_id,
-            };
-            chart_state::chart_stops(db, &reader, &chart_id)
+        .run_read(caller, move |db, reader| {
+            chart_state::chart_stops(db, reader, &chart_id)
                 .map(|stops| stops.into_iter().map(ChartStopPayload::from).collect())
                 .map_err(chart_read_failure)
         })
-        .await
-        .map_err(ApiError::internal)??;
+        .await?;
     Ok(Json(stops))
 }

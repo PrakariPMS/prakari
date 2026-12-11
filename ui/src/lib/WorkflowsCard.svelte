@@ -1,4 +1,5 @@
 <script lang="ts">
+  import OverlayCard from './OverlayCard.svelte';
   import type {
     GlobalAutomationStatusPayload,
     RulePackImportPreviewPayload,
@@ -111,33 +112,36 @@
   }
 </script>
 
-<div class="layer" data-testid="workflows-card" role="dialog" aria-label="Workflow automation">
-  <button class="scrim" type="button" aria-label="Close" onclick={onclose}></button>
-  <div class="panel">
-    <div class="head">
-      <div>
-        <h2>Workflow Automation</h2>
-        <p class="muted" data-testid="workflows-summary">
-          {rules.length} rule(s) · {runs.length} recent run(s) · {approvals.length} approval(s)
-          {#if globalStatus.global_paused}
-            · <strong>GLOBAL PAUSE ACTIVE</strong>
-          {/if}
-        </p>
-      </div>
-      <div class="head-controls">
-        <button
-          type="button"
-          class="btn"
-          data-testid="workflows-global-pause-btn"
-          disabled={busy}
-          onclick={() => ontoggleglobalpause(!globalStatus.global_paused)}
-        >
-          {globalStatus.global_paused ? 'Resume all automations' : 'Pause all automations'}
-        </button>
-        <button type="button" class="btn" disabled={busy} onclick={onrefresh}>Refresh</button>
-        <button class="close" type="button" aria-label="Close" onclick={onclose}>×</button>
-      </div>
-    </div>
+<OverlayCard
+  testid="workflows-card"
+  ariaLabel="Workflow automation"
+  width="1040px"
+  variant="centered"
+  layout="flush"
+  layerPadding="0"
+  {onclose}
+>
+  {#snippet heading()}
+    <h2>Workflow Automation</h2>
+    <p class="muted" data-testid="workflows-summary">
+      {rules.length} rule(s) · {runs.length} recent run(s) · {approvals.length} approval(s)
+      {#if globalStatus.global_paused}
+        · <strong>GLOBAL PAUSE ACTIVE</strong>
+      {/if}
+    </p>
+  {/snippet}
+  {#snippet headerActions()}
+    <button
+      type="button"
+      class="btn"
+      data-testid="workflows-global-pause-btn"
+      disabled={busy}
+      onclick={() => ontoggleglobalpause(!globalStatus.global_paused)}
+    >
+      {globalStatus.global_paused ? 'Resume all automations' : 'Pause all automations'}
+    </button>
+    <button type="button" class="btn" disabled={busy} onclick={onrefresh}>Refresh</button>
+  {/snippet}
 
     <div class="tabs" role="tablist">
       <button
@@ -423,62 +427,9 @@
         </div>
       {/if}
     </div>
-  </div>
-</div>
+</OverlayCard>
 
 <style>
-  .layer {
-    position: fixed;
-    inset: 0;
-    z-index: 40;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-  }
-  .scrim {
-    position: absolute;
-    inset: 0;
-    border: 0;
-    background: color-mix(in srgb, var(--ink) 35%, transparent);
-  }
-  .panel {
-    position: relative;
-    width: min(1040px, 94vw);
-    max-height: 88vh;
-    display: flex;
-    flex-direction: column;
-    background: var(--surface);
-    color: var(--ink);
-    border: 1px solid var(--hairline);
-    border-radius: var(--radius-panel);
-    box-shadow: var(--shadow);
-    overflow: hidden;
-    font-size: var(--text-base);
-  }
-  .head {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    padding: 14px 18px;
-    border-bottom: 1px solid var(--hairline);
-  }
-  .head h2 {
-    margin: 0;
-    font-size: var(--text-lg);
-  }
-  .head-controls {
-    display: flex;
-    gap: 8px;
-    align-items: center;
-  }
-  .close {
-    border: 0;
-    background: transparent;
-    color: var(--secondary);
-    font-size: var(--text-xl);
-    cursor: pointer;
-    padding: 2px 6px;
-  }
   .tabs {
     display: flex;
     gap: 4px;
@@ -513,16 +464,9 @@
     align-items: center;
     flex-wrap: wrap;
   }
-  table {
-    width: 100%;
-    border-collapse: collapse;
-    font-size: var(--text-base);
-  }
   th,
   td {
     padding: 8px;
-    border-bottom: 1px solid var(--hairline);
-    text-align: left;
     vertical-align: top;
   }
   .btn {

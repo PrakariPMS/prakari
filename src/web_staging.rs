@@ -159,21 +159,12 @@ pub enum WebStagingError {
     Database(rusqlite::Error),
 }
 
-impl From<rusqlite::Error> for WebStagingError {
-    fn from(failure: rusqlite::Error) -> Self {
-        WebStagingError::Database(failure)
-    }
-}
-
-impl From<ZoneError> for WebStagingError {
-    fn from(failure: ZoneError) -> Self {
-        match failure {
-            ZoneError::Database(database) => WebStagingError::Database(database),
-            ZoneError::UnknownOffice => WebStagingError::UnknownOffice,
-            other => WebStagingError::Zone(other),
-        }
-    }
-}
+crate::commands::command_error_impl!(
+    WebStagingError => WebStaging,
+    zone: zone_office,
+    into: [Zone],
+    boxed_into: [Booking, Registration]
+);
 
 impl From<BookingError> for WebStagingError {
     fn from(failure: BookingError) -> Self {
@@ -190,20 +181,6 @@ impl From<RegistrationError> for WebStagingError {
             RegistrationError::Database(database) => WebStagingError::Database(database),
             RegistrationError::Zone(zone) => WebStagingError::from(zone),
             other => WebStagingError::Registration(Box::new(other)),
-        }
-    }
-}
-
-impl From<WebStagingError> for CommandError {
-    fn from(failure: WebStagingError) -> Self {
-        match failure {
-            WebStagingError::Database(database) => CommandError::Database(database),
-            WebStagingError::Booking(booking) => CommandError::Booking(*booking),
-            WebStagingError::Registration(registration) => {
-                CommandError::Registration(*registration)
-            }
-            WebStagingError::Zone(zone) => CommandError::Zone(zone),
-            other => CommandError::WebStaging(other),
         }
     }
 }

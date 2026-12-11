@@ -2,81 +2,13 @@ use api::app::{AppState, Mode, router};
 use api::startup;
 use api::store::Store;
 use axum::Router;
-use axum::body::{Body, to_bytes};
-use axum::http::{Method, Request, StatusCode, header};
+use axum::http::{Method, StatusCode};
 use prakari::demo::{DEMO_OFFICE_ID, DEMO_STOCK_FRONT_DESK_USER_ID};
-use serde_json::{Value, json};
-use tower::ServiceExt;
+use serde_json::json;
+
+use crate::common::{get, json_request as json_req, send, sign_in as sign_in_as};
 
 const NO_PERM_USER: &str = "01WBHTTP000000000000000001";
-
-struct Reply {
-    status: StatusCode,
-    headers: axum::http::HeaderMap,
-    text: String,
-    json: Value,
-}
-
-impl Reply {
-    fn session_pair(&self) -> String {
-        let raw = self
-            .headers
-            .get(header::SET_COOKIE)
-            .expect("session cookie")
-            .to_str()
-            .unwrap();
-        raw.split(';').next().unwrap().to_string()
-    }
-}
-
-async fn send(app: &Router, request: Request<Body>) -> Reply {
-    let response = app.clone().oneshot(request).await.unwrap();
-    let status = response.status();
-    let headers = response.headers().clone();
-    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-    let text = String::from_utf8_lossy(&bytes).into_owned();
-    let json = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
-    Reply {
-        status,
-        headers,
-        text,
-        json,
-    }
-}
-
-fn get(path: &str, cookie: Option<&str>) -> Request<Body> {
-    let mut builder = Request::builder().method(Method::GET).uri(path);
-    if let Some(cookie) = cookie {
-        builder = builder.header(header::COOKIE, cookie);
-    }
-    builder.body(Body::empty()).unwrap()
-}
-
-fn json_req(method: Method, path: &str, cookie: Option<&str>, body: Value) -> Request<Body> {
-    let mut builder = Request::builder()
-        .method(method)
-        .uri(path)
-        .header(header::CONTENT_TYPE, "application/json");
-    if let Some(cookie) = cookie {
-        builder = builder.header(header::COOKIE, cookie);
-    }
-    builder.body(Body::from(body.to_string())).unwrap()
-}
-
-async fn sign_in_as(app: &Router, user_id: &str) -> String {
-    let reply = send(
-        app,
-        json_req(
-            Method::POST,
-            "/api/session",
-            None,
-            json!({ "user_id": user_id }),
-        ),
-    )
-    .await;
-    assert_eq!(reply.status, StatusCode::OK);
-    reply.session_pair()
-}
 
 fn demo() -> (Router, Store) {
     let store = startup::every_day_demo_store().unwrap();
@@ -110,7 +42,7 @@ async fn worklist_batch_http_preview_cap_execute_idempotency_and_rbac() {
     )
     .await;
     assert_eq!(policy.status, StatusCode::OK);
-    assert_eq!(policy.json["max_batch_size"], 50);
+    assert_eq!(policy.json_or_null()["max_batch_size"], 50);
 
     let fd_set_policy = send(
         &app,
@@ -176,9 +108,10 @@ async fn worklist_batch_http_preview_cap_execute_idempotency_and_rbac() {
         ),
     )
     .await;
-    assert_eq!(preview.status, StatusCode::OK, "{}", preview.text);
-    let preview_hash = preview.json["preview_hash"].as_str().unwrap().to_string();
-    let eligible_count = preview.json["eligible_count"].as_u64().unwrap();
+    assert_eq!(preview.status, StatusCode::OK, "{}", preview.text_lossy());
+    let preview_body = preview.json_or_null();
+    let preview_hash = preview_body["preview_hash"].as_str().unwrap().to_string();
+    let eligible_count = preview_body["eligible_count"].as_u64().unwrap();
     assert!(eligible_count >= 2);
 
     let bad_hash = send(
@@ -205,7 +138,10 @@ async fn worklist_batch_http_preview_cap_execute_idempotency_and_rbac() {
     )
     .await;
     assert_eq!(bad_hash.status, StatusCode::CONFLICT);
-    assert_eq!(bad_hash.json["error"], "worklist_batch_preview_mismatch");
+    assert_eq!(
+        bad_hash.json_or_null()["error"],
+        "worklist_batch_preview_mismatch"
+    );
 
     let cap_one = send(
         &app,
@@ -218,7 +154,7 @@ async fn worklist_batch_http_preview_cap_execute_idempotency_and_rbac() {
     )
     .await;
     assert_eq!(cap_one.status, StatusCode::OK);
-    assert_eq!(cap_one.json["max_batch_size"], 1);
+    assert_eq!(cap_one.json_or_null()["max_batch_size"], 1);
 
     let cap_exceeded = send(
         &app,
@@ -244,7 +180,10 @@ async fn worklist_batch_http_preview_cap_execute_idempotency_and_rbac() {
     )
     .await;
     assert_eq!(cap_exceeded.status, StatusCode::CONFLICT);
-    assert_eq!(cap_exceeded.json["error"], "worklist_batch_exceeds_cap");
+    assert_eq!(
+        cap_exceeded.json_or_null()["error"],
+        "worklist_batch_exceeds_cap"
+    );
 
     let cap_restore = send(
         &app,
@@ -282,8 +221,11 @@ async fn worklist_batch_http_preview_cap_execute_idempotency_and_rbac() {
         ),
     )
     .await;
-    assert_eq!(executed.status, StatusCode::OK, "{}", executed.text);
-    assert_eq!(executed.json["succeeded"].as_u64().unwrap(), eligible_count);
+    assert_eq!(executed.status, StatusCode::OK, "{}", executed.text_lossy());
+    assert_eq!(
+        executed.json_or_null()["succeeded"].as_u64().unwrap(),
+        eligible_count
+    );
 
     let replayed = send(
         &app,
@@ -296,7 +238,10 @@ async fn worklist_batch_http_preview_cap_execute_idempotency_and_rbac() {
     )
     .await;
     assert_eq!(replayed.status, StatusCode::OK);
-    assert_eq!(replayed.json["batch_run_id"], executed.json["batch_run_id"]);
+    assert_eq!(
+        replayed.json_or_null()["batch_run_id"],
+        executed.json_or_null()["batch_run_id"]
+    );
 
     let conflict = send(
         &app,

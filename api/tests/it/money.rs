@@ -2,11 +2,11 @@ use api::app::{AppState, Mode, router};
 use api::startup;
 use api::store::Store;
 use axum::Router;
-use axum::body::{Body, to_bytes};
-use axum::http::{Method, Request, StatusCode, header};
+use axum::http::{Method, StatusCode};
 use prakari::demo::{DEMO_BILLING_USER_ID, DEMO_USER_ID};
 use serde_json::{Value, json};
-use tower::ServiceExt;
+
+use crate::common::{Reply, request, send, sign_in};
 
 const OFFICE_MANAGER: &str = "01JD0000000000000000009991";
 const BARE_USER: &str = "01JD0000000000000000009992";
@@ -18,77 +18,10 @@ const SEEDED_RECEIPTS: i64 = 5;
 const SEEDED_DEPOSITS: i64 = 3;
 const SEEDED_REFUNDS: i64 = 1;
 
-struct Reply {
-    status: StatusCode,
-    body: Vec<u8>,
-}
-
-impl Reply {
-    fn json(&self) -> Value {
-        serde_json::from_slice(&self.body).unwrap()
-    }
-
-    fn error(&self) -> String {
-        self.json()["error"].as_str().unwrap().to_string()
-    }
-
-    fn message(&self) -> String {
-        self.json()["message"].as_str().unwrap().to_string()
-    }
-}
-
 struct Desk {
     app: Router,
     store: Store,
     cookie: String,
-}
-
-async fn send(app: &Router, request: Request<Body>) -> (Reply, Option<String>) {
-    let response = app.clone().oneshot(request).await.unwrap();
-    let status = response.status();
-    let set_cookie = response.headers().get(header::SET_COOKIE).map(|value| {
-        value
-            .to_str()
-            .unwrap()
-            .split(';')
-            .next()
-            .unwrap()
-            .to_string()
-    });
-    let body = to_bytes(response.into_body(), usize::MAX)
-        .await
-        .unwrap()
-        .to_vec();
-    (Reply { status, body }, set_cookie)
-}
-
-fn request(method: Method, path: &str, cookie: Option<&str>, body: Option<Value>) -> Request<Body> {
-    let mut builder = Request::builder().method(method).uri(path);
-    if let Some(cookie) = cookie {
-        builder = builder.header(header::COOKIE, cookie);
-    }
-    match body {
-        Some(body) => builder
-            .header(header::CONTENT_TYPE, "application/json")
-            .body(Body::from(body.to_string()))
-            .unwrap(),
-        None => builder.body(Body::empty()).unwrap(),
-    }
-}
-
-async fn sign_in(app: &Router, user_id: &str) -> String {
-    let (reply, cookie) = send(
-        app,
-        request(
-            Method::POST,
-            "/api/session",
-            None,
-            Some(json!({ "user_id": user_id })),
-        ),
-    )
-    .await;
-    assert_eq!(reply.status, StatusCode::OK);
-    cookie.unwrap()
 }
 
 async fn desk_as(user_id: &str) -> Desk {
@@ -131,7 +64,6 @@ impl Desk {
             request(Method::GET, path, Some(&self.cookie), None),
         )
         .await
-        .0
     }
 
     async fn post(&self, path: &str, body: Value) -> Reply {
@@ -140,7 +72,6 @@ impl Desk {
             request(Method::POST, path, Some(&self.cookie), Some(body)),
         )
         .await
-        .0
     }
 
     async fn patient(&self, chart_number: &'static str) -> String {
@@ -318,8 +249,7 @@ async fn reading_the_ledger_without_a_session_is_401_and_without_the_permission_
             None,
         ),
     )
-    .await
-    .0;
+    .await;
     assert_eq!(anonymous.status, StatusCode::UNAUTHORIZED);
     let bare = desk_as(BARE_USER).await;
     let patient_id = bare.patient(MONEY_CHART_NUMBER).await;
@@ -1305,7 +1235,7 @@ async fn a_day_sheet_names_a_bad_day_a_missing_session_and_an_unknown_office() {
         .get(&format!("/api/day-sheet?office_id={MISSING}"))
         .await;
     assert_eq!(unknown.status, StatusCode::NOT_FOUND);
-    let (anonymous, _) = send(
+    let anonymous = send(
         &desk.app,
         request(Method::GET, "/api/day-sheet?office_id=x", None, None),
     )

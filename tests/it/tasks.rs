@@ -177,7 +177,6 @@ fn staff_task_schema_enforces_checks_triggers_immutability_and_fk_indexes() {
 
     let expected_task_indexes: &[(&str, &str, &[&str])] = &[
         ("staff_task_practice", "staff_task", &["practice_id"]),
-        ("staff_task_office", "staff_task", &["office_id"]),
         ("staff_task_patient", "staff_task", &["patient_id"]),
         (
             "staff_task_assigned_user",
@@ -231,15 +230,29 @@ fn staff_task_schema_enforces_checks_triggers_immutability_and_fk_indexes() {
 
     for table in ["staff_task", "staff_task_event"] {
         let fks = fk_columns(&db, table);
-        let indexed_leading: BTreeSet<String> = expected_task_indexes
-            .iter()
-            .filter(|&&(_, t, _)| t == table)
-            .map(|&(_, _, cols)| cols[0].to_string())
-            .collect();
+        let mut idx_stmt = conn
+            .prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = ?1")
+            .unwrap();
+        let idx_names: Vec<String> = idx_stmt
+            .query_map([table], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        let mut indexed_leading = BTreeSet::new();
+        for name in idx_names {
+            let mut info = conn
+                .prepare(&format!(
+                    "SELECT name FROM pragma_index_info('{name}') WHERE seqno = 0"
+                ))
+                .unwrap();
+            if let Ok(col) = info.query_row([], |row| row.get::<_, String>(0)) {
+                indexed_leading.insert(col);
+            }
+        }
         for fk in fks {
             assert!(
                 indexed_leading.contains(&fk),
-                "foreign key column {table}.{fk} has no leading index"
+                "foreign key column {table}.{fk} has no leading (seqno = 0) index; leading={indexed_leading:?}"
             );
         }
     }

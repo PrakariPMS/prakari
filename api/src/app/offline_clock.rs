@@ -1,16 +1,26 @@
 use axum::Json;
 use axum::extract::State;
-use axum::extract::rejection::JsonRejection;
 use axum::http::StatusCode;
-use prakari::commands::{CommandError, CommandRequest, Reader};
+use axum::routing::{get, post};
+use prakari::commands::CommandError;
 use prakari::offline_clock::{self, HeartbeatInput, OfflineClockError};
 use serde::Deserialize;
 
-use super::{ApiError, AppState, Authenticated, Params, payload_hash, refusal};
+use super::{
+    ApiError, ApiRoutes, AppState, Authenticated, IdempotencyMapping, Params, StrictJson,
+    map_common_command_error, refusal,
+};
 use crate::payload::{
     HeartbeatStatusPayload, OfficeClockStatusPayload, OfflineCommandInstantPayload,
     RecordHeartbeatRequest,
 };
+
+pub(super) fn routes() -> ApiRoutes {
+    ApiRoutes::new()
+        .route("/offline/heartbeat", post(post_offline_heartbeat))
+        .query_route("/offline/clock-status", get(read_offline_clock_status))
+        .query_route("/offline/commands", get(read_offline_commands))
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -26,71 +36,51 @@ pub(super) struct OfflineCommandsQuery {
     flag_threshold_ms: Option<i64>,
 }
 
-pub(super) async fn post_offline_heartbeat(
+async fn post_offline_heartbeat(
     State(app): State<AppState>,
     caller: Authenticated,
-    body: Result<Json<RecordHeartbeatRequest>, JsonRejection>,
+    StrictJson(body): StrictJson<RecordHeartbeatRequest>,
 ) -> Result<(StatusCode, Json<HeartbeatStatusPayload>), ApiError> {
-    let Json(body) = body.map_err(|_| ApiError::MalformedBody)?;
-    if body.idempotency_key.trim().is_empty() {
-        return Err(ApiError::EmptyIdempotencyKey);
-    }
-    let hash = payload_hash(&body)?;
+    let key = body.idempotency_key.clone();
     let recorded = app
-        .store
-        .call(move |db| {
-            let request = CommandRequest {
-                user_id: &caller.user_id,
-                idempotency_key: &body.idempotency_key,
-                request_hash: &hash,
-            };
+        .run_command(caller, key, AppState::hash(&body), move |db, request| {
             let input = HeartbeatInput {
                 office_pc_id: &body.office_pc_id,
                 office_id: &body.office_id,
                 office_clock_utc: &body.office_clock_utc,
                 limit_ms: body.limit_ms,
             };
-            offline_clock::record_heartbeat(db, &request, &input)
+            offline_clock::record_heartbeat(db, request, &input)
                 .map(HeartbeatStatusPayload::from)
                 .map_err(offline_clock_failure)
         })
-        .await
-        .map_err(ApiError::internal)??;
+        .await?;
     Ok((StatusCode::CREATED, Json(recorded)))
 }
 
-pub(super) async fn read_offline_clock_status(
+async fn read_offline_clock_status(
     State(app): State<AppState>,
     caller: Authenticated,
     Params(query): Params<OfflineClockStatusQuery>,
 ) -> Result<Json<OfficeClockStatusPayload>, ApiError> {
     let status = app
-        .store
-        .call(move |db| {
-            let reader = Reader {
-                user_id: &caller.user_id,
-            };
-            offline_clock::office_clock_status(db, &reader, &query.office_id, &query.office_pc_id)
+        .run_read(caller, move |db, reader| {
+            offline_clock::office_clock_status(db, reader, &query.office_id, &query.office_pc_id)
                 .map(OfficeClockStatusPayload::from)
                 .map_err(offline_clock_failure)
         })
-        .await
-        .map_err(ApiError::internal)??;
+        .await?;
     Ok(Json(status))
 }
 
-pub(super) async fn read_offline_commands(
+async fn read_offline_commands(
     State(app): State<AppState>,
     caller: Authenticated,
     Params(query): Params<OfflineCommandsQuery>,
 ) -> Result<Json<Vec<OfflineCommandInstantPayload>>, ApiError> {
     let instants = app
-        .store
-        .call(move |db| {
-            let reader = Reader {
-                user_id: &caller.user_id,
-            };
-            offline_clock::replay_offline_command_instants(db, &reader, query.flag_threshold_ms)
+        .run_read(caller, move |db, reader| {
+            offline_clock::replay_offline_command_instants(db, reader, query.flag_threshold_ms)
                 .map(|rows| {
                     rows.into_iter()
                         .map(OfflineCommandInstantPayload::from)
@@ -98,23 +88,12 @@ pub(super) async fn read_offline_commands(
                 })
                 .map_err(offline_clock_failure)
         })
-        .await
-        .map_err(ApiError::internal)??;
+        .await?;
     Ok(Json(instants))
 }
 
 fn offline_clock_failure(failure: CommandError) -> ApiError {
-    match failure {
-        CommandError::SystemUser | CommandError::UnknownUser | CommandError::Deactivated => {
-            ApiError::Unauthenticated
-        }
-        CommandError::Forbidden { .. } => ApiError::Forbidden,
-        CommandError::IdempotencyKeyReused { .. } => ApiError::Conflict("idempotency_key_reused"),
-        CommandError::OfflineClockSkewExceeded {
-            office_pc_id,
-            skew_ms,
-            limit_ms,
-        } => ApiError::offline_clock_skew_exceeded(office_pc_id, skew_ms, limit_ms),
+    map_common_command_error(failure, IdempotencyMapping::Conflict, |other| match other {
         CommandError::OfflineClock(inner) => match inner {
             OfflineClockError::BlankOfficePcId => {
                 refusal("office_pc_id_blank", "Enter an office PC identifier.")
@@ -131,5 +110,5 @@ fn offline_clock_failure(failure: CommandError) -> ApiError {
             OfflineClockError::Database(err) => ApiError::internal(err),
         },
         other => ApiError::internal(other),
-    }
+    })
 }

@@ -1,17 +1,20 @@
+use std::collections::HashSet;
 use std::fmt::Debug;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use axum::extract::{FromRequestParts, MatchedPath, Query, Request, State};
+use axum::extract::{FromRequest, FromRequestParts, MatchedPath, Query, Request, State};
+use axum::handler::Handler;
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post, put};
+use axum::routing::{MethodRouter, get, post};
 use axum::{Json, Router};
 use prakari::clinical::ClinicalError;
 use prakari::commands::CommandError;
 use prakari::local_time::ZoneError;
+use prakari::perio::PerioSite;
 use prakari::second_factor::office_network::{self, Cidr};
 use prakari::sha256::sha256_hex;
 use prakari::users::SignInError;
@@ -23,15 +26,13 @@ use tower_http::services::{ServeDir, ServeFile};
 
 use crate::hosted_replication::HostedReplicationMonitor;
 use crate::payload::{
-    self, ErrorPayload, ModePayload, ReplacementStillBookedPayload, ReservationConflictPayload,
-    SlotConflictPayload, TlsStatusPayload,
-};
-use crate::payload::{
     AllergyAlertPayload, AllergyConflictPayload, BalanceBillingBlockedPayload, CloseBlockedPayload,
     CloseBlockerPayload, DuplicateCandidatePayload, DuplicatePatientPayload, EobDisplacesPayload,
-    OfflineClockSkewExceededPayload, PerioSiteConflictPayload, PerioSitePayload,
-    PredeterminationRequiredPayload, PregnancyRiskConflictPayload, PregnancyWarningPayload,
-    ReliabilityRestrictedPayload,
+    OfflineClockSkewExceededPayload, PerioSiteConflictPayload, PredeterminationRequiredPayload,
+    PregnancyRiskConflictPayload, PregnancyWarningPayload, ReliabilityRestrictedPayload,
+};
+use crate::payload::{
+    ErrorPayload, ModePayload, ReplacementStillBookedPayload, SlotConflictPayload, TlsStatusPayload,
 };
 use crate::session::{self, PendingChallenges, PendingEnrollments, SessionStatus, Sessions};
 use crate::store::Store;
@@ -78,144 +79,8 @@ mod v1;
 mod waitlist_policy;
 mod web_staging;
 mod workflows;
-use self::analytics::{read_morning_huddle, read_practice_scorecard};
-use self::booking::{
-    list_appointment_types, post_appointment, post_rebook, post_reschedule, post_shift,
-    read_booking_openings, read_booking_providers, read_day_book, read_gap_candidates,
-    read_month_openings, read_move_check,
-};
-use self::breakglass::{
-    post_breakglass, post_breakglass_review, post_breakglass_review_undo, read_breakglass_reviews,
-};
-use self::chart_commands::post_chart_command;
-use self::chart_reads::{
-    read_bookable_plan_items, read_booking_history, read_chart_entries, read_chart_estimate,
-    read_chart_header, read_chart_notes, read_chart_planned_items, read_chart_procedure_codes,
-    read_chart_state, read_chart_stops, read_chart_summary, read_medical_history,
-    read_plan_version, read_staging_evidence,
-};
-use self::closures::{post_closure, read_closure_preview};
-use self::coverage::{
-    post_accumulator_correction, post_coverage, post_coverage_card, post_predetermination,
-    post_predetermination_request, post_verification, read_coverage_card_file,
-    read_coverage_order_suggestion, read_insurance_plans, read_unfiled_card_files,
-};
-use self::day_end::{post_close_period, post_deposit, post_reopen_period, read_day_sheet};
-use self::documents::{
-    document_refusal, read_chart_document_file, read_chart_documents, read_document_file,
-    read_unregistered_files,
-};
-use self::exceptions::{
-    put_exception_thresholds, read_daily_exceptions, read_exception_thresholds,
-};
-use self::fees::{
-    post_dhmo_plan, post_fee, post_provider_plan_network, put_office_billing_config,
-    put_plan_office_fee_schedule, read_fee_schedules, read_office_billing_config,
-    read_plan_office_fee_schedules, read_procedure_codes, read_provider_plan_networks,
-    read_report_procedure_codes,
-};
-use self::flow::{
-    cancel_appointment, check_out, confirm_appointment, leave_message, mark_arrived, mark_no_show,
-    post_reliability_excuse, read_patient_reliability, read_todays_visit, seat_patient,
-    undo_appointment_event,
-};
-use self::forms::{
-    post_hipaa_refusal, post_signed_form, read_patient_forms, read_signed_form_file,
-    read_unfiled_form_files,
-};
-use self::good_faith::{post_good_faith_estimate, read_good_faith_estimate};
-use self::hosted_replication::read_hosted_replication_status;
-use self::hours::post_hours;
-use self::integrations::{
-    post_api_client, post_pause_integration, post_rerun_integration, post_resume_integration,
-    post_revoke_api_client, put_outbound_messaging_pause, read_api_clients,
-    read_diagnostics_snapshot, read_integrations, read_outbound_messaging_pause,
-};
-use self::lab_cases::{post_lab_case_patient_contact, post_lab_case_try_in};
-use self::labs::{post_lab, read_labs};
-use self::lists::{
-    read_cancelled_visits, read_openings, read_recall_due, read_recall_unbooked, read_short_notice,
-};
-use self::offline_clock::{
-    post_offline_heartbeat, read_offline_clock_status, read_offline_commands,
-};
-use self::online_intake::{
-    post_accept_web_intake_request, post_decline_web_intake_request,
-    post_online_booking_appointment, post_online_booking_rule, post_web_intake_request,
-    read_online_booking_openings, read_online_booking_rules, read_web_intake_request_openings,
-    read_web_intake_requests,
-};
-use self::people::{
-    list_office_providers, post_communication_preference, post_marketing_consent,
-    post_marketing_message, post_outreach_stop, post_patient, post_patient_merge,
-    post_patient_merge_preview, post_patient_referral, post_person, post_person_details,
-    post_provider_of_record, post_recall_contact, post_recall_plan, post_referral_source,
-    post_treatment_follow_up_owner, read_campaign_recipients, read_patient, read_referral_sources,
-    read_registration, read_reminder_target, read_staff, search_people, search_persons,
-};
+use self::documents::document_refusal;
 pub use self::perio::perio_exam_payload;
-use self::perio::{
-    export_perio_exam, post_perio_surface_recession, post_srp_decision, read_current_perio,
-    read_past_perio_exam, read_perio_comparison, read_perio_exams, read_perio_versions,
-    record_perio_print,
-};
-use self::practice_export::post_practice_export;
-use self::practice_preferences::{
-    post_analytics_goals, post_menu_overlay, post_perio_thresholds, post_reliability_policy,
-    read_analytics_goals, read_menu_overlay, read_perio_thresholds, read_reliability_policy,
-};
-use self::prescriptions::{
-    check_prescription_safety, post_prescription, post_prescription_annotation,
-    read_chart_prescriptions,
-};
-use self::record_bundle::read_record_bundle;
-use self::referrals::{
-    post_consult_report, post_incoming_referral, post_outgoing_referral,
-    post_outgoing_referral_status, post_referral_provider, post_specialist_report,
-    read_incoming_referrals, read_outgoing_referrals, read_referral_providers,
-};
-use self::reports::{
-    post_retire_saved_worklist, post_saved_worklist, post_worklist_batch_execute,
-    post_worklist_batch_preview, put_saved_worklist, put_worklist_batch_policy, read_report,
-    read_reports_index, read_saved_worklist_run, read_saved_worklists, read_worklist_batch_policy,
-};
-use self::sessions::{post_end_session, read_sessions};
-use self::sign_in::{
-    change_own_password, create_session, delete_session, list_offices, lock_session,
-    post_enroll_second_factor, put_idle_lock, read_permissions, read_session, reset_password,
-    start_second_factor, unlock_session, verify_session_second_factor,
-};
-use self::tasks::{
-    post_assign_staff_task, post_cancel_staff_task, post_complete_staff_task,
-    post_create_staff_task, post_reopen_staff_task, post_snooze_staff_task, read_patient_tasks,
-    read_task, read_tasks,
-};
-use self::users::{
-    post_clear_second_factor, post_deactivate_user, post_reactivate_user, post_undo_deactivation,
-    read_users,
-};
-use self::v1::{
-    post_v1_appointment, post_v1_imaging_ingest, post_v1_payment, read_openapi,
-    read_v1_appointments, read_v1_integrations, read_v1_production, read_v1_sandbox_status,
-};
-use self::waitlist_policy::{
-    post_accept_waitlist_offer, post_apply_deposit, post_collect_deposit,
-    post_decline_waitlist_offer, post_practice_policies, post_remove_waitlist_entry,
-    post_waitlist_entry, post_waive_late_cancel_fee, read_practice_policies, read_waitlist,
-};
-use self::web_staging::{
-    post_decline_web_submission, post_process_web_submission, post_stage_web_submission,
-    read_web_submission, read_web_submissions,
-};
-use self::workflows::{
-    post_acknowledge_workflow_alert, post_activate_workflow_rule, post_create_workflow_rule,
-    post_dismiss_workflow_alert, post_export_rule_pack, post_global_automation_pause,
-    post_import_rule_pack, post_pause_workflow_rule, post_preview_rule_pack_import,
-    post_preview_workflow_rule, post_resolve_workflow_approval, post_resume_workflow_rule,
-    post_rollback_workflow_rule, post_save_workflow_rule_version, post_submit_workflow_rule,
-    read_workflow_alerts, read_workflow_approvals, read_workflow_rule_versions,
-    read_workflow_rules, read_workflow_run, read_workflow_runs,
-};
 
 const INDEX_FILE: &str = "index.html";
 const ASSETS_DIR: &str = "assets";
@@ -314,6 +179,125 @@ impl AppState {
     pub(crate) fn hosted_replication_configured(&self) -> bool {
         self.hosted_replication.is_some()
     }
+
+    async fn run_call<T, F>(&self, f: F) -> Result<T, ApiError>
+    where
+        T: Send + 'static,
+        F: FnOnce(&prakari::db::Db) -> Result<T, ApiError> + Send + 'static,
+    {
+        self.store.call(f).await.map_err(ApiError::internal)?
+    }
+
+    async fn run_read<T, F>(&self, caller: Authenticated, f: F) -> Result<T, ApiError>
+    where
+        T: Send + 'static,
+        F: FnOnce(&prakari::db::Db, &prakari::commands::Reader<'_>) -> Result<T, ApiError>
+            + Send
+            + 'static,
+    {
+        self.run_call(move |db| {
+            let reader = prakari::commands::Reader {
+                user_id: &caller.user_id,
+            };
+            f(db, &reader)
+        })
+        .await
+    }
+
+    fn hash<H: Serialize>(value: &H) -> Result<String, ApiError> {
+        payload_hash(value)
+    }
+
+    async fn run_command<T, F>(
+        &self,
+        caller: Authenticated,
+        idempotency_key: String,
+        request_hash: Result<String, ApiError>,
+        f: F,
+    ) -> Result<T, ApiError>
+    where
+        T: Send + 'static,
+        F: FnOnce(&prakari::db::Db, &prakari::commands::CommandRequest<'_>) -> Result<T, ApiError>
+            + Send
+            + 'static,
+    {
+        require_idempotency_key(&idempotency_key)?;
+        let request_hash = request_hash?;
+        self.run_call(move |db| {
+            let request = prakari::commands::CommandRequest {
+                user_id: &caller.user_id,
+                idempotency_key: &idempotency_key,
+                request_hash: &request_hash,
+            };
+            f(db, &request)
+        })
+        .await
+    }
+}
+
+pub(super) struct ApiRoutes {
+    router: Router<AppState>,
+    query_routes: Vec<&'static str>,
+}
+
+impl ApiRoutes {
+    pub(super) fn new() -> Self {
+        Self {
+            router: Router::new(),
+            query_routes: Vec::new(),
+        }
+    }
+
+    pub(super) fn route(
+        mut self,
+        path: &'static str,
+        method_router: MethodRouter<AppState>,
+    ) -> Self {
+        self.router = self.router.route(path, method_router);
+        self
+    }
+
+    pub(super) fn query_route(
+        mut self,
+        path: &'static str,
+        method_router: MethodRouter<AppState>,
+    ) -> Self {
+        self.router = self.router.route(path, method_router);
+        self.query_routes.push(path);
+        self
+    }
+
+    pub(super) fn merge(mut self, other: Self) -> Self {
+        self.router = self.router.merge(other.router);
+        self.query_routes.extend(other.query_routes);
+        self
+    }
+
+    pub(super) fn layer_router(
+        mut self,
+        f: impl FnOnce(Router<AppState>) -> Router<AppState>,
+    ) -> Self {
+        self.router = f(self.router);
+        self
+    }
+
+    pub(super) fn fallback<H, T>(mut self, handler: H) -> Self
+    where
+        H: Handler<T, AppState>,
+        T: 'static,
+    {
+        self.router = self.router.fallback(handler);
+        self
+    }
+}
+
+fn split_api_routes(api: ApiRoutes) -> (Router<AppState>, Arc<HashSet<String>>) {
+    let query_routes: HashSet<String> = api
+        .query_routes
+        .into_iter()
+        .map(|path| format!("/api{path}"))
+        .collect();
+    (api.router, Arc::new(query_routes))
 }
 
 pub fn router(state: AppState, ui_directory: Option<PathBuf>) -> Router {
@@ -321,583 +305,54 @@ pub fn router(state: AppState, ui_directory: Option<PathBuf>) -> Router {
         "/mcp",
         post(crate::mcp::handle_mcp).delete(crate::mcp::handle_mcp_delete),
     );
-    let api = Router::new()
+    let api = ApiRoutes::new()
         .route("/mode", get(read_mode))
         .route("/tls/status", get(read_tls_status))
-        .route(
-            "/hosted/replication-status",
-            get(read_hosted_replication_status),
-        )
-        .route(
-            "/session",
-            get(read_session)
-                .post(create_session)
-                .delete(delete_session),
-        )
-        .route("/session/lock", post(lock_session))
-        .route("/session/unlock", post(unlock_session))
-        .route("/session/second-factor", post(verify_session_second_factor))
-        .route("/me/second-factor/start", post(start_second_factor))
-        .route("/me/second-factor", post(post_enroll_second_factor))
-        .route("/sessions", get(read_sessions))
-        .route("/sessions/{session_id}/end", post(post_end_session))
-        .route("/practice/idle-lock", put(put_idle_lock))
-        .route(
-            "/practice/policies",
-            get(read_practice_policies).post(post_practice_policies),
-        )
-        .route(
-            "/practice/menu-overlay",
-            get(read_menu_overlay).post(post_menu_overlay),
-        )
-        .route(
-            "/practice/perio-thresholds",
-            get(read_perio_thresholds).post(post_perio_thresholds),
-        )
-        .route(
-            "/practice/analytics-goals",
-            get(read_analytics_goals).post(post_analytics_goals),
-        )
-        .route(
-            "/practice/reliability-policy",
-            get(read_reliability_policy).post(post_reliability_policy),
-        )
-        .route("/practice/export", post(post_practice_export))
-        .route(
-            "/online-booking/rules",
-            get(read_online_booking_rules).post(post_online_booking_rule),
-        )
-        .route(
-            "/online-booking/openings",
-            get(read_online_booking_openings),
-        )
-        .route(
-            "/online-booking/intake-requests",
-            get(read_web_intake_requests).post(post_web_intake_request),
-        )
-        .route(
-            "/online-booking/intake-requests/{request_id}/openings",
-            get(read_web_intake_request_openings),
-        )
-        .route(
-            "/online-booking/intake-requests/{request_id}/accept",
-            post(post_accept_web_intake_request),
-        )
-        .route(
-            "/online-booking/intake-requests/{request_id}/decline",
-            post(post_decline_web_intake_request),
-        )
-        .route(
-            "/online-booking/appointments",
-            post(post_online_booking_appointment),
-        )
-        .route(
-            "/web-staging/submissions",
-            get(read_web_submissions).post(post_stage_web_submission),
-        )
-        .route(
-            "/web-staging/submissions/{submission_id}",
-            get(read_web_submission),
-        )
-        .route(
-            "/web-staging/submissions/{submission_id}/process",
-            post(post_process_web_submission),
-        )
-        .route(
-            "/web-staging/submissions/{submission_id}/decline",
-            post(post_decline_web_submission),
-        )
-        .route("/password", post(change_own_password))
-        .route("/users/password", post(reset_password))
-        .route("/users", get(read_users))
-        .route("/users/{user_id}/deactivate", post(post_deactivate_user))
-        .route(
-            "/users/{user_id}/undo-deactivation",
-            post(post_undo_deactivation),
-        )
-        .route("/users/{user_id}/reactivate", post(post_reactivate_user))
-        .route(
-            "/users/{user_id}/clear-second-factor",
-            post(post_clear_second_factor),
-        )
-        .route("/offices", get(list_offices))
-        .route(
-            "/offices/{office_id}/billing-config",
-            get(read_office_billing_config).put(put_office_billing_config),
-        )
-        .route(
-            "/plan-office-fee-schedules",
-            get(read_plan_office_fee_schedules).put(put_plan_office_fee_schedule),
-        )
-        .route("/permissions", get(read_permissions))
-        .route("/patients/{patient_id}/break-glass", post(post_breakglass))
-        .route("/break-glass/reviews", get(read_breakglass_reviews))
-        .route("/break-glass/{use_id}/review", post(post_breakglass_review))
-        .route(
-            "/break-glass/{use_id}/review/undo",
-            post(post_breakglass_review_undo),
-        )
-        .route("/people", get(search_people).post(post_person))
-        .route("/persons", get(search_persons))
-        .route("/insurance-plans", get(read_insurance_plans))
-        .route("/dhmo-plans", post(post_dhmo_plan))
-        .route("/fee-schedules", get(read_fee_schedules))
-        .route("/fee-schedules/{fee_schedule_id}/fees", post(post_fee))
-        .route(
-            "/provider-plan-networks",
-            get(read_provider_plan_networks).post(post_provider_plan_network),
-        )
-        .route("/procedure-codes", get(read_procedure_codes))
-        .route("/report-procedure-codes", get(read_report_procedure_codes))
-        .route("/staff", get(read_staff))
-        .route("/labs", get(read_labs).post(post_lab))
-        .route(
-            "/referral-sources",
-            get(read_referral_sources).post(post_referral_source),
-        )
-        .route(
-            "/referral-providers",
-            get(read_referral_providers).post(post_referral_provider),
-        )
-        .route("/patients", post(post_patient))
-        .route("/patients/merge/preview", post(post_patient_merge_preview))
-        .route("/patients/merge", post(post_patient_merge))
-        .route("/patients/{patient_id}", get(read_patient))
-        .route("/patients/{patient_id}/coverage", post(post_coverage))
-        .route(
-            "/patients/{patient_id}/coverage-cards",
-            post(post_coverage_card),
-        )
-        .route(
-            "/patients/{patient_id}/coverage-cards/files",
-            get(read_unfiled_card_files),
-        )
-        .route(
-            "/patients/{patient_id}/coverage/{coverage_id}/cards/{document_id}",
-            get(read_coverage_card_file),
-        )
-        .route(
-            "/patients/{patient_id}/coverage-order-suggestion",
-            get(read_coverage_order_suggestion),
-        )
-        .route(
-            "/patients/{patient_id}/coverage/{coverage_id}/verifications",
-            post(post_verification),
-        )
-        .route(
-            "/patients/{patient_id}/coverages/{coverage_id}/accumulator-corrections",
-            post(post_accumulator_correction),
-        )
-        .route("/patients/{patient_id}/details", post(post_person_details))
-        .route(
-            "/patients/{patient_id}/provider-of-record",
-            post(post_provider_of_record),
-        )
-        .route(
-            "/patients/{patient_id}/treatment-follow-up-owner",
-            post(post_treatment_follow_up_owner),
-        )
-        .route("/patients/{patient_id}/recall-plan", post(post_recall_plan))
-        .route(
-            "/patients/{patient_id}/outreach-stop",
-            post(post_outreach_stop),
-        )
-        .route(
-            "/patients/{patient_id}/communication-preference",
-            post(post_communication_preference),
-        )
-        .route(
-            "/patients/{patient_id}/marketing-consent",
-            post(post_marketing_consent),
-        )
-        .route(
-            "/patients/{patient_id}/marketing-messages",
-            post(post_marketing_message),
-        )
-        .route(
-            "/outreach/campaign-recipients",
-            get(read_campaign_recipients),
-        )
-        .route(
-            "/appointments/{appointment_id}/reminder-target",
-            get(read_reminder_target),
-        )
-        .route(
-            "/patients/{patient_id}/recall-contacts",
-            post(post_recall_contact),
-        )
-        .route(
-            "/patients/{patient_id}/referral",
-            post(post_patient_referral),
-        )
-        .route(
-            "/patients/{patient_id}/incoming-referrals",
-            get(read_incoming_referrals).post(post_incoming_referral),
-        )
-        .route(
-            "/patients/{patient_id}/incoming-referrals/{incoming_referral_id}/consult-report",
-            post(post_consult_report),
-        )
-        .route("/providers", get(list_office_providers))
-        .route(
-            "/patients/{patient_id}/predeterminations",
-            post(post_predetermination),
-        )
-        .route(
-            "/patients/{patient_id}/predetermination-requests",
-            post(post_predetermination_request),
-        )
-        .route(
-            "/patients/{patient_id}/registration",
-            get(read_registration),
-        )
-        .route(
-            "/patients/{patient_id}/record-bundle",
-            get(read_record_bundle),
-        )
-        .route(
-            "/patients/{patient_id}/forms",
-            get(read_patient_forms).post(post_signed_form),
-        )
-        .route(
-            "/patients/{patient_id}/forms/hipaa-refusal",
-            post(post_hipaa_refusal),
-        )
-        .route(
-            "/patients/{patient_id}/forms/files",
-            get(read_unfiled_form_files),
-        )
-        .route(
-            "/patients/{patient_id}/forms/{form_signature_id}/file",
-            get(read_signed_form_file),
-        )
+        .merge(hosted_replication::routes())
+        .merge(sign_in::routes())
+        .merge(sessions::routes())
+        .merge(waitlist_policy::routes())
+        .merge(practice_preferences::routes())
+        .merge(practice_export::routes())
+        .merge(online_intake::routes())
+        .merge(web_staging::routes())
+        .merge(users::routes())
+        .merge(fees::routes())
+        .merge(breakglass::routes())
+        .merge(people::routes())
+        .merge(coverage::routes())
+        .merge(labs::routes())
+        .merge(referrals::routes())
+        .merge(record_bundle::routes())
+        .merge(forms::routes())
         .merge(ledger::routes())
         .merge(claims::routes())
-        .route("/day-sheet", get(read_day_sheet))
-        .route("/reports", get(read_reports_index))
-        .route("/reports/{name}", get(read_report))
-        .route(
-            "/worklists/saved",
-            get(read_saved_worklists).post(post_saved_worklist),
-        )
-        .route("/worklists/saved/{worklist_id}", put(put_saved_worklist))
-        .route(
-            "/worklists/saved/{worklist_id}/retire",
-            post(post_retire_saved_worklist),
-        )
-        .route(
-            "/worklists/saved/{worklist_id}/run",
-            get(read_saved_worklist_run),
-        )
-        .route(
-            "/worklists/batch/preview",
-            post(post_worklist_batch_preview),
-        )
-        .route(
-            "/worklists/batch/execute",
-            post(post_worklist_batch_execute),
-        )
-        .route(
-            "/practice/worklist-batch-policy",
-            get(read_worklist_batch_policy).put(put_worklist_batch_policy),
-        )
-        .route("/deposits", post(post_deposit))
-        .route("/close-period", post(post_close_period))
-        .route("/reopen-period", post(post_reopen_period))
-        .route("/hours", post(post_hours))
-        .route("/offices/{office_id}/closures", post(post_closure))
-        .route(
-            "/offices/{office_id}/closures/preview",
-            get(read_closure_preview),
-        )
-        .route("/day-book", get(read_day_book))
-        .route("/huddle", get(read_morning_huddle))
-        .route("/scorecard", get(read_practice_scorecard))
-        .route("/schedule/gap-candidates", get(read_gap_candidates))
-        .route("/schedule/month-openings", get(read_month_openings))
-        .route("/openings", get(read_openings))
-        .route("/recall/due", get(read_recall_due))
-        .route("/recall/unbooked", get(read_recall_unbooked))
-        .route("/short-notice", get(read_short_notice))
-        .route("/cancelled-visits", get(read_cancelled_visits))
-        .route("/appointment-types", get(list_appointment_types))
-        .route("/booking-providers", get(read_booking_providers))
-        .route("/booking-openings", get(read_booking_openings))
-        .route("/appointments", post(post_appointment))
-        .route(
-            "/appointments/{appointment_id}/reschedule",
-            post(post_reschedule),
-        )
-        .route(
-            "/appointments/{appointment_id}/move-check",
-            get(read_move_check),
-        )
-        .route("/appointments/{appointment_id}/rebook", post(post_rebook))
-        .route("/appointments/{appointment_id}/shift", post(post_shift))
-        .route(
-            "/appointments/{appointment_id}/good-faith-estimate",
-            get(read_good_faith_estimate).post(post_good_faith_estimate),
-        )
-        .route("/appointments/{appointment_id}/arrive", post(mark_arrived))
-        .route("/appointments/{appointment_id}/seat", post(seat_patient))
-        .route("/appointments/{appointment_id}/check-out", post(check_out))
-        .route(
-            "/appointments/{appointment_id}/confirm",
-            post(confirm_appointment),
-        )
-        .route(
-            "/appointments/{appointment_id}/left-message",
-            post(leave_message),
-        )
-        .route("/appointments/{appointment_id}/no-show", post(mark_no_show))
-        .route(
-            "/appointments/{appointment_id}/cancel",
-            post(cancel_appointment),
-        )
-        .route(
-            "/appointments/{appointment_id}/undo",
-            post(undo_appointment_event),
-        )
-        .route(
-            "/appointments/{appointment_id}/events/{event_id}/reliability-excuse",
-            post(post_reliability_excuse),
-        )
-        .route(
-            "/appointments/{appointment_id}/deposit",
-            post(post_collect_deposit),
-        )
-        .route(
-            "/appointments/{appointment_id}/deposit/apply",
-            post(post_apply_deposit),
-        )
-        .route("/waitlist", get(read_waitlist).post(post_waitlist_entry))
-        .route("/tasks", get(read_tasks).post(post_create_staff_task))
-        .route("/daily-exceptions", get(read_daily_exceptions))
-        .route(
-            "/practice/exception-thresholds",
-            get(read_exception_thresholds).put(put_exception_thresholds),
-        )
-        .route("/tasks/{task_id}", get(read_task))
-        .route("/tasks/{task_id}/assign", post(post_assign_staff_task))
-        .route("/tasks/{task_id}/snooze", post(post_snooze_staff_task))
-        .route("/tasks/{task_id}/reopen", post(post_reopen_staff_task))
-        .route("/tasks/{task_id}/complete", post(post_complete_staff_task))
-        .route("/tasks/{task_id}/cancel", post(post_cancel_staff_task))
-        .route("/patients/{patient_id}/tasks", get(read_patient_tasks))
-        .route(
-            "/patients/{patient_id}/reliability",
-            get(read_patient_reliability),
-        )
-        .route(
-            "/workflows/rules",
-            get(read_workflow_rules).post(post_create_workflow_rule),
-        )
-        .route(
-            "/workflows/rules/{rule_id}/versions",
-            get(read_workflow_rule_versions).post(post_save_workflow_rule_version),
-        )
-        .route(
-            "/workflows/rules/{rule_id}/submit",
-            post(post_submit_workflow_rule),
-        )
-        .route(
-            "/workflows/rules/{rule_id}/activate",
-            post(post_activate_workflow_rule),
-        )
-        .route(
-            "/workflows/rules/{rule_id}/pause",
-            post(post_pause_workflow_rule),
-        )
-        .route(
-            "/workflows/rules/{rule_id}/resume",
-            post(post_resume_workflow_rule),
-        )
-        .route(
-            "/workflows/rules/{rule_id}/rollback",
-            post(post_rollback_workflow_rule),
-        )
-        .route("/workflows/preview", post(post_preview_workflow_rule))
-        .route(
-            "/workflows/global-pause",
-            post(post_global_automation_pause),
-        )
-        .route("/workflows/runs", get(read_workflow_runs))
-        .route("/workflows/runs/{run_id}", get(read_workflow_run))
-        .route("/workflows/approvals", get(read_workflow_approvals))
-        .route(
-            "/workflows/approvals/{approval_id}/resolve",
-            post(post_resolve_workflow_approval),
-        )
-        .route("/workflows/alerts", get(read_workflow_alerts))
-        .route(
-            "/workflows/alerts/{alert_id}/acknowledge",
-            post(post_acknowledge_workflow_alert),
-        )
-        .route(
-            "/workflows/alerts/{alert_id}/dismiss",
-            post(post_dismiss_workflow_alert),
-        )
-        .route("/workflows/packs/export", post(post_export_rule_pack))
-        .route(
-            "/workflows/packs/preview-import",
-            post(post_preview_rule_pack_import),
-        )
-        .route("/workflows/packs/import", post(post_import_rule_pack))
-        .route(
-            "/waitlist/{waitlist_entry_id}/remove",
-            post(post_remove_waitlist_entry),
-        )
-        .route(
-            "/waitlist/offers/{offer_id}/accept",
-            post(post_accept_waitlist_offer),
-        )
-        .route(
-            "/waitlist/offers/{offer_id}/decline",
-            post(post_decline_waitlist_offer),
-        )
-        .route(
-            "/late-cancel-fees/{fee_id}/waive",
-            post(post_waive_late_cancel_fee),
-        )
-        .route(
-            "/lab-cases/{lab_case_id}/try-in",
-            post(post_lab_case_try_in),
-        )
-        .route(
-            "/lab-cases/{lab_case_id}/patient-contacts",
-            post(post_lab_case_patient_contact),
-        )
-        .route("/charts/{chart_id}/state", get(read_chart_state))
-        .route("/charts/{chart_id}/header", get(read_chart_header))
-        .route("/charts/{chart_id}/summary", get(read_chart_summary))
-        .route(
-            "/charts/{chart_id}/referrals",
-            get(read_outgoing_referrals).post(post_outgoing_referral),
-        )
-        .route(
-            "/charts/{chart_id}/referrals/{referral_id}/status",
-            post(post_outgoing_referral_status),
-        )
-        .route(
-            "/charts/{chart_id}/referrals/{referral_id}/report",
-            post(post_specialist_report),
-        )
-        .route("/charts/{chart_id}/estimate", get(read_chart_estimate))
-        .route("/charts/{chart_id}/history", get(read_medical_history))
-        .route(
-            "/charts/{chart_id}/prescriptions",
-            get(read_chart_prescriptions).post(post_prescription),
-        )
-        .route(
-            "/charts/{chart_id}/prescriptions/check",
-            post(check_prescription_safety),
-        )
-        .route(
-            "/charts/{chart_id}/prescriptions/{prescription_id}/annotations",
-            post(post_prescription_annotation),
-        )
-        .route("/charts/{chart_id}/notes", get(read_chart_notes))
-        .route("/charts/{chart_id}/plan-version", get(read_plan_version))
-        .route("/charts/{chart_id}/perio", get(read_current_perio))
-        .route("/charts/{chart_id}/perio/exams", get(read_perio_exams))
-        .route(
-            "/charts/{chart_id}/perio/staging-evidence",
-            get(read_staging_evidence),
-        )
-        .route(
-            "/charts/{chart_id}/perio/exams/{exam_id}",
-            get(read_past_perio_exam),
-        )
-        .route(
-            "/charts/{chart_id}/perio/exams/{exam_id}/comparison",
-            get(read_perio_comparison),
-        )
-        .route(
-            "/charts/{chart_id}/perio/exams/{exam_id}/export",
-            get(export_perio_exam),
-        )
-        .route(
-            "/charts/{chart_id}/perio/exams/{exam_id}/versions",
-            get(read_perio_versions),
-        )
-        .route(
-            "/charts/{chart_id}/perio/exams/{exam_id}/srp-decisions",
-            post(post_srp_decision),
-        )
-        .route(
-            "/charts/{chart_id}/perio/surface-recession",
-            post(post_perio_surface_recession),
-        )
-        .route("/charts/{chart_id}/perio/print", post(record_perio_print))
-        .route("/charts/{chart_id}/entries", get(read_chart_entries))
-        .route("/charts/{chart_id}/today-visit", get(read_todays_visit))
-        .route(
-            "/charts/{chart_id}/procedure-codes",
-            get(read_chart_procedure_codes),
-        )
-        .route(
-            "/charts/{chart_id}/planned-items",
-            get(read_chart_planned_items),
-        )
-        .route(
-            "/charts/{chart_id}/bookable-plan-items",
-            get(read_bookable_plan_items),
-        )
-        .route(
-            "/charts/{chart_id}/booking-history",
-            get(read_booking_history),
-        )
-        .route("/charts/{chart_id}/stops", get(read_chart_stops))
-        .route("/charts/{chart_id}/commands", post(post_chart_command))
-        .route("/charts/{chart_id}/documents", get(read_chart_documents))
-        .route(
-            "/charts/{chart_id}/documents/files",
-            get(read_unregistered_files),
-        )
-        .route(
-            "/charts/{chart_id}/documents/{document_id}/file",
-            get(read_chart_document_file),
-        )
-        .route("/documents/{document_id}/file", get(read_document_file))
-        .route("/api-clients", get(read_api_clients).post(post_api_client))
-        .route(
-            "/api-clients/{api_client_id}/revoke",
-            post(post_revoke_api_client),
-        )
-        .route("/integrations", get(read_integrations))
-        .route(
-            "/messaging/outbound-pause",
-            get(read_outbound_messaging_pause).put(put_outbound_messaging_pause),
-        )
-        .route("/diagnostics/snapshot", get(read_diagnostics_snapshot))
-        .route(
-            "/integrations/{integration_id}/rerun",
-            post(post_rerun_integration),
-        )
-        .route(
-            "/integrations/{integration_id}/pause",
-            post(post_pause_integration),
-        )
-        .route(
-            "/integrations/{integration_id}/resume",
-            post(post_resume_integration),
-        )
-        .route("/v1/openapi.json", get(read_openapi))
-        .route("/v1/sandbox/status", get(read_v1_sandbox_status))
-        .route("/v1/production", get(read_v1_production))
-        .route(
-            "/v1/appointments",
-            get(read_v1_appointments).post(post_v1_appointment),
-        )
-        .route("/v1/payments", post(post_v1_payment))
-        .route("/v1/imaging/ingest", post(post_v1_imaging_ingest))
-        .route("/v1/integrations", get(read_v1_integrations))
-        .route("/offline/heartbeat", post(post_offline_heartbeat))
-        .route("/offline/clock-status", get(read_offline_clock_status))
-        .route("/offline/commands", get(read_offline_commands))
+        .merge(day_end::routes())
+        .merge(reports::routes())
+        .merge(hours::routes())
+        .merge(closures::routes())
+        .merge(booking::routes())
+        .merge(analytics::routes())
+        .merge(lists::routes())
+        .merge(good_faith::routes())
+        .merge(flow::routes())
+        .merge(tasks::routes())
+        .merge(exceptions::routes())
+        .merge(workflows::routes())
+        .merge(lab_cases::routes())
+        .merge(chart_reads::routes())
+        .merge(prescriptions::routes())
+        .merge(perio::routes())
+        .merge(chart_commands::routes())
+        .merge(documents::routes())
+        .merge(integrations::routes())
+        .merge(v1::routes(&state))
+        .merge(offline_clock::routes())
         .fallback(api_not_found);
+    let (api, query_routes) = split_api_routes(api);
     let app = with_api_cache_control(track_routes(refuse_undeclared_queries(
         root.nest("/api", api).with_state(state),
+        query_routes,
     )));
     let app = match ui_directory {
         Some(directory) => mount_ui(app, directory),
@@ -905,55 +360,6 @@ pub fn router(state: AppState, ui_directory: Option<PathBuf>) -> Router {
     };
     with_compression(app)
 }
-
-const ROUTES_WITH_QUERY_STRUCT: [&str; 46] = [
-    "/api/permissions",
-    "/api/people",
-    "/api/persons",
-    "/api/providers",
-    "/api/patients/{patient_id}/coverage-order-suggestion",
-    "/api/patients/{patient_id}/record-bundle",
-    "/api/patients/{patient_id}/tasks",
-    "/api/patients/{patient_id}/reliability",
-    "/api/outreach/campaign-recipients",
-    "/api/patients/{patient_id}/family-statement",
-    "/api/day-sheet",
-    "/api/reports/{name}",
-    "/api/worklists/saved/{worklist_id}/run",
-    "/api/day-book",
-    "/api/huddle",
-    "/api/scorecard",
-    "/api/schedule/gap-candidates",
-    "/api/schedule/month-openings",
-    "/api/openings",
-    "/api/appointment-types",
-    "/api/booking-providers",
-    "/api/booking-openings",
-    "/api/appointments/{appointment_id}/move-check",
-    "/api/charts/{chart_id}/summary",
-    "/api/charts/{chart_id}/estimate",
-    "/api/charts/{chart_id}/state",
-    "/api/charts/{chart_id}/perio/exams",
-    "/api/charts/{chart_id}/bookable-plan-items",
-    "/api/charts/{chart_id}/booking-history",
-    "/api/offices/{office_id}/closures/preview",
-    "/api/waitlist",
-    "/api/tasks",
-    "/api/daily-exceptions",
-    "/api/online-booking/rules",
-    "/api/online-booking/openings",
-    "/api/online-booking/intake-requests",
-    "/api/online-booking/intake-requests/{request_id}/openings",
-    "/api/web-staging/submissions",
-    "/api/v1/production",
-    "/api/v1/appointments",
-    "/api/offline/clock-status",
-    "/api/offline/commands",
-    "/api/workflows/runs",
-    "/api/workflows/approvals",
-    "/api/workflows/alerts",
-    "/api/diagnostics/snapshot",
-];
 
 fn with_api_cache_control(routes: Router) -> Router {
     routes.layer(middleware::from_fn(api_cache_control))
@@ -1046,17 +452,21 @@ async fn track_route_metrics(
     crate::metrics::scope_route(route, next.run(request)).await
 }
 
-fn refuse_undeclared_queries(routes: Router) -> Router {
-    routes.route_layer(middleware::from_fn(refuse_query_without_struct))
+fn refuse_undeclared_queries(routes: Router, query_routes: Arc<HashSet<String>>) -> Router {
+    routes.route_layer(middleware::from_fn_with_state(
+        query_routes,
+        refuse_query_without_struct,
+    ))
 }
 
 async fn refuse_query_without_struct(
+    State(query_routes): State<Arc<HashSet<String>>>,
     matched: MatchedPath,
     request: Request,
     next: Next,
 ) -> Response {
     let has_query = request.uri().query().is_some_and(|query| !query.is_empty());
-    let reads_query = ROUTES_WITH_QUERY_STRUCT.contains(&matched.as_str());
+    let reads_query = query_routes.contains(matched.as_str());
     let reads_with_get = matches!(*request.method(), Method::GET | Method::HEAD);
     if reads_with_get && has_query && !reads_query {
         return ApiError::MalformedBody.into_response();
@@ -1080,67 +490,10 @@ enum ApiError {
         message: String,
         visit: Option<ReplacementVisit>,
     },
-    SlotConflict {
-        conflicts: Vec<ReservationConflictPayload>,
-        message: String,
-        role: Option<payload::ReservationRolePayload>,
-        override_allowed: bool,
-        other_office_id: Option<String>,
-        other_office_name: Option<String>,
-        travel_minutes: Option<i64>,
-        travel_required: Option<bool>,
-    },
-    DuplicatePatient {
-        candidates: Vec<DuplicateCandidatePayload>,
-    },
-    EobDisplacesPatientPayments {
-        message: String,
-        displaced_cents: i64,
-    },
-    BalanceBillingBlocked {
-        message: String,
-        procedure_code: String,
-        contracted_allowed_cents: i64,
-        attempted_cents: i64,
-        overridable: bool,
-    },
-    PredeterminationRequired {
-        message: String,
-        planned_total_cents: i64,
-        threshold_cents: i64,
-        overridable: bool,
-    },
-    ReliabilityRestricted {
-        message: String,
-        effective_misses: i64,
-        restrict_threshold: i64,
-        window_months: u32,
-        release_hours: Option<i64>,
-        override_allowed: bool,
-    },
-    CloseBlocked {
-        blockers: Vec<CloseBlockerPayload>,
-    },
-    AllergyConflict {
-        message: String,
-        alerts: Vec<AllergyAlertPayload>,
-    },
-    PregnancyRiskUnacknowledged {
-        message: String,
-        warning: PregnancyWarningPayload,
-    },
-    PerioSiteConflict {
-        message: String,
-        tooth: u8,
-        site: PerioSitePayload,
-        committed_depth_mm: Option<u8>,
-        attempted_depth_mm: Option<u8>,
-        current_revision: i64,
-    },
-    OfflineClockSkewExceeded {
-        office_pc_id: String,
-        skew_ms: i64,
-        limit_ms: i64,
+    Structured {
+        status: StatusCode,
+        code: &'static str,
+        body: serde_json::Value,
     },
     PasswordTooShort,
     WrongOldPassword,
@@ -1166,12 +519,225 @@ impl ApiError {
         ApiError::Internal
     }
 
-    fn offline_clock_skew_exceeded(office_pc_id: String, skew_ms: i64, limit_ms: i64) -> Self {
-        ApiError::OfflineClockSkewExceeded {
-            office_pc_id,
-            skew_ms,
-            limit_ms,
+    fn structured<T: Serialize>(status: StatusCode, code: &'static str, payload: T) -> Self {
+        match serde_json::to_value(payload) {
+            Ok(body) => ApiError::Structured { status, code, body },
+            Err(err) => ApiError::internal(err),
         }
+    }
+
+    fn is_slot_conflict_code(code: &str) -> bool {
+        matches!(
+            code,
+            "slot_conflict" | "resource_already_reserved" | "provider_booked_at_other_office"
+        )
+    }
+
+    fn slot_conflict(mut payload: SlotConflictPayload) -> Self {
+        let code = if payload.other_office_id.is_some() {
+            "provider_booked_at_other_office"
+        } else if payload.role.is_some() {
+            "resource_already_reserved"
+        } else {
+            "slot_conflict"
+        };
+        payload.error = code.to_string();
+        Self::structured(StatusCode::CONFLICT, code, payload)
+    }
+
+    fn slot_conflict_message(&self) -> Option<&str> {
+        match self {
+            ApiError::Structured { code, body, .. } if Self::is_slot_conflict_code(code) => {
+                body.get("message").and_then(serde_json::Value::as_str)
+            }
+            _ => None,
+        }
+    }
+
+    fn without_slot_override(mut self) -> Self {
+        if let ApiError::Structured { code, body, .. } = &mut self
+            && Self::is_slot_conflict_code(code)
+            && let Some(object) = body.as_object_mut()
+        {
+            object.insert(
+                "override_allowed".to_string(),
+                serde_json::Value::Bool(false),
+            );
+        }
+        self
+    }
+
+    fn duplicate_patient(candidates: Vec<DuplicateCandidatePayload>) -> Self {
+        let code = "duplicate_patient";
+        Self::structured(
+            StatusCode::CONFLICT,
+            code,
+            DuplicatePatientPayload {
+                error: code.to_string(),
+                message: DUPLICATE_PATIENT_MESSAGE.to_string(),
+                candidates,
+            },
+        )
+    }
+
+    fn eob_displaces_patient_payments(message: String, displaced_cents: i64) -> Self {
+        let code = "eob_displaces_patient_payments";
+        Self::structured(
+            StatusCode::CONFLICT,
+            code,
+            EobDisplacesPayload {
+                error: code.to_string(),
+                message,
+                displaced_cents,
+            },
+        )
+    }
+
+    fn balance_billing_blocked(
+        message: String,
+        procedure_code: String,
+        contracted_allowed_cents: i64,
+        attempted_cents: i64,
+        overridable: bool,
+    ) -> Self {
+        let code = "balance_billing_blocked";
+        Self::structured(
+            StatusCode::CONFLICT,
+            code,
+            BalanceBillingBlockedPayload {
+                error: code.to_string(),
+                message,
+                code: procedure_code,
+                contracted_allowed_cents,
+                attempted_cents,
+                overridable,
+            },
+        )
+    }
+
+    fn predetermination_required(
+        message: String,
+        planned_total_cents: i64,
+        threshold_cents: i64,
+        overridable: bool,
+    ) -> Self {
+        let code = "predetermination_required";
+        Self::structured(
+            StatusCode::CONFLICT,
+            code,
+            PredeterminationRequiredPayload {
+                error: code.to_string(),
+                message,
+                planned_total_cents,
+                threshold_cents,
+                overridable,
+            },
+        )
+    }
+
+    fn reliability_restricted(
+        message: String,
+        effective_misses: i64,
+        restrict_threshold: i64,
+        window_months: u32,
+        release_hours: Option<i64>,
+        override_allowed: bool,
+    ) -> Self {
+        let code = "reliability_prime_time_restricted";
+        Self::structured(
+            StatusCode::CONFLICT,
+            code,
+            ReliabilityRestrictedPayload {
+                error: code.to_string(),
+                message,
+                effective_misses,
+                restrict_threshold,
+                window_months,
+                release_hours,
+                overridable: override_allowed,
+            },
+        )
+    }
+
+    fn close_blocked(blockers: Vec<CloseBlockerPayload>) -> Self {
+        let code = "close_blocked";
+        Self::structured(
+            StatusCode::CONFLICT,
+            code,
+            CloseBlockedPayload {
+                error: code.to_string(),
+                message: CLOSE_BLOCKED_MESSAGE.to_string(),
+                override_allowed: true,
+                blockers,
+            },
+        )
+    }
+
+    fn allergy_conflict(message: String, alerts: Vec<AllergyAlertPayload>) -> Self {
+        let code = "allergy_conflict";
+        Self::structured(
+            StatusCode::CONFLICT,
+            code,
+            AllergyConflictPayload {
+                error: code.to_string(),
+                message,
+                alerts,
+            },
+        )
+    }
+
+    fn pregnancy_risk_unacknowledged(message: String, warning: PregnancyWarningPayload) -> Self {
+        let code = "pregnancy_risk_unacknowledged";
+        Self::structured(
+            StatusCode::CONFLICT,
+            code,
+            PregnancyRiskConflictPayload {
+                error: code.to_string(),
+                message,
+                warning,
+            },
+        )
+    }
+
+    fn perio_site_conflict(
+        message: String,
+        tooth: u8,
+        site: PerioSite,
+        committed_depth_mm: Option<u8>,
+        attempted_depth_mm: Option<u8>,
+        current_revision: i64,
+    ) -> Self {
+        let code = "perio_site_conflict";
+        Self::structured(
+            StatusCode::CONFLICT,
+            code,
+            PerioSiteConflictPayload {
+                error: code.to_string(),
+                message,
+                tooth,
+                site,
+                committed_depth_mm,
+                attempted_depth_mm,
+                current_revision,
+            },
+        )
+    }
+
+    fn offline_clock_skew_exceeded(office_pc_id: String, skew_ms: i64, limit_ms: i64) -> Self {
+        let code = "offline_clock_skew_exceeded";
+        let message =
+            prakari::offline_clock::skew_refusal_sentence(&office_pc_id, skew_ms, limit_ms);
+        Self::structured(
+            StatusCode::CONFLICT,
+            code,
+            OfflineClockSkewExceededPayload {
+                error: code.to_string(),
+                message,
+                office_pc_id,
+                skew_ms,
+                limit_ms,
+            },
+        )
     }
 
     fn status_and_code(&self) -> (StatusCode, &'static str) {
@@ -1183,42 +749,7 @@ impl ApiError {
             ApiError::SignInDisabled => (StatusCode::FORBIDDEN, "sign_in_disabled"),
             ApiError::Forbidden | ApiError::Denied(_) => (StatusCode::FORBIDDEN, "forbidden"),
             ApiError::Refused { code, .. } => (StatusCode::CONFLICT, code),
-            ApiError::SlotConflict {
-                role,
-                other_office_id,
-                ..
-            } => (
-                StatusCode::CONFLICT,
-                if other_office_id.is_some() {
-                    "provider_booked_at_other_office"
-                } else if role.is_some() {
-                    "resource_already_reserved"
-                } else {
-                    "slot_conflict"
-                },
-            ),
-            ApiError::DuplicatePatient { .. } => (StatusCode::CONFLICT, "duplicate_patient"),
-            ApiError::EobDisplacesPatientPayments { .. } => {
-                (StatusCode::CONFLICT, "eob_displaces_patient_payments")
-            }
-            ApiError::BalanceBillingBlocked { .. } => {
-                (StatusCode::CONFLICT, "balance_billing_blocked")
-            }
-            ApiError::PredeterminationRequired { .. } => {
-                (StatusCode::CONFLICT, "predetermination_required")
-            }
-            ApiError::ReliabilityRestricted { .. } => {
-                (StatusCode::CONFLICT, "reliability_prime_time_restricted")
-            }
-            ApiError::CloseBlocked { .. } => (StatusCode::CONFLICT, "close_blocked"),
-            ApiError::AllergyConflict { .. } => (StatusCode::CONFLICT, "allergy_conflict"),
-            ApiError::PregnancyRiskUnacknowledged { .. } => {
-                (StatusCode::CONFLICT, "pregnancy_risk_unacknowledged")
-            }
-            ApiError::PerioSiteConflict { .. } => (StatusCode::CONFLICT, "perio_site_conflict"),
-            ApiError::OfflineClockSkewExceeded { .. } => {
-                (StatusCode::CONFLICT, "offline_clock_skew_exceeded")
-            }
+            ApiError::Structured { status, code, .. } => (*status, code),
             ApiError::PasswordTooShort => (StatusCode::BAD_REQUEST, "password_too_short"),
             ApiError::WrongOldPassword => (StatusCode::BAD_REQUEST, "wrong_old_password"),
             ApiError::InvalidDate => (StatusCode::BAD_REQUEST, "invalid_date"),
@@ -1248,159 +779,7 @@ impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         let (status, code) = self.status_and_code();
         match self {
-            ApiError::SlotConflict {
-                conflicts,
-                message,
-                role,
-                override_allowed,
-                other_office_id,
-                other_office_name,
-                travel_minutes,
-                travel_required,
-            } => {
-                let payload = SlotConflictPayload {
-                    error: code.to_string(),
-                    message: Some(message),
-                    role,
-                    override_allowed,
-                    conflicts,
-                    other_office_id,
-                    other_office_name,
-                    travel_minutes,
-                    travel_required,
-                };
-                (status, Json(payload)).into_response()
-            }
-            ApiError::DuplicatePatient { candidates } => {
-                let payload = DuplicatePatientPayload {
-                    error: code.to_string(),
-                    message: DUPLICATE_PATIENT_MESSAGE.to_string(),
-                    candidates,
-                };
-                (status, Json(payload)).into_response()
-            }
-            ApiError::EobDisplacesPatientPayments {
-                message,
-                displaced_cents,
-            } => {
-                let payload = EobDisplacesPayload {
-                    error: code.to_string(),
-                    message,
-                    displaced_cents,
-                };
-                (status, Json(payload)).into_response()
-            }
-            ApiError::BalanceBillingBlocked {
-                message,
-                procedure_code,
-                contracted_allowed_cents,
-                attempted_cents,
-                overridable,
-            } => {
-                let payload = BalanceBillingBlockedPayload {
-                    error: code.to_string(),
-                    message,
-                    code: procedure_code,
-                    contracted_allowed_cents,
-                    attempted_cents,
-                    overridable,
-                };
-                (status, Json(payload)).into_response()
-            }
-            ApiError::PredeterminationRequired {
-                message,
-                planned_total_cents,
-                threshold_cents,
-                overridable,
-            } => {
-                let payload = PredeterminationRequiredPayload {
-                    error: code.to_string(),
-                    message,
-                    planned_total_cents,
-                    threshold_cents,
-                    overridable,
-                };
-                (status, Json(payload)).into_response()
-            }
-            ApiError::ReliabilityRestricted {
-                message,
-                effective_misses,
-                restrict_threshold,
-                window_months,
-                release_hours,
-                override_allowed,
-            } => {
-                let payload = ReliabilityRestrictedPayload {
-                    error: code.to_string(),
-                    message,
-                    effective_misses,
-                    restrict_threshold,
-                    window_months,
-                    release_hours,
-                    overridable: override_allowed,
-                };
-                (status, Json(payload)).into_response()
-            }
-            ApiError::CloseBlocked { blockers } => {
-                let payload = CloseBlockedPayload {
-                    error: code.to_string(),
-                    message: CLOSE_BLOCKED_MESSAGE.to_string(),
-                    override_allowed: true,
-                    blockers,
-                };
-                (status, Json(payload)).into_response()
-            }
-            ApiError::AllergyConflict { message, alerts } => {
-                let payload = AllergyConflictPayload {
-                    error: code.to_string(),
-                    message,
-                    alerts,
-                };
-                (status, Json(payload)).into_response()
-            }
-            ApiError::PregnancyRiskUnacknowledged { message, warning } => {
-                let payload = PregnancyRiskConflictPayload {
-                    error: code.to_string(),
-                    message,
-                    warning,
-                };
-                (status, Json(payload)).into_response()
-            }
-            ApiError::PerioSiteConflict {
-                message,
-                tooth,
-                site,
-                committed_depth_mm,
-                attempted_depth_mm,
-                current_revision,
-            } => {
-                let payload = PerioSiteConflictPayload {
-                    error: code.to_string(),
-                    message,
-                    tooth,
-                    site,
-                    committed_depth_mm,
-                    attempted_depth_mm,
-                    current_revision,
-                };
-                (status, Json(payload)).into_response()
-            }
-            ApiError::OfflineClockSkewExceeded {
-                office_pc_id,
-                skew_ms,
-                limit_ms,
-            } => {
-                let message =
-                    prakari::offline_clock::skew_refusal_sentence(&office_pc_id, skew_ms, limit_ms);
-                let payload = OfflineClockSkewExceededPayload {
-                    error: code.to_string(),
-                    message,
-                    office_pc_id,
-                    skew_ms,
-                    limit_ms,
-                };
-                (status, Json(payload)).into_response()
-            }
+            ApiError::Structured { status, body, .. } => (status, Json(body)).into_response(),
             ApiError::Refused { message, visit, .. } => match visit {
                 Some(visit) => {
                     let payload = ReplacementStillBookedPayload {
@@ -1561,6 +940,76 @@ impl<T: DeserializeOwned> FromRequestParts<AppState> for Params<T> {
     }
 }
 
+struct StrictJson<T>(T);
+
+impl<T: DeserializeOwned> FromRequest<AppState> for StrictJson<T> {
+    type Rejection = ApiError;
+
+    async fn from_request(req: Request, state: &AppState) -> Result<Self, Self::Rejection> {
+        Json::<T>::from_request(req, state)
+            .await
+            .map(|Json(body)| StrictJson(body))
+            .map_err(|_| ApiError::MalformedBody)
+    }
+}
+
+fn require_idempotency_key(key: &str) -> Result<(), ApiError> {
+    if key.trim().is_empty() {
+        return Err(ApiError::EmptyIdempotencyKey);
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy)]
+enum IdempotencyMapping {
+    Conflict,
+    Refused(&'static str),
+    Unexpected,
+}
+
+#[derive(Clone, Copy)]
+enum ForbiddenMapping {
+    Plain,
+    PermissionName,
+}
+
+fn map_common_command_error(
+    failure: CommandError,
+    idempotency: IdempotencyMapping,
+    domain: impl FnOnce(CommandError) -> ApiError,
+) -> ApiError {
+    map_command_error_with(failure, ForbiddenMapping::Plain, idempotency, domain)
+}
+
+fn map_command_error_with(
+    failure: CommandError,
+    forbidden: ForbiddenMapping,
+    idempotency: IdempotencyMapping,
+    domain: impl FnOnce(CommandError) -> ApiError,
+) -> ApiError {
+    match failure {
+        CommandError::SystemUser | CommandError::UnknownUser | CommandError::Deactivated => {
+            ApiError::Unauthenticated
+        }
+        CommandError::Forbidden { permission } => match forbidden {
+            ForbiddenMapping::Plain => ApiError::Forbidden,
+            ForbiddenMapping::PermissionName => ApiError::Denied(permission.as_str()),
+        },
+        CommandError::OfflineClockSkewExceeded {
+            office_pc_id,
+            skew_ms,
+            limit_ms,
+        } => ApiError::offline_clock_skew_exceeded(office_pc_id, skew_ms, limit_ms),
+        CommandError::IdempotencyKeyReused { .. } => match idempotency {
+            IdempotencyMapping::Conflict => ApiError::Conflict("idempotency_key_reused"),
+            IdempotencyMapping::Refused(sentence) => refusal("idempotency_key_reused", sentence),
+            IdempotencyMapping::Unexpected => ApiError::internal(failure),
+        },
+        CommandError::Database(err) => ApiError::internal(err),
+        other => domain(other),
+    }
+}
+
 fn repeated_query_values(query: Option<&str>, name: &str) -> Vec<String> {
     let mut values = Vec::new();
     let Some(query) = query else {
@@ -1673,14 +1122,14 @@ fn clinical_failure(failure: ClinicalError) -> ApiError {
 }
 
 fn chart_read_failure(failure: CommandError) -> ApiError {
-    match failure {
-        CommandError::SystemUser | CommandError::UnknownUser | CommandError::Deactivated => {
-            ApiError::Unauthenticated
-        }
-        CommandError::Forbidden { .. } => ApiError::Forbidden,
-        CommandError::Clinical(failure) => clinical_failure(failure),
-        CommandError::Zone(failure) => zone_failure(failure),
-        CommandError::Document(failure) => document_refusal(failure),
-        other => ApiError::internal(other),
-    }
+    map_common_command_error(
+        failure,
+        IdempotencyMapping::Unexpected,
+        |other| match other {
+            CommandError::Clinical(failure) => clinical_failure(failure),
+            CommandError::Zone(failure) => zone_failure(failure),
+            CommandError::Document(failure) => document_refusal(failure),
+            other => ApiError::internal(other),
+        },
+    )
 }

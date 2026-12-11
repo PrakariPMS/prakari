@@ -6,6 +6,7 @@
     StaffTaskPayload,
     WorkflowAlertPayload,
   } from './api/types';
+  import OverlayCard from './OverlayCard.svelte';
   import { reliabilityBreakdownText, reliabilityPillText } from './reliability';
   import {
     NOT_SET,
@@ -80,36 +81,33 @@
   }
 </script>
 
-<div class="layer" data-testid="patient-card" role="dialog" aria-label="Patient details">
-  <button class="scrim" type="button" aria-label="Close" onclick={onclose}></button>
-  <div class="panel">
-    <div class="head">
-      <div class="head-title">
-        <h2 data-testid="patient-card-name">{name(card.display_name)}</h2>
-        {#if reliabilityPill !== null && reliability !== null}
-          <span
-            class="reliability-pill"
-            data-testid="patient-card-reliability"
-            title={reliabilityBreakdownText(reliability)}
-          >
-            {reliabilityPill}
-          </span>
-        {/if}
-      </div>
-      <div class="head-actions">
-        {#if canMerge}
-          <button
-            class="merge-btn"
-            type="button"
-            data-testid="patient-card-merge-button"
-            onclick={onmerge}
-          >
-            Merge duplicate patient
-          </button>
-        {/if}
-        <button class="close" type="button" aria-label="Close" onclick={onclose}>×</button>
-      </div>
+<OverlayCard testid="patient-card" ariaLabel="Patient details" headAlign="center" {onclose}>
+  {#snippet heading()}
+    <div class="head-title">
+      <h2 data-testid="patient-card-name">{name(card.display_name)}</h2>
+      {#if reliabilityPill !== null && reliability !== null}
+        <span
+          class="reliability-pill"
+          data-testid="patient-card-reliability"
+          title={reliabilityBreakdownText(reliability)}
+        >
+          {reliabilityPill}
+        </span>
+      {/if}
     </div>
+  {/snippet}
+  {#snippet headerActions()}
+    {#if canMerge}
+      <button
+        class="merge-btn"
+        type="button"
+        data-testid="patient-card-merge-button"
+        onclick={onmerge}
+      >
+        Merge duplicate patient
+      </button>
+    {/if}
+  {/snippet}
     {#if workflowAlerts.length > 0}
       <div class="wf-alert-stack" role="alert" data-testid="patient-workflow-alerts">
         {#each workflowAlerts as alert (alert.id)}
@@ -339,57 +337,9 @@
         </tbody>
       </table>
     {/if}
-  </div>
-</div>
+</OverlayCard>
 
 <style>
-  .layer {
-    position: fixed;
-    inset: 0;
-    z-index: 40;
-    display: flex;
-    justify-content: center;
-    align-items: flex-start;
-    padding: 8vh 16px 16px;
-  }
-
-  .scrim {
-    position: absolute;
-    inset: 0;
-    border: 0;
-    padding: 0;
-    background: rgba(18, 21, 28, 0.35);
-    cursor: default;
-  }
-
-  .panel {
-    position: relative;
-    z-index: 1;
-    width: min(880px, 100%);
-    max-height: calc(100vh - 12vh - 16px);
-    overflow: auto;
-    padding: 0 16px 16px;
-    background: var(--surface);
-    border: 1px solid var(--hairline);
-    border-radius: var(--radius-panel);
-    box-shadow: 0 16px 40px rgba(16, 24, 40, 0.16);
-    font-size: 13px;
-  }
-
-  .head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-    padding: 16px 0 8px;
-  }
-
-  .head-actions {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-  }
-
   .head-title {
     display: flex;
     align-items: center;
@@ -445,29 +395,12 @@
     color: var(--on-accent);
   }
 
-  h2 {
-    margin: 0;
-    font-size: 16px;
-    font-weight: 650;
-  }
-
   h3 {
     margin: 16px 0 6px;
     font-size: 12px;
     font-weight: 650;
     color: var(--secondary);
     text-transform: uppercase;
-  }
-
-  .close {
-    width: 32px;
-    height: 32px;
-    border: 0;
-    border-radius: 8px;
-    background: transparent;
-    color: var(--secondary);
-    font-size: 20px;
-    line-height: 1;
   }
 
   .facts {
@@ -492,26 +425,11 @@
     flex-wrap: wrap;
   }
 
-  .muted {
-    color: var(--secondary);
-  }
-
-  table {
-    width: 100%;
-    border-collapse: collapse;
-  }
-
   th,
   td {
     padding: 4px 8px;
-    text-align: left;
-    border-bottom: 1px solid var(--hairline);
   }
 
-  th {
-    color: var(--secondary);
-    font-weight: 600;
-  }
   .section-head {
     display: flex;
     align-items: center;

@@ -2,6 +2,8 @@ use std::collections::BTreeSet;
 
 use chrono::Duration;
 use rusqlite::{OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+use ts_rs::TS;
 
 use crate::commands::{self, CommandError, CommandRequest, ReadTarget, Reader};
 use crate::credentials;
@@ -74,20 +76,7 @@ pub enum AccessError {
     Database(rusqlite::Error),
 }
 
-impl From<rusqlite::Error> for AccessError {
-    fn from(failure: rusqlite::Error) -> Self {
-        AccessError::Database(failure)
-    }
-}
-
-impl From<AccessError> for CommandError {
-    fn from(failure: AccessError) -> Self {
-        match failure {
-            AccessError::Database(failure) => CommandError::Database(failure),
-            other => CommandError::Access(other),
-        }
-    }
-}
+crate::commands::command_error_impl!(AccessError => Access);
 
 impl From<DeactivationRefusal> for AccessError {
     fn from(refusal: DeactivationRefusal) -> Self {
@@ -566,6 +555,16 @@ pub fn reactivate_user(
     )
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(rename = "UserActionPayload")]
+pub enum UserAction {
+    Deactivate,
+    Undo,
+    Reactivate,
+    ClearSecondFactor,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ListedUser {
     pub id: String,
@@ -574,6 +573,26 @@ pub struct ListedUser {
     pub state: DeactivationState,
     pub allowed_actions: Vec<DeactivationEvent>,
     pub can_clear_second_factor: bool,
+}
+
+impl ListedUser {
+    /// All actions offered to the reader for this user, combining lifecycle
+    /// deactivation transitions with second-factor clearance eligibility.
+    pub fn user_actions(&self) -> Vec<UserAction> {
+        let mut actions: Vec<UserAction> = self
+            .allowed_actions
+            .iter()
+            .map(|event| match event {
+                DeactivationEvent::Deactivate => UserAction::Deactivate,
+                DeactivationEvent::Undo => UserAction::Undo,
+                DeactivationEvent::Reactivate => UserAction::Reactivate,
+            })
+            .collect();
+        if self.can_clear_second_factor {
+            actions.push(UserAction::ClearSecondFactor);
+        }
+        actions
+    }
 }
 
 pub fn list_users(db: &Db, reader: &Reader) -> Result<Vec<ListedUser>, CommandError> {
@@ -1031,4 +1050,51 @@ fn acknowledged_pairs(
     statement
         .query_map([user_id], |row| Ok((row.get(0)?, row.get(1)?)))?
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_user(
+        allowed_actions: Vec<DeactivationEvent>,
+        can_clear_second_factor: bool,
+    ) -> ListedUser {
+        ListedUser {
+            id: "u1".to_string(),
+            name: "Dr. Patel".to_string(),
+            login: Some("patel".to_string()),
+            state: DeactivationState::Active,
+            allowed_actions,
+            can_clear_second_factor,
+        }
+    }
+
+    #[test]
+    fn user_actions_appends_clear_second_factor_only_when_eligible() {
+        let without = sample_user(vec![DeactivationEvent::Deactivate], false);
+        assert_eq!(without.user_actions(), vec![UserAction::Deactivate]);
+
+        let with = sample_user(
+            vec![DeactivationEvent::Undo, DeactivationEvent::Reactivate],
+            true,
+        );
+        assert_eq!(
+            with.user_actions(),
+            vec![
+                UserAction::Undo,
+                UserAction::Reactivate,
+                UserAction::ClearSecondFactor,
+            ]
+        );
+    }
+
+    #[test]
+    fn user_actions_can_offer_only_clear_second_factor() {
+        let only_clear = sample_user(Vec::new(), true);
+        assert_eq!(
+            only_clear.user_actions(),
+            vec![UserAction::ClearSecondFactor]
+        );
+    }
 }

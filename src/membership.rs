@@ -1,5 +1,7 @@
 use chrono::NaiveDate;
 use rusqlite::{OptionalExtension, params};
+use serde::Serialize;
+use ts_rs::TS;
 
 use crate::charges::{self, ChargeError};
 use crate::clinical::{self, AnatomicalTargetInput, ClinicalError, CompletedProcedure};
@@ -41,34 +43,15 @@ pub enum MembershipError {
     Database(rusqlite::Error),
 }
 
-impl From<rusqlite::Error> for MembershipError {
-    fn from(failure: rusqlite::Error) -> Self {
-        MembershipError::Database(failure)
-    }
-}
+crate::commands::command_error_impl!(
+    MembershipError => Membership,
+    zone: zone,
+    into: [Zone, Clinical, Charge]
+);
 
-impl From<ZoneError> for MembershipError {
-    fn from(failure: ZoneError) -> Self {
-        match failure {
-            ZoneError::Database(failure) => MembershipError::Database(failure),
-            other => MembershipError::Zone(other),
-        }
-    }
-}
-
-impl From<MembershipError> for CommandError {
-    fn from(failure: MembershipError) -> Self {
-        match failure {
-            MembershipError::Database(failure) => CommandError::Database(failure),
-            MembershipError::Zone(failure) => CommandError::from(failure),
-            MembershipError::Clinical(failure) => CommandError::from(failure),
-            MembershipError::Charge(failure) => CommandError::from(failure),
-            other => CommandError::Membership(other),
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(rename = "MembershipActionPayload")]
 pub enum MembershipAction {
     Enrol,
     Renew,

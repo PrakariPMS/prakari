@@ -1,10 +1,10 @@
 use axum::Json;
-use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
 use prakari::benefit_year::{self, AccumulatorError, NewAccumulatorCorrection};
-use prakari::commands::{CommandError, CommandRequest, Reader};
+use prakari::commands::CommandError;
 use prakari::dates::parse_date;
 use prakari::documents;
 use prakari::predeterminations::{
@@ -16,7 +16,10 @@ use prakari::verifications::{self, NewVerification, VerificationError};
 
 use super::documents::{stored_file_response, with_document_security_headers};
 use super::people::registration_failure;
-use super::{ApiError, AppState, Authenticated, Params, payload_hash, refusal};
+use super::{
+    ApiError, ApiRoutes, AppState, Authenticated, IdempotencyMapping, Params, StrictJson,
+    map_common_command_error, refusal, require_idempotency_key,
+};
 use crate::payload::{
     AccumulatorCorrectionPayload, AddCoverageRequest, CorrectAccumulatorRequest,
     CoverageAddedPayload, CoverageOrderSuggestionPayload, CoverageOrderSuggestionQuery,
@@ -28,70 +31,60 @@ use crate::payload::{
 };
 use crate::payload::{RecordVerificationRequest, VerificationRecordedPayload};
 
-pub(super) async fn post_coverage(
-    State(app): State<AppState>,
-    caller: Authenticated,
-    Path(patient_id): Path<String>,
-    body: Result<Json<AddCoverageRequest>, JsonRejection>,
-) -> Result<Json<CoverageAddedPayload>, ApiError> {
-    let Json(body) = body.map_err(|_| ApiError::MalformedBody)?;
-    if body.idempotency_key.is_empty() {
-        return Err(ApiError::EmptyIdempotencyKey);
-    }
-    let effective_from = parse_date(&body.effective_from).ok_or(ApiError::InvalidDate)?;
-    let user_id = caller.user_id;
-    let added = app
-        .store
-        .call(move |db| {
-            let request_hash = payload_hash(&(&patient_id, &body))?;
-            let request = CommandRequest {
-                user_id: &user_id,
-                idempotency_key: &body.idempotency_key,
-                request_hash: &request_hash,
-            };
-            let coverage = NewCoverage {
-                patient_id: &patient_id,
-                insurance_plan_id: &body.insurance_plan_id,
-                subscriber_person_id: &body.subscriber_person_id,
-                subscriber_relationship: body.subscriber_relationship.into(),
-                member_id: body.member_id.as_deref(),
-                group_number: body.group_number.as_deref(),
-                ordinal: body.ordinal.into(),
-                effective_from,
-                demote_existing_primary: body.demote_existing_primary,
-            };
-            registration::add_coverage(db, &request, &coverage)
-                .map(|coverage_id| CoverageAddedPayload { coverage_id })
-                .map_err(registration_failure)
-        })
-        .await
-        .map_err(ApiError::internal)??;
-    Ok(Json(added))
+pub(super) fn routes() -> ApiRoutes {
+    ApiRoutes::new()
+        .route("/insurance-plans", get(read_insurance_plans))
+        .route("/patients/{patient_id}/coverage", post(post_coverage))
+        .route(
+            "/patients/{patient_id}/coverage-cards",
+            post(post_coverage_card),
+        )
+        .route(
+            "/patients/{patient_id}/coverage-cards/files",
+            get(read_unfiled_card_files),
+        )
+        .route(
+            "/patients/{patient_id}/coverage/{coverage_id}/cards/{document_id}",
+            get(read_coverage_card_file),
+        )
+        .query_route(
+            "/patients/{patient_id}/coverage-order-suggestion",
+            get(read_coverage_order_suggestion),
+        )
+        .route(
+            "/patients/{patient_id}/coverage/{coverage_id}/verifications",
+            post(post_verification),
+        )
+        .route(
+            "/patients/{patient_id}/coverages/{coverage_id}/accumulator-corrections",
+            post(post_accumulator_correction),
+        )
+        .route(
+            "/patients/{patient_id}/predeterminations",
+            post(post_predetermination),
+        )
+        .route(
+            "/patients/{patient_id}/predetermination-requests",
+            post(post_predetermination_request),
+        )
 }
 
-pub(super) async fn post_coverage_card(
+async fn post_coverage(
     State(app): State<AppState>,
     caller: Authenticated,
     Path(patient_id): Path<String>,
-    body: Result<Json<ScanInsuranceCardRequest>, JsonRejection>,
-) -> Result<(StatusCode, Json<ScannedCoverageCardPayload>), ApiError> {
-    let Json(body) = body.map_err(|_| ApiError::MalformedBody)?;
-    if body.idempotency_key.is_empty() {
-        return Err(ApiError::EmptyIdempotencyKey);
-    }
+    StrictJson(body): StrictJson<AddCoverageRequest>,
+) -> Result<Json<CoverageAddedPayload>, ApiError> {
+    require_idempotency_key(&body.idempotency_key)?;
     let effective_from = parse_date(&body.effective_from).ok_or(ApiError::InvalidDate)?;
-    let user_id = caller.user_id;
-    let scanned = app
-        .store
-        .call(move |db| {
-            let request_hash = payload_hash(&(&patient_id, &body))?;
-            let request = CommandRequest {
-                user_id: &user_id,
-                idempotency_key: &body.idempotency_key,
-                request_hash: &request_hash,
-            };
-            let card = NewCoverageCard {
-                coverage: NewCoverage {
+    let key = body.idempotency_key.clone();
+    let added = app
+        .run_command(
+            caller,
+            key,
+            AppState::hash(&(&patient_id, &body)),
+            move |db, request| {
+                let coverage = NewCoverage {
                     patient_id: &patient_id,
                     insurance_plan_id: &body.insurance_plan_id,
                     subscriber_person_id: &body.subscriber_person_id,
@@ -101,47 +94,76 @@ pub(super) async fn post_coverage_card(
                     ordinal: body.ordinal.into(),
                     effective_from,
                     demote_existing_primary: body.demote_existing_primary,
-                },
-                relative_path: &body.relative_path,
-                side: body.side.into(),
-            };
-            registration::scan_insurance_card(db, &request, &card)
-                .map(ScannedCoverageCardPayload::from)
-                .map_err(registration_failure)
-        })
-        .await
-        .map_err(ApiError::internal)??;
+                };
+                registration::add_coverage(db, request, &coverage)
+                    .map(|coverage_id| CoverageAddedPayload { coverage_id })
+                    .map_err(registration_failure)
+            },
+        )
+        .await?;
+    Ok(Json(added))
+}
+
+async fn post_coverage_card(
+    State(app): State<AppState>,
+    caller: Authenticated,
+    Path(patient_id): Path<String>,
+    StrictJson(body): StrictJson<ScanInsuranceCardRequest>,
+) -> Result<(StatusCode, Json<ScannedCoverageCardPayload>), ApiError> {
+    require_idempotency_key(&body.idempotency_key)?;
+    let effective_from = parse_date(&body.effective_from).ok_or(ApiError::InvalidDate)?;
+    let key = body.idempotency_key.clone();
+    let scanned = app
+        .run_command(
+            caller,
+            key,
+            AppState::hash(&(&patient_id, &body)),
+            move |db, request| {
+                let card = NewCoverageCard {
+                    coverage: NewCoverage {
+                        patient_id: &patient_id,
+                        insurance_plan_id: &body.insurance_plan_id,
+                        subscriber_person_id: &body.subscriber_person_id,
+                        subscriber_relationship: body.subscriber_relationship.into(),
+                        member_id: body.member_id.as_deref(),
+                        group_number: body.group_number.as_deref(),
+                        ordinal: body.ordinal.into(),
+                        effective_from,
+                        demote_existing_primary: body.demote_existing_primary,
+                    },
+                    relative_path: &body.relative_path,
+                    side: body.side.into(),
+                };
+                registration::scan_insurance_card(db, request, &card)
+                    .map(ScannedCoverageCardPayload::from)
+                    .map_err(registration_failure)
+            },
+        )
+        .await?;
     Ok((StatusCode::CREATED, Json(scanned)))
 }
 
-pub(super) async fn read_unfiled_card_files(
+async fn read_unfiled_card_files(
     State(app): State<AppState>,
     Path(patient_id): Path<String>,
     caller: Authenticated,
 ) -> Result<Json<Vec<String>>, ApiError> {
     let pending = app
-        .store
-        .call(move |db| {
-            let reader = Reader {
-                user_id: &caller.user_id,
-            };
-            documents::prepare_unfiled_card_files(db, &reader, &patient_id)
+        .run_read(caller, move |db, reader| {
+            documents::prepare_unfiled_card_files(db, reader, &patient_id)
                 .map_err(registration_failure)
         })
-        .await
-        .map_err(ApiError::internal)??;
+        .await?;
     let scanned = tokio::task::spawn_blocking(move || pending.scan_disk())
         .await
         .map_err(ApiError::internal)?;
     let files = app
-        .store
-        .call(move |db| scanned.finish(db).map_err(registration_failure))
-        .await
-        .map_err(ApiError::internal)??;
+        .run_call(move |db| scanned.finish(db).map_err(registration_failure))
+        .await?;
     Ok(Json(files))
 }
 
-pub(super) async fn read_coverage_card_file(
+async fn read_coverage_card_file(
     State(app): State<AppState>,
     Path((patient_id, coverage_id, document_id)): Path<(String, String, String)>,
     caller: Result<Authenticated, ApiError>,
@@ -170,45 +192,35 @@ async fn coverage_card_file_response(
 ) -> Result<Response, ApiError> {
     let caller = caller?;
     let pending = app
-        .store
-        .call(move |db| {
-            let reader = Reader {
-                user_id: &caller.user_id,
-            };
+        .run_read(caller, move |db, reader| {
             documents::prepare_coverage_card_file(
                 db,
-                &reader,
+                reader,
                 &patient_id,
                 &coverage_id,
                 &document_id,
             )
             .map_err(registration_failure)
         })
-        .await
-        .map_err(ApiError::internal)??;
+        .await?;
     let loaded = tokio::task::spawn_blocking(move || pending.read_from_disk())
         .await
         .map_err(ApiError::internal)?;
     let file = app
-        .store
-        .call(move |db| loaded.finish(db).map_err(registration_failure))
-        .await
-        .map_err(ApiError::internal)??;
+        .run_call(move |db| loaded.finish(db).map_err(registration_failure))
+        .await?;
     stored_file_response(file)
 }
 
-pub(super) async fn read_coverage_order_suggestion(
+async fn read_coverage_order_suggestion(
     State(app): State<AppState>,
     caller: Authenticated,
     Path(patient_id): Path<String>,
     Params(query): Params<CoverageOrderSuggestionQuery>,
 ) -> Result<Json<CoverageOrderSuggestionPayload>, ApiError> {
     let effective_from = parse_date(&query.effective_from).ok_or(ApiError::InvalidDate)?;
-    let user_id = caller.user_id;
     let suggestion = app
-        .store
-        .call(move |db| {
-            let reader = Reader { user_id: &user_id };
+        .run_read(caller, move |db, reader| {
             let request = CoverageOrderQuery {
                 patient_id: &patient_id,
                 insurance_plan_id: &query.insurance_plan_id,
@@ -216,129 +228,108 @@ pub(super) async fn read_coverage_order_suggestion(
                 subscriber_relationship: query.subscriber_relationship.into(),
                 effective_from,
             };
-            registration::suggest_coverage_order(db, &reader, &request)
+            registration::suggest_coverage_order(db, reader, &request)
                 .map(CoverageOrderSuggestionPayload::from)
                 .map_err(registration_failure)
         })
-        .await
-        .map_err(ApiError::internal)??;
+        .await?;
     Ok(Json(suggestion))
 }
 
-pub(super) async fn post_predetermination(
+async fn post_predetermination(
     State(app): State<AppState>,
     caller: Authenticated,
     Path(patient_id): Path<String>,
-    body: Result<Json<RecordPredeterminationRequest>, JsonRejection>,
+    StrictJson(body): StrictJson<RecordPredeterminationRequest>,
 ) -> Result<Json<PredeterminationRecordedPayload>, ApiError> {
-    let Json(body) = body.map_err(|_| ApiError::MalformedBody)?;
-    if body.idempotency_key.is_empty() {
-        return Err(ApiError::EmptyIdempotencyKey);
-    }
+    require_idempotency_key(&body.idempotency_key)?;
     let expires_on = parse_date(&body.expires_on).ok_or(ApiError::InvalidDate)?;
-    let user_id = caller.user_id;
+    let key = body.idempotency_key.clone();
     let recorded = app
-        .store
-        .call(move |db| {
-            let request_hash = payload_hash(&(&patient_id, &body))?;
-            let request = CommandRequest {
-                user_id: &user_id,
-                idempotency_key: &body.idempotency_key,
-                request_hash: &request_hash,
-            };
-            let plan_item_ids: Vec<&str> = body.plan_item_ids.iter().map(String::as_str).collect();
-            let predetermination = NewPredetermination {
-                patient_id: &patient_id,
-                coverage_id: &body.coverage_id,
-                plan_item_ids: &plan_item_ids,
-                number: &body.number,
-                approved_cents: body.approved_cents,
-                expires_on,
-            };
-            let items: Vec<NewPredeterminationItem<'_>> = body
-                .items
-                .as_deref()
-                .unwrap_or(&[])
-                .iter()
-                .map(|item| NewPredeterminationItem {
-                    plan_item_id: &item.plan_item_id,
-                    approved_cents: item.approved_cents,
-                    patient_portion_cents: item.patient_portion_cents,
-                    coinsurance_pct: item.coinsurance_pct,
-                    reduction_reason: item.reduction_reason.as_deref(),
+        .run_command(
+            caller,
+            key,
+            AppState::hash(&(&patient_id, &body)),
+            move |db, request| {
+                let plan_item_ids: Vec<&str> =
+                    body.plan_item_ids.iter().map(String::as_str).collect();
+                let predetermination = NewPredetermination {
+                    patient_id: &patient_id,
+                    coverage_id: &body.coverage_id,
+                    plan_item_ids: &plan_item_ids,
+                    number: &body.number,
+                    approved_cents: body.approved_cents,
+                    expires_on,
+                };
+                let items: Vec<NewPredeterminationItem<'_>> = body
+                    .items
+                    .as_deref()
+                    .unwrap_or(&[])
+                    .iter()
+                    .map(|item| NewPredeterminationItem {
+                        plan_item_id: &item.plan_item_id,
+                        approved_cents: item.approved_cents,
+                        patient_portion_cents: item.patient_portion_cents,
+                        coinsurance_pct: item.coinsurance_pct,
+                        reduction_reason: item.reduction_reason.as_deref(),
+                    })
+                    .collect();
+                predeterminations::record_predetermination_with_items(
+                    db,
+                    request,
+                    &predetermination,
+                    body.request_id.as_deref(),
+                    body.patient_portion_cents,
+                    &items,
+                )
+                .map(|predetermination_id| PredeterminationRecordedPayload {
+                    predetermination_id,
                 })
-                .collect();
-            predeterminations::record_predetermination_with_items(
-                db,
-                &request,
-                &predetermination,
-                body.request_id.as_deref(),
-                body.patient_portion_cents,
-                &items,
-            )
-            .map(|predetermination_id| PredeterminationRecordedPayload {
-                predetermination_id,
-            })
-            .map_err(predetermination_failure)
-        })
-        .await
-        .map_err(ApiError::internal)??;
+                .map_err(predetermination_failure)
+            },
+        )
+        .await?;
     Ok(Json(recorded))
 }
 
-pub(super) async fn post_predetermination_request(
+async fn post_predetermination_request(
     State(app): State<AppState>,
     caller: Authenticated,
     Path(patient_id): Path<String>,
-    body: Result<Json<RequestPredeterminationRequest>, JsonRejection>,
+    StrictJson(body): StrictJson<RequestPredeterminationRequest>,
 ) -> Result<Json<PredeterminationRequestRecordedPayload>, ApiError> {
-    let Json(body) = body.map_err(|_| ApiError::MalformedBody)?;
-    if body.idempotency_key.is_empty() {
-        return Err(ApiError::EmptyIdempotencyKey);
-    }
-    let user_id = caller.user_id;
+    let key = body.idempotency_key.clone();
     let recorded = app
-        .store
-        .call(move |db| {
-            let request_hash = payload_hash(&(&patient_id, &body))?;
-            let request = CommandRequest {
-                user_id: &user_id,
-                idempotency_key: &body.idempotency_key,
-                request_hash: &request_hash,
-            };
-            let plan_item_ids: Vec<&str> = body.plan_item_ids.iter().map(String::as_str).collect();
-            let document_ids: Vec<&str> = body.document_ids.iter().map(String::as_str).collect();
-            let new = NewPredeterminationRequest {
-                patient_id: &patient_id,
-                coverage_id: &body.coverage_id,
-                plan_item_ids: &plan_item_ids,
-                document_ids: &document_ids,
-                narrative: &body.narrative,
-            };
-            predeterminations::request_predetermination(db, &request, &new)
-                .map(|request_id| PredeterminationRequestRecordedPayload { request_id })
-                .map_err(predetermination_failure)
-        })
-        .await
-        .map_err(ApiError::internal)??;
+        .run_command(
+            caller,
+            key,
+            AppState::hash(&(&patient_id, &body)),
+            move |db, request| {
+                let plan_item_ids: Vec<&str> =
+                    body.plan_item_ids.iter().map(String::as_str).collect();
+                let document_ids: Vec<&str> =
+                    body.document_ids.iter().map(String::as_str).collect();
+                let new = NewPredeterminationRequest {
+                    patient_id: &patient_id,
+                    coverage_id: &body.coverage_id,
+                    plan_item_ids: &plan_item_ids,
+                    document_ids: &document_ids,
+                    narrative: &body.narrative,
+                };
+                predeterminations::request_predetermination(db, request, &new)
+                    .map(|request_id| PredeterminationRequestRecordedPayload { request_id })
+                    .map_err(predetermination_failure)
+            },
+        )
+        .await?;
     Ok(Json(recorded))
 }
 
 pub(super) fn predetermination_failure(failure: CommandError) -> ApiError {
-    match failure {
-        CommandError::SystemUser | CommandError::UnknownUser | CommandError::Deactivated => {
-            ApiError::Unauthenticated
-        }
-        CommandError::Forbidden { .. } => ApiError::Forbidden,
-        CommandError::IdempotencyKeyReused { .. } => ApiError::Conflict("idempotency_key_reused"),
-        CommandError::OfflineClockSkewExceeded {
-            office_pc_id,
-            skew_ms,
-            limit_ms,
-        } => ApiError::offline_clock_skew_exceeded(office_pc_id, skew_ms, limit_ms),
+    map_common_command_error(failure, IdempotencyMapping::Conflict, |other| match other {
         CommandError::Predetermination(failure) => predetermination_refusal(failure),
         other => ApiError::internal(other),
-    }
+    })
 }
 
 fn predetermination_refusal(failure: PredeterminationError) -> ApiError {
@@ -402,66 +393,50 @@ fn predetermination_refusal(failure: PredeterminationError) -> ApiError {
     }
 }
 
-pub(super) async fn post_verification(
+async fn post_verification(
     State(app): State<AppState>,
     caller: Authenticated,
     Path((patient_id, coverage_id)): Path<(String, String)>,
-    body: Result<Json<RecordVerificationRequest>, JsonRejection>,
+    StrictJson(body): StrictJson<RecordVerificationRequest>,
 ) -> Result<Json<VerificationRecordedPayload>, ApiError> {
-    let Json(body) = body.map_err(|_| ApiError::MalformedBody)?;
-    if body.idempotency_key.is_empty() {
-        return Err(ApiError::EmptyIdempotencyKey);
-    }
+    require_idempotency_key(&body.idempotency_key)?;
     let verified_on = parse_date(&body.verified_on).ok_or(ApiError::InvalidDate)?;
     let terminated_on = match &body.terminated_on {
         Some(text) => Some(parse_date(text).ok_or(ApiError::InvalidDate)?),
         None => None,
     };
-    let user_id = caller.user_id;
+    let key = body.idempotency_key.clone();
     let recorded = app
-        .store
-        .call(move |db| {
-            let request_hash = payload_hash(&(&patient_id, &coverage_id, &body))?;
-            let request = CommandRequest {
-                user_id: &user_id,
-                idempotency_key: &body.idempotency_key,
-                request_hash: &request_hash,
-            };
-            let verification = NewVerification {
-                patient_id: &patient_id,
-                coverage_id: &coverage_id,
-                outcome: body.outcome.into(),
-                verified_on,
-                terminated_on,
-                source: body.source.into(),
-                reference: body.reference.as_deref(),
-                annual_max_remaining_cents: body.annual_max_remaining_cents,
-                deductible_remaining_cents: body.deductible_remaining_cents,
-            };
-            verifications::record_verification(db, &request, &verification)
-                .map(|verification_id| VerificationRecordedPayload { verification_id })
-                .map_err(verification_failure)
-        })
-        .await
-        .map_err(ApiError::internal)??;
+        .run_command(
+            caller,
+            key,
+            AppState::hash(&(&patient_id, &coverage_id, &body)),
+            move |db, request| {
+                let verification = NewVerification {
+                    patient_id: &patient_id,
+                    coverage_id: &coverage_id,
+                    outcome: body.outcome.into(),
+                    verified_on,
+                    terminated_on,
+                    source: body.source.into(),
+                    reference: body.reference.as_deref(),
+                    annual_max_remaining_cents: body.annual_max_remaining_cents,
+                    deductible_remaining_cents: body.deductible_remaining_cents,
+                };
+                verifications::record_verification(db, request, &verification)
+                    .map(|verification_id| VerificationRecordedPayload { verification_id })
+                    .map_err(verification_failure)
+            },
+        )
+        .await?;
     Ok(Json(recorded))
 }
 
 fn verification_failure(failure: CommandError) -> ApiError {
-    match failure {
-        CommandError::SystemUser | CommandError::UnknownUser | CommandError::Deactivated => {
-            ApiError::Unauthenticated
-        }
-        CommandError::Forbidden { .. } => ApiError::Forbidden,
-        CommandError::IdempotencyKeyReused { .. } => ApiError::Conflict("idempotency_key_reused"),
-        CommandError::OfflineClockSkewExceeded {
-            office_pc_id,
-            skew_ms,
-            limit_ms,
-        } => ApiError::offline_clock_skew_exceeded(office_pc_id, skew_ms, limit_ms),
+    map_common_command_error(failure, IdempotencyMapping::Conflict, |other| match other {
         CommandError::Verification(failure) => verification_refusal(failure),
         other => ApiError::internal(other),
-    }
+    })
 }
 
 fn verification_refusal(failure: VerificationError) -> ApiError {
@@ -503,63 +478,47 @@ fn verification_refusal(failure: VerificationError) -> ApiError {
     }
 }
 
-pub(super) async fn post_accumulator_correction(
+async fn post_accumulator_correction(
     State(app): State<AppState>,
     caller: Authenticated,
     Path((patient_id, coverage_id)): Path<(String, String)>,
-    body: Result<Json<CorrectAccumulatorRequest>, JsonRejection>,
+    StrictJson(body): StrictJson<CorrectAccumulatorRequest>,
 ) -> Result<(StatusCode, Json<AccumulatorCorrectionPayload>), ApiError> {
-    let Json(body) = body.map_err(|_| ApiError::MalformedBody)?;
-    if body.idempotency_key.is_empty() {
-        return Err(ApiError::EmptyIdempotencyKey);
-    }
+    require_idempotency_key(&body.idempotency_key)?;
     let benefit_year_start = match &body.benefit_year_start {
         Some(text) => Some(parse_date(text).ok_or(ApiError::InvalidDate)?),
         None => None,
     };
-    let user_id = caller.user_id;
+    let key = body.idempotency_key.clone();
     let recorded = app
-        .store
-        .call(move |db| {
-            let request_hash = payload_hash(&(&patient_id, &coverage_id, &body))?;
-            let request = CommandRequest {
-                user_id: &user_id,
-                idempotency_key: &body.idempotency_key,
-                request_hash: &request_hash,
-            };
-            let correction = NewAccumulatorCorrection {
-                patient_id: &patient_id,
-                coverage_id: &coverage_id,
-                scope: body.scope.into(),
-                benefit_year_start,
-                used_cents: body.used_cents,
-                source: &body.source,
-                note: body.note.as_deref(),
-            };
-            benefit_year::correct_annual_max_accumulator(db, &request, &correction)
-                .map(AccumulatorCorrectionPayload::from)
-                .map_err(accumulator_failure)
-        })
-        .await
-        .map_err(ApiError::internal)??;
+        .run_command(
+            caller,
+            key,
+            AppState::hash(&(&patient_id, &coverage_id, &body)),
+            move |db, request| {
+                let correction = NewAccumulatorCorrection {
+                    patient_id: &patient_id,
+                    coverage_id: &coverage_id,
+                    scope: body.scope.into(),
+                    benefit_year_start,
+                    used_cents: body.used_cents,
+                    source: &body.source,
+                    note: body.note.as_deref(),
+                };
+                benefit_year::correct_annual_max_accumulator(db, request, &correction)
+                    .map(AccumulatorCorrectionPayload::from)
+                    .map_err(accumulator_failure)
+            },
+        )
+        .await?;
     Ok((StatusCode::CREATED, Json(recorded)))
 }
 
 fn accumulator_failure(failure: CommandError) -> ApiError {
-    match failure {
-        CommandError::SystemUser | CommandError::UnknownUser | CommandError::Deactivated => {
-            ApiError::Unauthenticated
-        }
-        CommandError::Forbidden { .. } => ApiError::Forbidden,
-        CommandError::IdempotencyKeyReused { .. } => ApiError::Conflict("idempotency_key_reused"),
-        CommandError::OfflineClockSkewExceeded {
-            office_pc_id,
-            skew_ms,
-            limit_ms,
-        } => ApiError::offline_clock_skew_exceeded(office_pc_id, skew_ms, limit_ms),
+    map_common_command_error(failure, IdempotencyMapping::Conflict, |other| match other {
         CommandError::Accumulator(failure) => accumulator_refusal(failure),
         other => ApiError::internal(other),
-    }
+    })
 }
 
 fn accumulator_refusal(failure: AccumulatorError) -> ApiError {
@@ -591,26 +550,16 @@ fn accumulator_refusal(failure: AccumulatorError) -> ApiError {
     }
 }
 
-pub(super) async fn read_insurance_plans(
+async fn read_insurance_plans(
     State(app): State<AppState>,
     caller: Authenticated,
 ) -> Result<Json<Vec<InsurancePlanPayload>>, ApiError> {
     let plans = app
-        .store
-        .call(move |db| {
-            let reader = Reader {
-                user_id: &caller.user_id,
-            };
-            registration::insurance_plans(db, &reader)
-                .map(|plans| {
-                    plans
-                        .into_iter()
-                        .map(InsurancePlanPayload::from)
-                        .collect::<Vec<_>>()
-                })
+        .run_read(caller, |db, reader| {
+            registration::insurance_plans(db, reader)
+                .map(|plans| plans.into_iter().map(InsurancePlanPayload::from).collect())
                 .map_err(registration_failure)
         })
-        .await
-        .map_err(ApiError::internal)??;
+        .await?;
     Ok(Json(plans))
 }

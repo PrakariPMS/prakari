@@ -3,9 +3,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use chrono::{Datelike, Duration, NaiveDate, NaiveDateTime, Weekday};
 use rusqlite::{OptionalExtension, params};
 
-use crate::availability::{self, AvailabilityColumn, Segment};
+use crate::availability::{
+    AvailabilityColumn, Segment, merge_segments, merged_minutes, subtract_intervals,
+};
 use crate::commands::Reader;
-use crate::dates::{self, SqlDate, SqlInstant};
+use crate::dates::{self, SqlInstant};
 use crate::db::Db;
 use crate::local_time;
 use crate::patients;
@@ -13,6 +15,9 @@ use crate::permissions::Permission;
 use crate::schedule::CancelReason;
 use crate::visit_state::AppointmentStatus;
 use crate::waitlist_policy::WaitlistOfferState;
+
+use super::availability_window::{AvailabilityQuery, ResourceMeta, load_resource_availability};
+use super::common::{basis_points_cell, group_by_filter, provider_label, scoped_offices};
 
 use super::model::{
     AppliedFilter, Cell, Column, ColumnKind, DefaultPeriod, Definition, Filter, GroupByOption,
@@ -103,7 +108,7 @@ impl Grouping {
             Self::Weekday => ("weekday", "Weekday"),
             Self::Month => ("month", "Month"),
         };
-        column(key, label, ColumnKind::Text, None, false)
+        Column::new(key, label, ColumnKind::Text, None, false)
     }
 
     fn drill_token(self, key: &str) -> String {
@@ -195,19 +200,13 @@ impl Drill {
     fn title(&self, db: &Db) -> rusqlite::Result<String> {
         match self {
             Self::All => Ok("Broken & unrecovered appointments".to_string()),
-            Self::Provider(id) => provider_label(db, id),
+            Self::Provider(id) => provider_label(db, id, id),
             Self::Role(role) => Ok(role_label(role).to_string()),
             Self::Operatory(id) => operatory_label(db, id),
             Self::Weekday(day) => Ok(weekday_label(*day).to_string()),
             Self::Month(ym) => Ok(ym.clone()),
         }
     }
-}
-
-#[derive(Clone)]
-struct ResourceMeta {
-    name: String,
-    role: Option<String>,
 }
 
 struct StoredAppointment {
@@ -372,9 +371,9 @@ impl Bucket {
         vec![
             Cell::Number(self.available_min),
             Cell::Number(self.booked_min),
-            basis_points(self.booked_min, self.available_min),
+            basis_points_cell(self.booked_min, self.available_min),
             Cell::Number(self.completed_min),
-            basis_points(self.completed_min, self.available_min),
+            basis_points_cell(self.completed_min, self.available_min),
             Cell::Number(self.on_time_cancelled),
             Cell::Number(self.late_cancelled),
             Cell::Number(self.office_cancelled),
@@ -450,19 +449,19 @@ fn collect_data(
     weekday_filter: Option<Weekday>,
 ) -> Result<CollectedData, ReportError> {
     let late_cancel_hours = read_late_cancel_hours(db)?;
-    let mut resources: BTreeMap<String, ResourceMeta> = BTreeMap::new();
-    let mut availability_by_day: BTreeMap<(String, String, NaiveDate), Vec<Segment>> =
-        BTreeMap::new();
-    collect_availability(
+    let loaded = load_resource_availability(
         db,
-        offices,
-        period,
-        basis,
-        provider_filter,
-        weekday_filter,
-        &mut resources,
-        &mut availability_by_day,
+        &AvailabilityQuery {
+            offices,
+            period,
+            column: basis.availability_column(),
+            provider_role: None,
+            provider_filter,
+            weekday_filter,
+        },
     )?;
+    let mut resources = loaded.resources;
+    let availability_by_day = loaded.by_day;
 
     let appointments = load_appointments(db, offices, period, weekday_filter)?;
     let mut active = Vec::new();
@@ -780,210 +779,6 @@ fn group_entry_for<'a>(
         sort_rank: rank,
         bucket: Bucket::default(),
     })
-}
-
-#[allow(clippy::too_many_arguments)]
-fn collect_availability(
-    db: &Db,
-    offices: &[String],
-    period: &Period,
-    basis: ResourceBasis,
-    provider_filter: Option<&str>,
-    weekday_filter: Option<Weekday>,
-    resources: &mut BTreeMap<String, ResourceMeta>,
-    availability_by_day: &mut BTreeMap<(String, String, NaiveDate), Vec<Segment>>,
-) -> Result<(), ReportError> {
-    for office_id in offices {
-        collect_office_availability(
-            db,
-            office_id,
-            period,
-            basis,
-            provider_filter,
-            weekday_filter,
-            resources,
-            availability_by_day,
-        )?;
-    }
-    Ok(())
-}
-
-#[allow(clippy::too_many_arguments)]
-fn collect_office_availability(
-    db: &Db,
-    office_id: &str,
-    period: &Period,
-    basis: ResourceBasis,
-    provider_filter: Option<&str>,
-    weekday_filter: Option<Weekday>,
-    resources: &mut BTreeMap<String, ResourceMeta>,
-    availability_by_day: &mut BTreeMap<(String, String, NaiveDate), Vec<Segment>>,
-) -> Result<(), ReportError> {
-    let mut day = period.from;
-    while day <= period.to {
-        let wanted = weekday_filter.is_none_or(|wd| day.weekday() == wd);
-        if wanted && availability::office_open_on(db, office_id, day)? {
-            collect_office_day_availability(
-                db,
-                office_id,
-                day,
-                basis,
-                provider_filter,
-                resources,
-                availability_by_day,
-            )?;
-        }
-        let Some(next) = day.succ_opt() else {
-            break;
-        };
-        day = next;
-    }
-    Ok(())
-}
-
-fn collect_office_day_availability(
-    db: &Db,
-    office_id: &str,
-    day: NaiveDate,
-    basis: ResourceBasis,
-    provider_filter: Option<&str>,
-    resources: &mut BTreeMap<String, ResourceMeta>,
-    availability_by_day: &mut BTreeMap<(String, String, NaiveDate), Vec<Segment>>,
-) -> Result<(), ReportError> {
-    let active_list = match basis {
-        ResourceBasis::Provider => active_providers_on(db, office_id, day, provider_filter)?,
-        ResourceBasis::Operatory => active_chairs_on(db, office_id, day)?,
-    };
-    let col = basis.availability_column();
-    for (resource_id, meta) in active_list {
-        resources.entry(resource_id.clone()).or_insert(meta);
-        let intervals = availability::available_intervals(db, col, &resource_id, office_id, day)?;
-        let (Some(window_start), Some(window_end)) = (
-            intervals.iter().map(|seg| seg.starts_at).min(),
-            intervals.iter().map(|seg| seg.ends_at).max(),
-        ) else {
-            continue;
-        };
-        let blocked =
-            resource_blockouts(db, basis, office_id, &resource_id, window_start, window_end)?;
-        let net = subtract_intervals(&intervals, &blocked);
-        if !net.is_empty() {
-            availability_by_day
-                .entry((office_id.to_string(), resource_id, day))
-                .or_default()
-                .extend(net);
-        }
-    }
-    Ok(())
-}
-
-fn active_providers_on(
-    db: &Db,
-    office_id: &str,
-    on: NaiveDate,
-    provider_filter: Option<&str>,
-) -> rusqlite::Result<Vec<(String, ResourceMeta)>> {
-    let mut statement = db.conn().prepare_cached(
-        "SELECT DISTINCT provider.id, provider.name, provider.provider_role
-         FROM provider
-         JOIN provider_office ON provider_office.provider_id = provider.id
-         JOIN office ON office.id = provider_office.office_id
-         WHERE provider_office.office_id = ?1
-           AND provider.practice_id = office.practice_id
-           AND provider_office.effective_from <= ?2
-           AND (provider_office.effective_to IS NULL OR ?2 < provider_office.effective_to)
-           AND (provider.terminated_on IS NULL OR provider.terminated_on >= ?2)
-           AND (?3 IS NULL OR provider.id = ?3)
-         ORDER BY provider.id",
-    )?;
-    statement
-        .query_map(params![office_id, SqlDate(on), provider_filter], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                ResourceMeta {
-                    name: row.get(1)?,
-                    role: row.get(2)?,
-                },
-            ))
-        })?
-        .collect()
-}
-
-fn active_chairs_on(
-    db: &Db,
-    office_id: &str,
-    on: NaiveDate,
-) -> rusqlite::Result<Vec<(String, ResourceMeta)>> {
-    let mut statement = db.conn().prepare_cached(
-        "SELECT id, name
-         FROM operatory
-         WHERE office_id = ?1
-           AND kind = ?2
-           AND (terminated_on IS NULL OR terminated_on >= ?3)
-         ORDER BY id",
-    )?;
-    statement
-        .query_map(params![office_id, CHAIR_KIND, SqlDate(on)], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                ResourceMeta {
-                    name: row.get(1)?,
-                    role: None,
-                },
-            ))
-        })?
-        .collect()
-}
-
-fn resource_blockouts(
-    db: &Db,
-    basis: ResourceBasis,
-    office_id: &str,
-    resource_id: &str,
-    window_start: NaiveDateTime,
-    window_end: NaiveDateTime,
-) -> rusqlite::Result<Vec<Segment>> {
-    let sql = match basis {
-        ResourceBasis::Provider => {
-            "SELECT starts_at, ends_at
-             FROM resource_reservation
-             WHERE appointment_id IS NULL
-               AND released_at IS NULL
-               AND office_id = ?1
-               AND provider_id = ?2
-               AND ends_at > ?3
-               AND starts_at < ?4
-             ORDER BY starts_at, ends_at"
-        }
-        ResourceBasis::Operatory => {
-            "SELECT starts_at, ends_at
-             FROM resource_reservation
-             WHERE appointment_id IS NULL
-               AND released_at IS NULL
-               AND office_id = ?1
-               AND operatory_id = ?2
-               AND ends_at > ?3
-               AND starts_at < ?4
-             ORDER BY starts_at, ends_at"
-        }
-    };
-    let mut statement = db.conn().prepare_cached(sql)?;
-    statement
-        .query_map(
-            params![
-                office_id,
-                resource_id,
-                SqlInstant(window_start),
-                SqlInstant(window_end)
-            ],
-            |row| {
-                Ok(Segment {
-                    starts_at: row.get::<_, SqlInstant>(0)?.0,
-                    ends_at: row.get::<_, SqlInstant>(1)?.0,
-                })
-            },
-        )?
-        .collect()
 }
 
 fn load_appointments(
@@ -1445,43 +1240,6 @@ fn is_subsequent_booking(cand: &ActiveReservation, slot: &BrokenSlot) -> bool {
     }
 }
 
-fn subtract_one_blockout(segments: Vec<Segment>, block: &Segment) -> Vec<Segment> {
-    if block.ends_at <= block.starts_at {
-        return segments;
-    }
-    let mut out = Vec::with_capacity(segments.len());
-    for seg in segments {
-        if seg.ends_at <= seg.starts_at {
-            continue;
-        }
-        if block.ends_at <= seg.starts_at || block.starts_at >= seg.ends_at {
-            out.push(seg);
-            continue;
-        }
-        if seg.starts_at < block.starts_at {
-            out.push(Segment {
-                starts_at: seg.starts_at,
-                ends_at: block.starts_at,
-            });
-        }
-        if block.ends_at < seg.ends_at {
-            out.push(Segment {
-                starts_at: block.ends_at,
-                ends_at: seg.ends_at,
-            });
-        }
-    }
-    out
-}
-
-fn subtract_intervals(available: &[Segment], blocked: &[Segment]) -> Vec<Segment> {
-    let mut remaining = available.to_vec();
-    for block in blocked {
-        remaining = subtract_one_blockout(remaining, block);
-    }
-    merge_segments(remaining)
-}
-
 fn intersect_intervals(left: &[Segment], right: &[Segment]) -> Vec<Segment> {
     let mut out = Vec::new();
     for a in left {
@@ -1503,28 +1261,6 @@ fn merge_segments_with(existing: &[Segment], extra: &[Segment]) -> Vec<Segment> 
     merge_segments(combined)
 }
 
-fn merge_segments(mut segments: Vec<Segment>) -> Vec<Segment> {
-    segments.retain(|seg| seg.ends_at > seg.starts_at);
-    segments.sort_by_key(|seg| (seg.starts_at, seg.ends_at));
-    let mut merged: Vec<Segment> = Vec::with_capacity(segments.len());
-    for seg in segments {
-        match merged.last_mut() {
-            Some(last) if seg.starts_at <= last.ends_at => {
-                last.ends_at = last.ends_at.max(seg.ends_at);
-            }
-            _ => merged.push(seg),
-        }
-    }
-    merged
-}
-
-fn merged_minutes(intervals: &[Segment]) -> i64 {
-    merge_segments(intervals.to_vec())
-        .into_iter()
-        .map(|seg| (seg.ends_at - seg.starts_at).num_minutes())
-        .sum()
-}
-
 fn utc_from_local_and_offset(local: NaiveDateTime, offset: &str) -> Option<NaiveDateTime> {
     let bytes = offset.as_bytes();
     if bytes.len() != 6 || bytes[3] != b':' {
@@ -1539,16 +1275,6 @@ fn utc_from_local_and_offset(local: NaiveDateTime, offset: &str) -> Option<Naive
     let mins: i64 = offset[4..6].parse().ok()?;
     let offset_seconds = sign * (hours * SECONDS_PER_HOUR + mins * SECONDS_PER_MINUTE);
     Some(local - Duration::seconds(offset_seconds))
-}
-
-fn basis_points(numerator: i64, denominator: i64) -> Cell {
-    if denominator <= 0 {
-        return Cell::Empty;
-    }
-    let abs_num = i128::from(numerator).abs();
-    let den = i128::from(denominator);
-    let bp = ((abs_num * 10_000 + den / 2) / den) as i64;
-    Cell::Number(if numerator < 0 { -bp } else { bp })
 }
 
 fn notice_hours_cell(
@@ -1591,13 +1317,6 @@ fn read_late_cancel_hours(db: &Db) -> Result<i64, ReportError> {
     Ok(hours)
 }
 
-fn scoped_offices(held: &BTreeSet<String>, office_id: Option<&str>) -> Vec<String> {
-    held.iter()
-        .filter(|office| office_id.is_none_or(|wanted| wanted == office.as_str()))
-        .cloned()
-        .collect()
-}
-
 fn provider_exists(db: &Db, id: &str) -> rusqlite::Result<bool> {
     db.conn().query_row(
         "SELECT EXISTS (SELECT 1 FROM provider WHERE id = ?1)",
@@ -1616,18 +1335,6 @@ fn operatory_exists_in_held(db: &Db, held: &BTreeSet<String>, id: &str) -> rusql
         )
         .optional()?;
     Ok(office_id.is_some_and(|office| held.contains(&office)))
-}
-
-fn provider_label(db: &Db, provider_id: &str) -> rusqlite::Result<String> {
-    let name: Option<String> = db
-        .conn()
-        .query_row(
-            "SELECT name FROM provider WHERE id = ?1",
-            [provider_id],
-            |row| row.get(0),
-        )
-        .optional()?;
-    Ok(name.unwrap_or_else(|| provider_id.to_string()))
 }
 
 fn operatory_label(db: &Db, operatory_id: &str) -> rusqlite::Result<String> {
@@ -1649,23 +1356,13 @@ fn applied_filters(
 ) -> Result<Vec<AppliedFilter>, ReportError> {
     let mut filters = Vec::new();
     if let Some(group) = request.group_by.as_deref() {
-        let label = DEF
-            .group_by
-            .iter()
-            .find(|option| option.value == group)
-            .map(|option| option.label.to_string())
-            .unwrap_or_else(|| format!("By {group}"));
-        filters.push(AppliedFilter {
-            name: Filter::GroupBy.name().to_string(),
-            value: group.to_string(),
-            label,
-        });
+        filters.push(group_by_filter(&DEF, group));
     }
     if let Some(provider_id) = request.provider_id.as_deref() {
         filters.push(AppliedFilter {
             name: Filter::Provider.name().to_string(),
             value: provider_id.to_string(),
-            label: provider_label(db, provider_id)?,
+            label: provider_label(db, provider_id, provider_id)?,
         });
     }
     if let (Some(value), Some(label)) = (request.weekday.as_deref(), weekday_label) {
@@ -1753,16 +1450,6 @@ fn cancel_reason_label(reason: CancelReason) -> &'static str {
     }
 }
 
-fn column(key: &str, label: &str, kind: ColumnKind, basis: Option<&str>, phi: bool) -> Column {
-    Column {
-        key: key.to_string(),
-        label: label.to_string(),
-        kind,
-        basis: basis.map(str::to_string),
-        phi,
-    }
-}
-
 fn summary_columns(grouping: Grouping) -> Vec<Column> {
     let (avail_basis, booked_basis, completed_basis, unfilled_basis) = match grouping.basis() {
         ResourceBasis::Provider => (
@@ -1780,49 +1467,49 @@ fn summary_columns(grouping: Grouping) -> Vec<Column> {
     };
     vec![
         grouping.group_column(),
-        column(
+        Column::new(
             "available_min",
             "Available Min",
             ColumnKind::Count,
             Some(avail_basis),
             false,
         ),
-        column(
+        Column::new(
             "booked_min",
             "Booked Min",
             ColumnKind::Count,
             Some(booked_basis),
             false,
         ),
-        column(
+        Column::new(
             "booked_util_pct",
             "Booked Util %",
             ColumnKind::Percent,
             Some("booked minutes over available minutes"),
             false,
         ),
-        column(
+        Column::new(
             "completed_min",
             "Completed Min",
             ColumnKind::Count,
             Some(completed_basis),
             false,
         ),
-        column(
+        Column::new(
             "completed_util_pct",
             "Completed Util %",
             ColumnKind::Percent,
             Some("completed minutes over available minutes"),
             false,
         ),
-        column(
+        Column::new(
             "on_time_cancelled",
             "On-Time Cancelled",
             ColumnKind::Count,
             Some("non-replaced patient cancels with UTC notice >= late_cancel_hours"),
             false,
         ),
-        column(
+        Column::new(
             "late_cancelled",
             "Late Cancelled",
             ColumnKind::Count,
@@ -1831,28 +1518,28 @@ fn summary_columns(grouping: Grouping) -> Vec<Column> {
             ),
             false,
         ),
-        column(
+        Column::new(
             "office_cancelled",
             "Office Cancelled",
             ColumnKind::Count,
             Some("non-replaced appointments cancelled with reason office_cancelled"),
             false,
         ),
-        column(
+        Column::new(
             "no_shows",
             "No-Shows",
             ColumnKind::Count,
             Some("non-replaced appointments marked no-show"),
             false,
         ),
-        column(
+        Column::new(
             "minutes_lost",
             "Minutes Lost",
             ColumnKind::Count,
             Some("scheduled reservation minutes of non-replaced patient cancels and no-shows"),
             false,
         ),
-        column(
+        Column::new(
             "recovered_min",
             "Recovered Min",
             ColumnKind::Count,
@@ -1861,14 +1548,14 @@ fn summary_columns(grouping: Grouping) -> Vec<Column> {
             ),
             false,
         ),
-        column(
+        Column::new(
             "unrecovered_min",
             "Unrecovered Min",
             ColumnKind::Count,
             Some("minutes lost less recovered minutes"),
             false,
         ),
-        column(
+        Column::new(
             "unfilled_open_min",
             "Unfilled Open Min",
             ColumnKind::Count,
@@ -1880,27 +1567,27 @@ fn summary_columns(grouping: Grouping) -> Vec<Column> {
 
 fn drill_columns(basis: ResourceBasis) -> Vec<Column> {
     let resource_col = match basis {
-        ResourceBasis::Provider => column("provider", "Provider", ColumnKind::Text, None, false),
-        ResourceBasis::Operatory => column("operatory", "Chair", ColumnKind::Text, None, false),
+        ResourceBasis::Provider => Column::text("provider", "Provider"),
+        ResourceBasis::Operatory => Column::text("operatory", "Chair"),
     };
     vec![
-        column(
+        Column::new(
             "scheduled",
             "Scheduled",
             ColumnKind::Text,
             Some("office-local appointment start date and time"),
             false,
         ),
-        column("patient", "Patient", ColumnKind::Text, None, true),
+        Column::new("patient", "Patient", ColumnKind::Text, None, true),
         resource_col,
-        column(
+        Column::new(
             "outcome",
             "Outcome",
             ColumnKind::Text,
             Some("on-time cancel, late cancel, or no-show with stored cancel reason"),
             false,
         ),
-        column(
+        Column::new(
             "notice_hours",
             "Notice Hrs",
             ColumnKind::Text,
@@ -1909,35 +1596,35 @@ fn drill_columns(basis: ResourceBasis) -> Vec<Column> {
             ),
             false,
         ),
-        column(
+        Column::new(
             "lost_min",
             "Lost Min",
             ColumnKind::Count,
             Some("scheduled reservation minutes lost"),
             false,
         ),
-        column(
+        Column::new(
             "recovered_min",
             "Recovered Min",
             ColumnKind::Count,
             Some("lost minutes recovered via waitlist fill or subsequent slot overlap"),
             false,
         ),
-        column(
+        Column::new(
             "unrecovered_min",
             "Unrecovered Min",
             ColumnKind::Count,
             Some("lost minutes not recovered"),
             false,
         ),
-        column(
+        Column::new(
             "recovery_status",
             "Recovery Status",
             ColumnKind::Text,
             Some("recovered, partial, or unrecovered and recovery channel"),
             false,
         ),
-        column(
+        Column::new(
             "patient_effective_misses",
             "Patient misses",
             ColumnKind::Count,
@@ -1946,7 +1633,7 @@ fn drill_columns(basis: ResourceBasis) -> Vec<Column> {
             ),
             false,
         ),
-        column(
+        Column::new(
             "excused",
             "Excused",
             ColumnKind::Text,

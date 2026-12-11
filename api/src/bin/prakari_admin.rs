@@ -64,7 +64,8 @@ fn run_mcp_stdio(url: Option<String>, token: Option<String>, ca_cert: Option<Pat
 }
 
 fn main() -> ExitCode {
-    let command = match admin::parse(std::env::args().skip(1)) {
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    let command = match admin::parse(arguments.iter().cloned()) {
         Ok(command) => command,
         Err(failure) => {
             eprintln!("{failure}\n{USAGE}");
@@ -79,8 +80,9 @@ fn main() -> ExitCode {
     {
         return run_mcp_stdio(url, token, ca_cert);
     }
-    let outcome =
-        password_for(&command).and_then(|password| admin::run(&command, &password, Clock::System));
+    let outcome = password_for(&command).and_then(|password| {
+        admin::run_with_arguments(&command, &arguments, &password, Clock::System)
+    });
     match outcome {
         Ok(message) => {
             println!("{message}");

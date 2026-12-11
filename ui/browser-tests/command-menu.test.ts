@@ -22,7 +22,7 @@ function test(name: string, run: (context: { page: Browser }) => Promise<void>):
 }
 
 async function liveBook(page: Browser): Promise<DayBookPayload> {
-  await page.run(['wait', '--fn', 'globalThis.__abDayBook !== undefined']);
+  await page.waitForFunction('globalThis.__abDayBook !== undefined');
   const result = await page.evalScript('globalThis.__abDayBook');
   return result.result as DayBookPayload;
 }
@@ -187,7 +187,7 @@ test('c opens the chart screen for the chosen patient', async ({ page }) => {
   await page.press('Enter');
   await expect(page.getByTestId('menu-row-patient.chart')).toBeVisible();
   await page.press('c');
-  await page.run(['wait', '--fn', '/#chart=/.test(window.location.href)']);
+  await page.waitForFunction('/#chart=/.test(window.location.href)');
   await expect(page.getByTestId('chart')).toBeVisible();
   await expect(page.getByTestId('odontogram')).toBeVisible();
   await expect(page.getByTestId('tooth-14')).toBeVisible();

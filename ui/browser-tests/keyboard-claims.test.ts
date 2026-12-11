@@ -2560,7 +2560,7 @@ async function importThroughApi(text: string): Promise<ImportedRemittancesPayloa
 async function pasteRemittanceByKeys(text: string): Promise<void> {
   await pressSequence(page, ['Control+Space', 'g', 'i']);
   await expect(page.getByTestId('menu-title')).toHaveText('Paste the 835 remittance text');
-  await page.run(['keyboard', 'inserttext', text]);
+  await page.insertText(text);
   await expect(page.getByTestId('menu-filter')).toHaveValue(text);
   await page.press('Enter');
   await expect(page.getByTestId('menu-title')).toHaveText('Post from this remittance');

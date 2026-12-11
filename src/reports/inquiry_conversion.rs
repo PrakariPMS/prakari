@@ -13,6 +13,7 @@ use crate::patients::display_name;
 use crate::permissions::Permission;
 use crate::visit_state::AppointmentStatus;
 
+use super::common::basis_points_cell;
 use super::model::{
     Cell, Column, ColumnKind, DefaultPeriod, Definition, Period, Report, ReportDef, ReportError,
     ReportGroup, ReportRequest, Row,
@@ -20,7 +21,6 @@ use super::model::{
 
 const NAME: &str = "inquiry_conversion";
 const DRILL_PREFIX: &str = "channel:";
-const RATE_SCALE: i128 = 10_000;
 
 pub(super) const DEF: ReportDef = ReportDef {
     name: NAME,
@@ -79,32 +79,22 @@ struct InquiryItem {
     visit_date: Option<NaiveDate>,
 }
 
-fn column(key: &str, label: &str, kind: ColumnKind, basis: Option<&str>, phi: bool) -> Column {
-    Column {
-        key: key.to_string(),
-        label: label.to_string(),
-        kind,
-        basis: basis.map(str::to_string),
-        phi,
-    }
-}
-
 fn summary_columns() -> Vec<Column> {
     vec![
-        column("channel", "Channel", ColumnKind::Text, None, false),
-        column("inquiries", "Inquiries", ColumnKind::Count, None, false),
-        column("booked", "Booked", ColumnKind::Count, None, false),
-        column("attended", "Attended", ColumnKind::Count, None, false),
-        column("declined", "Declined", ColumnKind::Count, None, false),
-        column("pending", "Pending", ColumnKind::Count, None, false),
-        column(
+        Column::new("channel", "Channel", ColumnKind::Text, None, false),
+        Column::new("inquiries", "Inquiries", ColumnKind::Count, None, false),
+        Column::new("booked", "Booked", ColumnKind::Count, None, false),
+        Column::new("attended", "Attended", ColumnKind::Count, None, false),
+        Column::new("declined", "Declined", ColumnKind::Count, None, false),
+        Column::new("pending", "Pending", ColumnKind::Count, None, false),
+        Column::new(
             "book_rate",
             "Booked %",
             ColumnKind::Percent,
             Some("booked divided by inquiries"),
             false,
         ),
-        column(
+        Column::new(
             "attend_rate",
             "Attended %",
             ColumnKind::Percent,
@@ -116,11 +106,11 @@ fn summary_columns() -> Vec<Column> {
 
 fn drill_columns() -> Vec<Column> {
     vec![
-        column("lead", "Patient / Lead", ColumnKind::Text, None, true),
-        column("received_on", "Received", ColumnKind::Date, None, false),
-        column("source", "Detail", ColumnKind::Text, None, false),
-        column("stage", "Stage", ColumnKind::Text, None, false),
-        column("visit_date", "Visit date", ColumnKind::Date, None, false),
+        Column::new("lead", "Patient / Lead", ColumnKind::Text, None, true),
+        Column::new("received_on", "Received", ColumnKind::Date, None, false),
+        Column::new("source", "Detail", ColumnKind::Text, None, false),
+        Column::new("stage", "Stage", ColumnKind::Text, None, false),
+        Column::new("visit_date", "Visit date", ColumnKind::Date, None, false),
     ]
 }
 
@@ -145,16 +135,6 @@ fn definitions() -> Vec<Definition> {
         text: text.to_string(),
     })
     .collect()
-}
-
-fn rate_basis_points(numerator: i64, denominator: i64) -> Cell {
-    if denominator <= 0 {
-        return Cell::Empty;
-    }
-    Cell::Number(
-        ((i128::from(numerator) * RATE_SCALE + i128::from(denominator) / 2)
-            / i128::from(denominator)) as i64,
-    )
 }
 
 fn patient_visit_after(
@@ -393,8 +373,8 @@ fn counts_row(key: &str, label: &str, drill: Option<String>, items: &[InquiryIte
             Cell::Number(attended),
             Cell::Number(declined),
             Cell::Number(pending),
-            rate_basis_points(booked, inquiries),
-            rate_basis_points(attended, inquiries),
+            basis_points_cell(booked, inquiries),
+            basis_points_cell(attended, inquiries),
         ],
         drill,
         patient_id: None,
@@ -414,8 +394,8 @@ fn summary_totals(web: &[InquiryItem], referrals: &[InquiryItem]) -> Vec<Cell> {
         Cell::Number(attended),
         Cell::Number(declined),
         Cell::Number(pending),
-        rate_basis_points(booked, inquiries),
-        rate_basis_points(attended, inquiries),
+        basis_points_cell(booked, inquiries),
+        basis_points_cell(attended, inquiries),
     ]
 }
 

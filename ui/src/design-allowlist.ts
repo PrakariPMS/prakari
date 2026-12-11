@@ -1,14 +1,9 @@
 import type { Allowance, ContrastException } from './design-rules.ts';
 
 export const COLOUR_ALLOWANCE: Record<string, Allowance> = {
-  'ui/src/lib/BreakglassReviewsCard.svelte': { count: 2 },
   'ui/src/lib/Card.svelte': { count: 3 },
-  'ui/src/lib/ClaimsCard.svelte': { count: 2 },
   'ui/src/lib/DayBook.svelte': { count: 6 },
-  'ui/src/lib/DaySheetCard.svelte': { count: 2 },
   'ui/src/lib/Grid.svelte': { count: 9 },
-  'ui/src/lib/LedgerCard.svelte': { count: 2 },
-  'ui/src/lib/PatientCard.svelte': { count: 2 },
   'ui/src/lib/Recall.svelte': { count: 1 },
   'ui/src/lib/SignIn.svelte': { count: 1 },
   'ui/src/lib/WeekView.svelte': { count: 1 },
@@ -26,17 +21,16 @@ export const COLOUR_ALLOWANCE: Record<string, Allowance> = {
 
 export const FONT_SIZE_ALLOWANCE: Record<string, Allowance> = {
   'ui/src/App.svelte': { count: 3 },
-  'ui/src/lib/BreakglassReviewsCard.svelte': { count: 4 },
+  'ui/src/lib/BreakglassReviewsCard.svelte': { count: 1 },
   'ui/src/lib/Card.svelte': { count: 6 },
-  'ui/src/lib/ClaimsCard.svelte': { count: 5 },
+  'ui/src/lib/ClaimsCard.svelte': { count: 2 },
   'ui/src/lib/DayBook.svelte': { count: 10 },
-  'ui/src/lib/DaySheetCard.svelte': { count: 4 },
+  'ui/src/lib/DaySheetCard.svelte': { count: 1 },
   'ui/src/lib/Grid.svelte': { count: 14 },
-  'ui/src/lib/LedgerCard.svelte': { count: 4 },
-  'ui/src/lib/PatientCard.svelte': { count: 4 },
+  'ui/src/lib/LedgerCard.svelte': { count: 1 },
+  'ui/src/lib/PatientCard.svelte': { count: 1 },
   'ui/src/lib/Rail.svelte': { count: 6 },
   'ui/src/lib/Recall.svelte': { count: 4 },
-  'ui/src/lib/ReportCard.svelte': { count: 3 },
   'ui/src/lib/SidePanel.svelte': { count: 9 },
   'ui/src/lib/SignIn.svelte': { count: 2 },
   'ui/src/lib/WeekView.svelte': { count: 5 },

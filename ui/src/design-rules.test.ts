@@ -49,6 +49,7 @@ const CLAIMS = 'ui/src/lib/ClaimsCard.svelte';
 const DAY_SHEET = 'ui/src/lib/DaySheetCard.svelte';
 const LAYOUT = 'ui/src/lib/layout.ts';
 const LEDGER = 'ui/src/lib/LedgerCard.svelte';
+const OVERLAY_CARD = 'ui/src/lib/OverlayCard.svelte';
 const PATIENT = 'ui/src/lib/PatientCard.svelte';
 const REPORT = 'ui/src/lib/ReportCard.svelte';
 const CARD = 'ui/src/lib/Card.svelte';
@@ -71,7 +72,7 @@ const CHART_HOSTED = [
   /^ui\/src\/App\.svelte$/,
   /^ui\/src\/lib\/chart\//,
   /^ui\/src\/lib\/menu\//,
-  /^ui\/src\/lib\/(?:CommandBar|PatientCard|LedgerCard|ClaimsCard|BreakglassReviewsCard|DaySheetCard|ReportCard)\.svelte$/,
+  /^ui\/src\/lib\/(?:CommandBar|OverlayCard|PatientCard|LedgerCard|ClaimsCard|BreakglassReviewsCard|DaySheetCard|ReportCard)\.svelte$/,
 ];
 
 const BODY_INK = at(APP, 'html, body', 'color: var(--ink)');
@@ -117,7 +118,7 @@ const TOAST_SURFACE = at(APP_SHELL, '.toast', 'background: var(--ink)');
 const MENU_PANEL = at(MENU, '.menu', 'background: var(--surface)');
 const KEY_LIST_PANEL = at(KEY_LIST, '.panel', 'background: var(--surface)');
 const COMMAND_BAR_PANEL = at(COMMAND_BAR, '.command-bar', 'background: var(--surface)');
-const OVERLAY_PANELS = [MENU_PANEL, KEY_LIST_PANEL, COMMAND_BAR_PANEL, at(PATIENT, '.panel', 'background: var(--surface)'), at(LEDGER, '.panel', 'background: var(--surface)'), at(CLAIMS, '.panel', 'background: var(--surface)'), at(BREAKGLASS, '.panel', 'background: var(--surface)'), at(DAY_SHEET, '.panel', 'background: var(--surface)'), at(REPORT, '.panel', 'background: var(--surface)')];
+const OVERLAY_PANELS = [MENU_PANEL, KEY_LIST_PANEL, COMMAND_BAR_PANEL, at(OVERLAY_CARD, '.panel', 'background: var(--surface)'), at(PATIENT, null, '<OverlayCard'), at(LEDGER, null, '<OverlayCard'), at(CLAIMS, null, '<OverlayCard'), at(BREAKGLASS, null, '<OverlayCard'), at(DAY_SHEET, null, '<OverlayCard'), at(REPORT, null, '<OverlayCard')];
 const CHART_THEME_SHELL = at(APP_SHELL, null, "class:chart-theme={screen === 'chart'}");
 
 const PAIRS: CheckedPair[] = [
@@ -809,7 +810,7 @@ const PAIRS: CheckedPair[] = [
     ink: 'var(--ink)',
     surface: 'var(--hairline)',
     ratio: '11.02',
-    uses: [CHART_THEME_INK, at(LEDGER, 'tr.highlighted td', 'background: var(--hairline)'), at(REPORT, 'tr.highlighted td', 'background: var(--hairline)')],
+    uses: [CHART_THEME_INK, at(APP, ':where(.overlay-panel) tr.highlighted td', 'background: var(--hairline)'), at(LEDGER, null, 'class:highlighted={row.highlighted}'), at(REPORT, null, 'class:highlighted={row.key === highlightedKey}')],
   },
   {
     kind: 'text',
@@ -932,14 +933,9 @@ const PAIR_KEYS = [
 ];
 
 const COLOUR_FILES = [
-  'ui/src/lib/BreakglassReviewsCard.svelte',
   'ui/src/lib/Card.svelte',
-  'ui/src/lib/ClaimsCard.svelte',
   'ui/src/lib/DayBook.svelte',
-  'ui/src/lib/DaySheetCard.svelte',
   'ui/src/lib/Grid.svelte',
-  'ui/src/lib/LedgerCard.svelte',
-  'ui/src/lib/PatientCard.svelte',
   'ui/src/lib/Recall.svelte',
   'ui/src/lib/SignIn.svelte',
   'ui/src/lib/WeekView.svelte',
@@ -964,7 +960,6 @@ const FONT_FILES = [
   'ui/src/lib/PatientCard.svelte',
   'ui/src/lib/Rail.svelte',
   'ui/src/lib/Recall.svelte',
-  'ui/src/lib/ReportCard.svelte',
   'ui/src/lib/SidePanel.svelte',
   'ui/src/lib/SignIn.svelte',
   'ui/src/lib/WeekView.svelte',
@@ -1570,6 +1565,7 @@ describe('contrast', () => {
       'ui/src/app.css',
       'ui/src/App.svelte',
       'ui/src/lib/CommandBar.svelte',
+      'ui/src/lib/OverlayCard.svelte',
       'ui/src/lib/PatientCard.svelte',
       'ui/src/lib/LedgerCard.svelte',
       'ui/src/lib/ClaimsCard.svelte',

@@ -3,6 +3,7 @@
   import { shortDate } from './time';
   import { CARD_STALE_NOTICE } from './menu/claims';
   import { dayGroups, ledgerHeader, paymentPlanView, receiptLine, tenderCell, unchargedRows } from './menu/ledger';
+  import OverlayCard from './OverlayCard.svelte';
   import Statement from './Statement.svelte';
   import PatientIdentityBanner from './PatientIdentityBanner.svelte';
 
@@ -31,13 +32,17 @@
   const hasWaiveableFee = $derived(ledger.rows.some((row) => (row.allowed_actions ?? []).includes('waive')));
 </script>
 
-<div class="layer" data-testid="ledger-card" data-print-host role="dialog" aria-label="Patient ledger">
-  <button class="scrim" type="button" aria-label="Close" onclick={onclose}></button>
-  <div class="panel">
-    <div class="head">
-      <h2 data-testid="ledger-name">{name}</h2>
-      <button class="close" type="button" aria-label="Close" onclick={onclose}>×</button>
-    </div>
+<OverlayCard
+  testid="ledger-card"
+  ariaLabel="Patient ledger"
+  title={name}
+  titleTestid="ledger-name"
+  headAlign="center"
+  printable
+  printHost
+  printStatementOnly
+  {onclose}
+>
     <PatientIdentityBanner {name} {birthDate} {chartNumber} />
     {#if stale}
       <p class="stale-notice" data-testid="card-stale" role="alert">{CARD_STALE_NOTICE}</p>
@@ -119,56 +124,9 @@
     {/if}
     <p class="keys muted"><kbd>c</kbd> Post charges · <kbd>p</kbd> Take payment · {#if plan === null}<kbd>n</kbd> Payment plan{:else}<kbd>e</kbd> End plan{/if} · <kbd>r</kbd> Refund · <kbd>u</kbd> Un-apply · {#if ledger.applicable_credit_cents > 0}<kbd>a</kbd> Apply credit · {/if}{#if hasWaiveableFee}<kbd>w</kbd> Waive late fee · {/if}<kbd>j</kbd>/<kbd>k</kbd> Row · <kbd>x</kbd> Reverse · <kbd>s</kbd> Statement · <kbd>f</kbd> Family statement · <kbd>Esc</kbd> Close</p>
     <Statement {ledger} {familyStatement} {name} {officeName} {timeZone} {today} />
-  </div>
-</div>
+</OverlayCard>
 
 <style>
-  .layer {
-    position: fixed;
-    inset: 0;
-    z-index: 40;
-    display: flex;
-    justify-content: center;
-    align-items: flex-start;
-    padding: 8vh 16px 16px;
-  }
-
-  .scrim {
-    position: absolute;
-    inset: 0;
-    border: 0;
-    padding: 0;
-    background: rgba(18, 21, 28, 0.35);
-    cursor: default;
-  }
-
-  .panel {
-    position: relative;
-    z-index: 1;
-    width: min(880px, 100%);
-    max-height: calc(100vh - 12vh - 16px);
-    overflow: auto;
-    padding: 0 16px 16px;
-    background: var(--surface);
-    border: 1px solid var(--hairline);
-    border-radius: var(--radius-panel);
-    box-shadow: 0 16px 40px rgba(16, 24, 40, 0.16);
-    font-size: 13px;
-  }
-
-  .head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    padding: 16px 0 8px;
-  }
-
-  h2 {
-    margin: 0;
-    font-size: 16px;
-    font-weight: 650;
-  }
-
   h3,
   h4 {
     margin: 16px 0 6px;
@@ -185,33 +143,12 @@
     margin-top: 10px;
   }
 
-  .close {
-    width: 32px;
-    height: 32px;
-    border: 0;
-    border-radius: 8px;
-    background: transparent;
-    color: var(--secondary);
-    font-size: 20px;
-    line-height: 1;
-  }
-
   p {
     margin: 0;
   }
 
   .summary {
     font-weight: 600;
-  }
-
-  .stale-notice {
-    margin: 0 0 var(--space-3);
-    padding: var(--space-2) var(--space-3);
-    border: 1px solid var(--alert-border);
-    border-radius: var(--radius-card);
-    background: var(--alert-bg);
-    color: var(--alert);
-    font-weight: 500;
   }
 
   .receipt {
@@ -222,67 +159,13 @@
     font-weight: 600;
   }
 
-  .keys {
-    margin-top: 16px;
-  }
-
-  .muted {
-    color: var(--secondary);
-  }
-
   .missed {
     color: var(--alert);
     font-weight: 600;
   }
 
-  table {
-    width: 100%;
-    border-collapse: collapse;
-  }
-
   th,
   td {
     padding: 4px 8px;
-    text-align: left;
-    border-bottom: 1px solid var(--hairline);
-  }
-
-  tr.highlighted td {
-    background: var(--hairline);
-  }
-
-  th {
-    color: var(--secondary);
-    font-weight: 600;
-  }
-
-  @media print {
-    .layer {
-      position: static;
-      padding: 0;
-    }
-
-    .scrim,
-    .close,
-    .keys {
-      display: none;
-    }
-
-    .panel > :not([data-testid="statement"]) {
-      display: none;
-    }
-
-    .panel {
-      width: 100%;
-      max-height: none;
-      overflow: visible;
-      border: 0;
-      box-shadow: none;
-      padding: 0;
-    }
-
-    tr.highlighted td {
-      background: transparent;
-    }
   }
 </style>

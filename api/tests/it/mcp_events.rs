@@ -1,13 +1,17 @@
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use api::app::{AppState, Mode, router};
 use api::mcp::events::dispatch_pending_webhooks;
 use api::startup;
 use axum::Router;
-use axum::body::{Body, to_bytes};
+use axum::body::Body;
 use axum::extract::State;
 use axum::http::{HeaderMap, Method, Request, StatusCode, header};
 use axum::routing::post;
+use hyper_util::rt::{TokioExecutor, TokioIo};
+use hyper_util::server::conn::auto::Builder as AutoConnBuilder;
+use hyper_util::service::TowerToHyperService;
 use prakari::api_clients::{self, NewApiClient};
 use prakari::commands::{CommandRequest, Reader};
 use prakari::demo::DEMO_OFFICE_ID;
@@ -16,60 +20,34 @@ use prakari::exceptions::{DailyExceptionsFilter, ExceptionKind, daily_exceptions
 use prakari::mcp_events::{hmac_sha256_hex, list_mcp_dead_letters};
 use prakari::permissions::Permission;
 use prakari::tasks::{NewStaffTask, TaskEntityKind, TaskPriority, create_staff_task};
+use rustls::ServerConfig;
+use rustls::pki_types::PrivateKeyDer;
 use serde_json::{Value, json};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
-use tower::ServiceExt;
+use tokio_rustls::TlsAcceptor;
 
-struct Reply {
-    status: StatusCode,
-    headers: HeaderMap,
-    body: Vec<u8>,
-}
-
-impl Reply {
-    fn json(&self) -> Value {
-        serde_json::from_slice(&self.body).unwrap()
-    }
-
-    fn text(&self) -> String {
-        String::from_utf8(self.body.clone()).unwrap()
-    }
-}
-
-async fn send(app: &Router, request: Request<Body>) -> Reply {
-    let response = app.clone().oneshot(request).await.unwrap();
-    let status = response.status();
-    let headers = response.headers().clone();
-    let body = to_bytes(response.into_body(), usize::MAX)
-        .await
-        .unwrap()
-        .to_vec();
-    Reply {
-        status,
-        headers,
-        body,
-    }
-}
+use crate::common::{request_with_headers, send};
 
 fn post_mcp(token: &str, body: Value) -> Request<Body> {
-    Request::builder()
-        .method(Method::POST)
-        .uri("/mcp")
-        .header(header::CONTENT_TYPE, "application/json")
-        .header(header::AUTHORIZATION, format!("Bearer {token}"))
-        .body(Body::from(body.to_string()))
-        .unwrap()
+    let auth = format!("Bearer {token}");
+    request_with_headers(
+        Method::POST,
+        "/mcp",
+        &[("authorization", &auth)],
+        Some(body),
+    )
 }
 
 fn post_mcp_with_last_event_id(token: &str, last_event_id: i64, body: Value) -> Request<Body> {
-    Request::builder()
-        .method(Method::POST)
-        .uri("/mcp")
-        .header(header::CONTENT_TYPE, "application/json")
-        .header(header::AUTHORIZATION, format!("Bearer {token}"))
-        .header("last-event-id", last_event_id.to_string())
-        .body(Body::from(body.to_string()))
-        .unwrap()
+    let auth = format!("Bearer {token}");
+    let last_id = last_event_id.to_string();
+    request_with_headers(
+        Method::POST,
+        "/mcp",
+        &[("authorization", &auth), ("last-event-id", &last_id)],
+        Some(body),
+    )
 }
 
 async fn create_client(
@@ -722,5 +700,252 @@ async fn webhook_delivery_signs_with_hmac_sha256_and_dead_letters_surface_in_exc
                 && item.summary.contains("dead-lettered MCP webhook")
         }),
         "dead-lettered MCP webhook must surface loudly in daily_exceptions"
+    );
+}
+
+#[tokio::test]
+async fn https_webhook_uses_tls_and_never_sends_phi_in_cleartext() {
+    let store = startup::every_day_demo_store().unwrap();
+    let app = router(AppState::new(store.clone(), Mode::Demo), None);
+
+    // 1. Plaintext TCP listener pretending to sit on the target port of an https:// URL.
+    //    If the dispatcher sends plaintext HTTP, this listener responds 200 OK and records the leak.
+    //    If the dispatcher initiates TLS properly, it receives a TLS ClientHello (0x16 0x03) and closes.
+    let raw_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let raw_addr = raw_listener.local_addr().unwrap();
+    let captured_wire_bytes: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
+    let captured_clone = captured_wire_bytes.clone();
+    tokio::spawn(async move {
+        if let Ok((mut stream, _)) = raw_listener.accept().await {
+            let mut buf = vec![0u8; 4096];
+            if let Ok(Ok(n)) =
+                tokio::time::timeout(Duration::from_secs(2), stream.read(&mut buf)).await
+                && n > 0
+            {
+                let chunk = &buf[..n];
+                captured_clone.lock().unwrap().extend_from_slice(chunk);
+                if chunk.starts_with(b"POST ") {
+                    let _ = stream
+                        .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+                        .await;
+                    let _ = stream.flush().await;
+                }
+            }
+        }
+    });
+
+    // 2. Real TLS server with a self-signed cert not in webpki roots: must be rejected during TLS verification.
+    let cert = rcgen::generate_simple_self_signed(vec!["127.0.0.1".to_string()]).unwrap();
+    let cert_der = cert.cert.der().clone();
+    let key_der = PrivateKeyDer::Pkcs8(cert.key_pair.serialize_der().into());
+    let server_config =
+        ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(vec![cert_der], key_der)
+            .unwrap();
+    let acceptor = TlsAcceptor::from(Arc::new(server_config));
+    let untrusted_received = Arc::new(Mutex::new(Vec::new()));
+    let untrusted_app = Router::new()
+        .route("/hook", post(mock_webhook_handler))
+        .with_state(MockWebhookState {
+            status: StatusCode::OK,
+            received: untrusted_received.clone(),
+        });
+    let tls_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let tls_addr = tls_listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        if let Ok((stream, _)) = tls_listener.accept().await
+            && let Ok(tls_stream) = acceptor.accept(stream).await
+        {
+            let service = TowerToHyperService::new(untrusted_app);
+            let _ = AutoConnBuilder::new(TokioExecutor::new())
+                .serve_connection(TokioIo::new(tls_stream), service)
+                .await;
+        }
+    });
+
+    let actor = seed_all_perms_user(&store, "httpshook").await;
+    let (_, token) = create_client(
+        &store,
+        "ev-https-webhook",
+        "HTTPS Webhook Agent",
+        vec!["schedule.view", "patient.view"],
+        None,
+        Some(actor.clone()),
+    )
+    .await;
+
+    let plaintext_target_url = format!("https://127.0.0.1:{}/hook", raw_addr.port());
+    let sub_plain = send(
+        &app,
+        post_mcp(
+            &token,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "events/subscribe",
+                "params": {
+                    "event_types": ["task.created"],
+                    "office_id": DEMO_OFFICE_ID,
+                    "delivery_mode": "webhook",
+                    "webhook_url": plaintext_target_url,
+                    "start_cursor": 0,
+                    "max_attempts": 3
+                }
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(sub_plain.status, StatusCode::OK);
+    let plain_sub_id = sub_plain.json()["result"]["subscription_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let untrusted_tls_url = format!("https://127.0.0.1:{}/hook", tls_addr.port());
+    let sub_untrusted = send(
+        &app,
+        post_mcp(
+            &token,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "events/subscribe",
+                "params": {
+                    "event_types": ["task.created"],
+                    "office_id": DEMO_OFFICE_ID,
+                    "delivery_mode": "webhook",
+                    "webhook_url": untrusted_tls_url,
+                    "start_cursor": 0,
+                    "max_attempts": 3
+                }
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(sub_untrusted.status, StatusCode::OK);
+    let untrusted_sub_id = sub_untrusted.json()["result"]["subscription_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let (patient_id, task_id) = store
+        .call(move |db| {
+            let pid: String = db
+                .conn()
+                .query_row("SELECT id FROM patient LIMIT 1", [], |row| row.get(0))
+                .unwrap();
+            let created = create_staff_task(
+                db,
+                &CommandRequest {
+                    user_id: &actor,
+                    idempotency_key: "ev-https-phi-task",
+                    request_hash: "ev-https-phi-task",
+                },
+                &NewStaffTask {
+                    office_id: DEMO_OFFICE_ID,
+                    patient_id: Some(&pid),
+                    entity_kind: TaskEntityKind::None,
+                    entity_id: None,
+                    title: "HTTPS PHI Webhook Task",
+                    notes: None,
+                    priority: TaskPriority::Important,
+                    assigned_user_id: None,
+                    assigned_role_id: None,
+                    due_on: None,
+                },
+            )
+            .unwrap();
+            (pid, created.task.id)
+        })
+        .await
+        .unwrap();
+
+    let summary = dispatch_pending_webhooks(&store).await.unwrap();
+    assert_eq!(summary.attempted, 2);
+    assert_eq!(
+        summary.delivered, 0,
+        "https:// webhook must never succeed over plaintext or untrusted TLS"
+    );
+    assert_eq!(summary.failed, 2);
+    assert_eq!(summary.dead_lettered, 0);
+
+    // Raw TCP listener must have received a TLS ClientHello record (0x16 0x03), never cleartext HTTP or PHI.
+    let wire = captured_wire_bytes.lock().unwrap().clone();
+    assert!(
+        wire.len() >= 2 && wire[0] == 0x16 && wire[1] == 0x03,
+        "expected TLS ClientHello record (0x16 0x03) on https:// target, got: {:?}",
+        String::from_utf8_lossy(&wire)
+    );
+    let wire_lossy = String::from_utf8_lossy(&wire);
+    assert!(
+        !wire_lossy.contains("POST "),
+        "plaintext HTTP request leaked on https:// target"
+    );
+    assert!(
+        !wire_lossy.contains("x-prakari-signature-256"),
+        "HMAC signature leaked in cleartext on https:// target"
+    );
+    assert!(
+        !wire_lossy.contains(&patient_id),
+        "patient_id PHI leaked in cleartext on https:// target"
+    );
+    assert!(
+        !wire_lossy.contains(&task_id),
+        "event payload leaked in cleartext on https:// target"
+    );
+
+    // Untrusted TLS server must not have received any decrypted HTTP request.
+    assert!(
+        untrusted_received.lock().unwrap().is_empty(),
+        "untrusted self-signed HTTPS webhook server must not receive payload"
+    );
+
+    // Both delivery attempts must record TLS failure with no HTTP status.
+    let (plain_err, untrusted_err) = store
+        .call(move |db| {
+            let plain: (Option<i64>, Option<String>) = db
+                .conn()
+                .query_row(
+                    "SELECT last_http_status, last_error FROM mcp_event_delivery WHERE subscription_id = ?1",
+                    [&plain_sub_id],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .unwrap();
+            let untrusted: (Option<i64>, Option<String>) = db
+                .conn()
+                .query_row(
+                    "SELECT last_http_status, last_error FROM mcp_event_delivery WHERE subscription_id = ?1",
+                    [&untrusted_sub_id],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .unwrap();
+            (plain, untrusted)
+        })
+        .await
+        .unwrap();
+    assert_eq!(plain_err.0, None);
+    assert!(
+        plain_err
+            .1
+            .as_deref()
+            .unwrap_or("")
+            .to_ascii_lowercase()
+            .contains("tls"),
+        "expected TLS error for plaintext listener on https://, got: {:?}",
+        plain_err.1
+    );
+    assert_eq!(untrusted_err.0, None);
+    assert!(
+        untrusted_err
+            .1
+            .as_deref()
+            .unwrap_or("")
+            .to_ascii_lowercase()
+            .contains("tls"),
+        "expected TLS error for untrusted cert on https://, got: {:?}",
+        untrusted_err.1
     );
 }

@@ -54,24 +54,22 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use crate::app::Mode;
-use prakari::benefit_year::{AccumulatorCorrectionResult, AccumulatorScope, AnnualMaxSource};
+use prakari::benefit_year::{AccumulatorCorrectionResult, AccumulatorScope};
 use prakari::breakglass::{
     self, PendingReview, ReasonCode, ReviewCounts, ReviewCtx, ReviewEvent, ReviewOutcome,
     ReviewState,
 };
 use prakari::chart_events::Provenance;
 use prakari::chart_state::{
-    ChartEntryRef, ChartEntryStream, ChartState, ChartStop, EntryId, Layer, LayerKind,
-    LayerSubject, Legend, Presence, RegionState, ToothState, Unplaced,
+    ChartEntryAction, ChartEntryRef, ChartState, ChartStop, EntryId, Layer, LayerSubject, Presence,
+    RegionState, ToothState, Unplaced,
 };
 use prakari::chart_summary::{
     BookablePlanItem, BookingHistory, ChartSummary, SummaryCoverage, SummaryDecision,
     SummaryPerioExam, SummaryPlan, SummaryPlanItem, SummaryPlanPhase,
 };
-use prakari::clinical::finding_lifecycle::{self, FindingContext, FindingEvent, FindingState};
-use prakari::clinical::procedure_lifecycle::{
-    self, ProcedureContext, ProcedureEvent, ProcedureState,
-};
+use prakari::clinical::finding_lifecycle::FindingEvent;
+use prakari::clinical::procedure_lifecycle::ProcedureEvent;
 use prakari::clinical::{ProcedureCompletion, TargetProjection};
 use prakari::close::Item;
 use prakari::closures::BookedVisit;
@@ -84,10 +82,10 @@ use prakari::coverage::{Basis, Limit, PayerAmounts};
 use prakari::dates::{date_text, instant_text, local_datetime_text};
 use prakari::day_book::{
     AppointmentTypeSummary, AvailabilityBand, Blockout, ChartVisit, DayAppointment, DayBook,
-    DayProduction, DayUtilization, GapCandidate, GapCandidateSource, MonthDayOpenings, OpenHours,
-    OperatoryColumn, ProviderSegment, UpcomingCoverage, VisitItem, VisitLab, ZoneBand,
+    DayProduction, DayUtilization, GapCandidate, MonthDayOpenings, OpenHours, OperatoryColumn,
+    ProviderSegment, UpcomingCoverage, VisitItem, VisitLab, ZoneBand,
 };
-use prakari::day_sheet::{Block, CorrectionKind, DaySheet, TenderLine};
+use prakari::day_sheet::{Block, DaySheet, TenderLine};
 use prakari::demo::{DEMO_ROLE_USERS, DemoRoleUser};
 use prakari::documents::ListedDocument;
 use prakari::estimates::{EstimateCoverage, EstimateLine, EstimateTotals, PatientEstimate};
@@ -100,14 +98,14 @@ use prakari::forms::{
     FiledForm, FormStatus, FormSummary, FormType, HipaaRefusalReason, PatientForms, RecordedRefusal,
 };
 use prakari::history::{
-    AllergyStatus, ChartHeader, EntryAction, HistoryRecord, LastReview, MedicalHistory,
+    AllergyStatus, ChartHeader, HistoryRecord, LastReview, MedicalHistory,
     MedicalHistoryAcknowledgment, PremedTaken, SupersededVersion,
 };
 use prakari::hours::StrandedVisit;
 use prakari::lab_cases::{LabCaseAction, LabCaseContactOutcome, VisitLabAction};
 use prakari::lists::{ChartRecall, DueRecall, NextVisit, RecallKind, ShortNotice, ShortNoticeItem};
-use prakari::notes::{ChartNote, NoteAction, NoteSigned};
-use prakari::organization::{OfficeBillingSummary, OfficeSummary, OperatoryKind};
+use prakari::notes::{ChartNote, NoteSigned};
+use prakari::organization::{OfficeBillingSummary, OfficeSummary};
 use prakari::outreach::{
     ContactOutcome, ContactPurpose, LastContact, OutreachReason, OutreachStop,
 };
@@ -115,18 +113,17 @@ use prakari::patients::{
     PatientRecallPlan, PatientView, PeopleHit, PersonHit, ProviderOfRecord, Sex,
 };
 use prakari::payloads::{AnatomicalTargetPayload, CoreCommandPayload, ImpressionMethodPayload};
-use prakari::perio::exam_lifecycle::{ExamEvent, ExamState};
+use prakari::perio::exam_lifecycle::ExamEvent;
 use prakari::perio::{
-    CarriedFrom, DisplayedSite, ExamReport, PerioCoverage, PerioExamExport, PerioExamProjection,
-    PerioExamSnapshot, PerioExamSummary, PerioExamVersions, PerioExportCalState,
-    PerioExportDepthState, PerioExportRecessionState, PerioExportSite,
+    CarriedFrom, DisplayedSite, ExamActionRefusal, ExamReport, PerioExamExport,
+    PerioExamProjection, PerioExamSnapshot, PerioExamSummary, PerioExamVersions, PerioExportSite,
     PerioExportSurfaceObservation, PerioMaintenanceStatus, PerioRevisionChange,
     PerioRevisionRecord, PerioSite, PerioSiteReading, PerioSurface, PerioToothReading,
     SURFACE_OBSERVATION_SCOPE, SrpDecisionKind, SrpDecisionOutcome, SrpDecisionRecord,
-    SrpQuadrantRecommendation, ValueOrigin, WrittenSite,
+    SrpQuadrantRecommendation, WrittenSite,
 };
 use prakari::perio_comparison::{
-    ComparedExam, ComparedSite, ComparedTooth, ComparisonCounts, DepthState, PerioComparison,
+    ComparedExam, ComparedSite, ComparedTooth, ComparisonCounts, PerioComparison,
 };
 use prakari::perio_rules::PerioQuadrant;
 use prakari::permissions::{OfficePermissions, ROLE_TEMPLATES};
@@ -137,16 +134,15 @@ use prakari::receipts::PatientMoney;
 use prakari::referral_sources::{PatientReferral, ReferralSource};
 use prakari::registration::{
     CoverageCardSide, CoverageDocumentView, CoverageOrderReason, CoverageOrderSuggestion,
-    CoverageOrdinal, CoverageView, DuplicateCandidate, PlanKind, PlanListing, Registered,
-    RegistrationView, ResponsibleView, ScannedCoverageCard, SubscriberRelationship,
+    CoverageOrdinal, CoverageView, DuplicateCandidate, PlanListing, Registered, RegistrationView,
+    ResponsibleView, ScannedCoverageCard, SubscriberRelationship,
 };
 use prakari::reliability::{
-    PatientReliability, PrimeTimeWindow, ReliabilityIncident, ReliabilityIncidentKind,
-    ReliabilityOverride, ReliabilityOverrideKind, ReliabilityPolicy, ReliabilitySummary,
-    ReliabilityWarning,
+    PatientReliability, PrimeTimeWindow, ReliabilityIncident, ReliabilityOverride,
+    ReliabilityOverrideKind, ReliabilityPolicy, ReliabilitySummary, ReliabilityWarning,
 };
 use prakari::reports::DepositKind;
-use prakari::reports::model::{Cell, Column, ColumnKind, Report, ReportDef, Row};
+use prakari::reports::model::{Cell, Column, Report, ReportDef, Row};
 use prakari::schedule::{
     BookedAppointment, BookingOpenings, BookingProviders, BookingSlot, CancelReason,
     CancelledVisit, ChangeInitiator, ListedAppointmentType, ListedProvider, NamedProvider,
@@ -555,14 +551,7 @@ pub enum UserStatePayload {
     Deactivated,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "snake_case")]
-pub enum UserActionPayload {
-    Deactivate,
-    Undo,
-    Reactivate,
-    ClearSecondFactor,
-}
+pub use prakari::access::UserAction as UserActionPayload;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
 #[serde(deny_unknown_fields)]
@@ -1113,21 +1102,7 @@ impl From<OpenHours> for OpenHoursPayload {
     }
 }
 
-#[derive(Debug, Clone, Copy, Serialize, TS)]
-#[serde(rename_all = "snake_case")]
-pub enum OperatoryKindPayload {
-    Chair,
-    NoteLane,
-}
-
-impl From<OperatoryKind> for OperatoryKindPayload {
-    fn from(kind: OperatoryKind) -> Self {
-        match kind {
-            OperatoryKind::Chair => OperatoryKindPayload::Chair,
-            OperatoryKind::NoteLane => OperatoryKindPayload::NoteLane,
-        }
-    }
-}
+pub use prakari::organization::OperatoryKind as OperatoryKindPayload;
 
 #[derive(Debug, Clone, Serialize, TS)]
 pub struct OperatoryColumnPayload {
@@ -1143,7 +1118,7 @@ impl From<OperatoryColumn> for OperatoryColumnPayload {
         OperatoryColumnPayload {
             id: column.id,
             name: column.name,
-            kind: column.kind.into(),
+            kind: column.kind,
             available_minutes: column.available_minutes,
             open_minutes: column.open_minutes,
         }
@@ -1788,25 +1763,7 @@ pub struct ReliabilityExcusePayload {
     pub excused: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
-#[serde(rename_all = "snake_case")]
-pub enum ReliabilityIncidentKindPayload {
-    NoShow,
-    LateCancel,
-    OnTimeCancel,
-    OfficeCancelled,
-}
-
-impl From<ReliabilityIncidentKind> for ReliabilityIncidentKindPayload {
-    fn from(kind: ReliabilityIncidentKind) -> Self {
-        match kind {
-            ReliabilityIncidentKind::NoShow => Self::NoShow,
-            ReliabilityIncidentKind::LateCancel => Self::LateCancel,
-            ReliabilityIncidentKind::OnTimeCancel => Self::OnTimeCancel,
-            ReliabilityIncidentKind::OfficeCancelled => Self::OfficeCancelled,
-        }
-    }
-}
+pub use prakari::reliability::ReliabilityIncidentKind as ReliabilityIncidentKindPayload;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
 pub struct ReliabilityIncidentPayload {
@@ -1829,7 +1786,7 @@ impl From<ReliabilityIncident> for ReliabilityIncidentPayload {
             appointment_id: item.appointment_id,
             office_id: item.office_id,
             local_date: item.local_date,
-            kind: item.kind.into(),
+            kind: item.kind,
             reason: item.reason,
             initiator: item.initiator,
             excused: item.excused,
@@ -2336,21 +2293,7 @@ pub struct DayBookPayload {
     pub cancelled_production_cents: i64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
-#[serde(rename_all = "snake_case")]
-pub enum GapCandidateSourcePayload {
-    Asap,
-    Unscheduled,
-}
-
-impl From<GapCandidateSource> for GapCandidateSourcePayload {
-    fn from(source: GapCandidateSource) -> Self {
-        match source {
-            GapCandidateSource::Asap => GapCandidateSourcePayload::Asap,
-            GapCandidateSource::Unscheduled => GapCandidateSourcePayload::Unscheduled,
-        }
-    }
-}
+pub use prakari::day_book::GapCandidateSource as GapCandidateSourcePayload;
 
 #[derive(Debug, Clone, Serialize, TS)]
 pub struct GapCandidatePayload {
@@ -2374,7 +2317,7 @@ impl From<GapCandidate> for GapCandidatePayload {
             patient_id: candidate.patient_id,
             patient_name: candidate.patient_name,
             appointment_id: candidate.appointment_id,
-            source: candidate.source.into(),
+            source: candidate.source,
             appointment_type_id: candidate.appointment_type_id,
             appointment_type_name: candidate.appointment_type_name,
             duration_minutes: candidate.duration_minutes,
@@ -2452,80 +2395,6 @@ impl From<DayBook> for DayBookPayload {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
 #[serde(rename_all = "snake_case")]
-pub enum MissingReasonPayload {
-    Extracted,
-    Congenital,
-    Exfoliated,
-    Periodontal,
-    Caries,
-    Trauma,
-    Unknown,
-    Other,
-}
-
-impl From<MissingReason> for MissingReasonPayload {
-    fn from(reason: MissingReason) -> Self {
-        match reason {
-            MissingReason::Extracted => MissingReasonPayload::Extracted,
-            MissingReason::Congenital => MissingReasonPayload::Congenital,
-            MissingReason::Exfoliated => MissingReasonPayload::Exfoliated,
-            MissingReason::Periodontal => MissingReasonPayload::Periodontal,
-            MissingReason::Caries => MissingReasonPayload::Caries,
-            MissingReason::Trauma => MissingReasonPayload::Trauma,
-            MissingReason::Unknown => MissingReasonPayload::Unknown,
-            MissingReason::Other => MissingReasonPayload::Other,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
-#[serde(rename_all = "snake_case")]
-pub enum MaterialPayload {
-    Amalgam,
-    Composite,
-    Gold,
-    PorcelainCeramic,
-    PorcelainFusedToMetal,
-    GlassIonomer,
-    Temporary,
-    Unknown,
-}
-
-impl From<Material> for MaterialPayload {
-    fn from(material: Material) -> Self {
-        match material {
-            Material::Amalgam => MaterialPayload::Amalgam,
-            Material::Composite => MaterialPayload::Composite,
-            Material::Gold => MaterialPayload::Gold,
-            Material::PorcelainCeramic => MaterialPayload::PorcelainCeramic,
-            Material::PorcelainFusedToMetal => MaterialPayload::PorcelainFusedToMetal,
-            Material::GlassIonomer => MaterialPayload::GlassIonomer,
-            Material::Temporary => MaterialPayload::Temporary,
-            Material::Unknown => MaterialPayload::Unknown,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
-#[serde(rename_all = "snake_case")]
-pub enum AlloyGradePayload {
-    HighNoble,
-    Noble,
-    Base,
-}
-
-impl From<AlloyGrade> for AlloyGradePayload {
-    fn from(grade: AlloyGrade) -> Self {
-        match grade {
-            AlloyGrade::HighNoble => AlloyGradePayload::HighNoble,
-            AlloyGrade::Noble => AlloyGradePayload::Noble,
-            AlloyGrade::Base => AlloyGradePayload::Base,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
-#[serde(rename_all = "snake_case")]
 pub enum FindingTypePayload {
     ExistingRestoration,
     ExistingSealant,
@@ -2596,75 +2465,9 @@ impl From<EntryId> for EntryIdPayload {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
-#[serde(rename_all = "snake_case")]
-pub enum LegendPayload {
-    Existing,
-    Completed,
-    Condition,
-    Planned,
-}
+pub use prakari::chart_state::Legend as LegendPayload;
 
-impl From<Legend> for LegendPayload {
-    fn from(legend: Legend) -> Self {
-        match legend {
-            Legend::Existing => LegendPayload::Existing,
-            Legend::Completed => LegendPayload::Completed,
-            Legend::Condition => LegendPayload::Condition,
-            Legend::Planned => LegendPayload::Planned,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
-#[serde(rename_all = "snake_case")]
-pub enum LayerKindPayload {
-    Restoration,
-    Sealant,
-    Crown,
-    Veneer,
-    RootCanal,
-    PostCore,
-    BridgeRetainer,
-    Pontic,
-    Implant,
-    Extraction,
-    Caries,
-    DefectiveRestoration,
-    Fracture,
-    PeriapicalLesion,
-    ExistingOther,
-    ConditionOther,
-    DentureFull,
-    DenturePartial,
-    RegionWork,
-}
-
-impl From<LayerKind> for LayerKindPayload {
-    fn from(kind: LayerKind) -> Self {
-        match kind {
-            LayerKind::Restoration => LayerKindPayload::Restoration,
-            LayerKind::Sealant => LayerKindPayload::Sealant,
-            LayerKind::Crown => LayerKindPayload::Crown,
-            LayerKind::Veneer => LayerKindPayload::Veneer,
-            LayerKind::RootCanal => LayerKindPayload::RootCanal,
-            LayerKind::PostCore => LayerKindPayload::PostCore,
-            LayerKind::BridgeRetainer => LayerKindPayload::BridgeRetainer,
-            LayerKind::Pontic => LayerKindPayload::Pontic,
-            LayerKind::Implant => LayerKindPayload::Implant,
-            LayerKind::Extraction => LayerKindPayload::Extraction,
-            LayerKind::Caries => LayerKindPayload::Caries,
-            LayerKind::DefectiveRestoration => LayerKindPayload::DefectiveRestoration,
-            LayerKind::Fracture => LayerKindPayload::Fracture,
-            LayerKind::PeriapicalLesion => LayerKindPayload::PeriapicalLesion,
-            LayerKind::ExistingOther => LayerKindPayload::ExistingOther,
-            LayerKind::ConditionOther => LayerKindPayload::ConditionOther,
-            LayerKind::DentureFull => LayerKindPayload::DentureFull,
-            LayerKind::DenturePartial => LayerKindPayload::DenturePartial,
-            LayerKind::RegionWork => LayerKindPayload::RegionWork,
-        }
-    }
-}
+pub use prakari::chart_state::LayerKind as LayerKindPayload;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -2690,8 +2493,8 @@ impl From<LayerSubject> for LayerSubjectPayload {
 pub struct LayerPayload {
     pub kind: LayerKindPayload,
     pub legend: LegendPayload,
-    pub material: Option<MaterialPayload>,
-    pub alloy: Option<AlloyGradePayload>,
+    pub material: Option<Material>,
+    pub alloy: Option<AlloyGrade>,
     pub label: Option<String>,
     pub source: EntryIdPayload,
     pub visit: Option<i64>,
@@ -2702,10 +2505,10 @@ pub struct LayerPayload {
 impl From<Layer> for LayerPayload {
     fn from(layer: Layer) -> Self {
         LayerPayload {
-            kind: layer.kind.into(),
-            legend: layer.legend.into(),
-            material: layer.material.map(Into::into),
-            alloy: layer.alloy.map(Into::into),
+            kind: layer.kind,
+            legend: layer.legend,
+            material: layer.material,
+            alloy: layer.alloy,
             label: layer.label,
             source: layer.source.into(),
             visit: layer.visit,
@@ -2719,12 +2522,8 @@ impl From<Layer> for LayerPayload {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum PresencePayload {
     Erupted,
-    Unerupted {
-        impacted: bool,
-    },
-    Missing {
-        reason: Option<MissingReasonPayload>,
-    },
+    Unerupted { impacted: bool },
+    Missing { reason: Option<MissingReason> },
     Implant,
     Pontic,
 }
@@ -2734,9 +2533,7 @@ impl From<Presence> for PresencePayload {
         match presence {
             Presence::Erupted => PresencePayload::Erupted,
             Presence::Unerupted { impacted } => PresencePayload::Unerupted { impacted },
-            Presence::Missing { reason } => PresencePayload::Missing {
-                reason: reason.map(Into::into),
-            },
+            Presence::Missing { reason } => PresencePayload::Missing { reason },
             Presence::Implant => PresencePayload::Implant,
             Presence::Pontic => PresencePayload::Pontic,
         }
@@ -2912,21 +2709,7 @@ impl From<ChartHeader> for ChartHeaderPayload {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
-#[serde(rename_all = "snake_case")]
-pub enum NoteActionPayload {
-    Sign,
-    Correct,
-}
-
-impl From<NoteAction> for NoteActionPayload {
-    fn from(action: NoteAction) -> Self {
-        match action {
-            NoteAction::Sign => NoteActionPayload::Sign,
-            NoteAction::Correct => NoteActionPayload::Correct,
-        }
-    }
-}
+pub use prakari::notes::NoteAction as NoteActionPayload;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
 pub struct NoteSignedPayload {
@@ -2985,7 +2768,7 @@ impl From<ChartNote> for ChartNotePayload {
             teeth: note.teeth,
             procedure_ids: note.procedure_ids,
             signed: note.signed.map(NoteSignedPayload::from),
-            allowed_actions: note.allowed_actions.into_iter().map(Into::into).collect(),
+            allowed_actions: note.allowed_actions,
             revisions: note
                 .revisions
                 .into_iter()
@@ -3021,23 +2804,7 @@ impl From<AllergyStatus> for AllergyStatusPayload {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
-#[serde(rename_all = "snake_case")]
-pub enum HistoryEntryActionPayload {
-    Revise,
-    EnterInError,
-    Inactivate,
-}
-
-impl From<EntryAction> for HistoryEntryActionPayload {
-    fn from(action: EntryAction) -> Self {
-        match action {
-            EntryAction::Revise => HistoryEntryActionPayload::Revise,
-            EntryAction::EnterInError => HistoryEntryActionPayload::EnterInError,
-            EntryAction::Inactivate => HistoryEntryActionPayload::Inactivate,
-        }
-    }
-}
+pub use prakari::history::EntryAction as HistoryEntryActionPayload;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
 pub struct SupersededVersionPayload {
@@ -3087,7 +2854,7 @@ impl From<HistoryRecord> for HistoryEntryPayload {
             recorded_at: record.listed.recorded_at,
             recorded_on: date_text(record.listed.recorded_on),
             recorded_by: record.listed.recorded_by,
-            allowed_actions: record.allowed_actions.into_iter().map(Into::into).collect(),
+            allowed_actions: record.allowed_actions,
             superseded: record.superseded.into_iter().map(Into::into).collect(),
         }
     }
@@ -3218,39 +2985,10 @@ pub struct PlanVersionPayload {
     pub version_id: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
-pub enum PerioSitePayload {
-    #[serde(rename = "DB")]
-    DistoBuccal,
-    #[serde(rename = "B")]
-    Buccal,
-    #[serde(rename = "MB")]
-    MesioBuccal,
-    #[serde(rename = "DL")]
-    DistoLingual,
-    #[serde(rename = "L")]
-    Lingual,
-    #[serde(rename = "ML")]
-    MesioLingual,
-}
-
-impl From<PerioSite> for PerioSitePayload {
-    fn from(site: PerioSite) -> Self {
-        match site {
-            PerioSite::DistoBuccal => PerioSitePayload::DistoBuccal,
-            PerioSite::Buccal => PerioSitePayload::Buccal,
-            PerioSite::MesioBuccal => PerioSitePayload::MesioBuccal,
-            PerioSite::DistoLingual => PerioSitePayload::DistoLingual,
-            PerioSite::Lingual => PerioSitePayload::Lingual,
-            PerioSite::MesioLingual => PerioSitePayload::MesioLingual,
-        }
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
 pub struct PerioSiteReadingPayload {
     pub tooth: u8,
-    pub site: PerioSitePayload,
+    pub site: PerioSite,
     pub depth_mm: Option<u8>,
     pub under_threshold: bool,
     pub bleeding: bool,
@@ -3288,21 +3026,7 @@ pub struct PerioToothReadingPayload {
     pub surface_observations: Option<PerioSurfaceObservationPayload>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
-#[serde(rename_all = "snake_case")]
-pub enum ValueOriginPayload {
-    Measured,
-    Carried,
-}
-
-impl From<ValueOrigin> for ValueOriginPayload {
-    fn from(origin: ValueOrigin) -> Self {
-        match origin {
-            ValueOrigin::Measured => ValueOriginPayload::Measured,
-            ValueOrigin::Carried => ValueOriginPayload::Carried,
-        }
-    }
-}
+pub use prakari::perio::ValueOrigin as ValueOriginPayload;
 
 const CARRIED_VALUES_ARE_NOT_ENTRIES: &str =
     "Carried values are not entries. Record a reading to replace them.";
@@ -3320,7 +3044,7 @@ impl PerioSiteReadingPayload {
         let undo_command_id = command_id.filter(|_| refusal.is_none()).cloned();
         PerioSiteReadingPayload {
             tooth: reading.tooth,
-            site: reading.site.into(),
+            site: reading.site,
             depth_mm: reading.depth_mm,
             under_threshold: reading.under_threshold,
             bleeding: reading.bleeding,
@@ -3333,9 +3057,9 @@ impl PerioSiteReadingPayload {
             mucogingival_defect: reading.mucogingival_defect,
             plaque: reading.plaque,
             calculus: reading.calculus,
-            depth_provenance: reading.depth_provenance.into(),
-            recession_provenance: reading.recession_provenance.into(),
-            bleeding_provenance: reading.bleeding_provenance.into(),
+            depth_provenance: reading.depth_provenance,
+            recession_provenance: reading.recession_provenance,
+            bleeding_provenance: reading.bleeding_provenance,
             author_event_id: reading.author_event_id,
             undoable_by_reader: undo_command_id.is_some(),
             undo_command_id,
@@ -3527,6 +3251,14 @@ const EXAM_ALREADY_FINISHED: &str = "This exam is already finished.";
 const FINALIZED_DELETE_FORBIDDEN: &str =
     "Practice policy forbids deleting or entering a finalized periodontal exam in error.";
 
+fn exam_action_refusal_message(refusal: ExamActionRefusal) -> &'static str {
+    match refusal {
+        ExamActionRefusal::AlreadyFinished => EXAM_ALREADY_FINISHED,
+        ExamActionRefusal::AlreadyInError => EXAM_ALREADY_IN_ERROR,
+        ExamActionRefusal::FinalizedDeleteForbidden => FINALIZED_DELETE_FORBIDDEN,
+    }
+}
+
 impl PerioExamPayload {
     pub fn new(
         exam: PerioExamProjection,
@@ -3537,23 +3269,12 @@ impl PerioExamPayload {
         undo: &PerioUndo,
         srp_recommendations: Vec<SrpQuadrantRecommendation>,
     ) -> Self {
-        let enters_in_error = allowed_actions.contains(&ExamEvent::EnterInError);
-        let enter_in_error_refusal = (!enters_in_error).then(|| {
-            if exam.status == ExamState::FINISHED {
-                FINALIZED_DELETE_FORBIDDEN
-            } else {
-                EXAM_ALREADY_IN_ERROR
-            }
-            .to_string()
-        });
-        let finish_refusal = (!allowed_actions.contains(&ExamEvent::Finish)).then(|| {
-            if exam.status == ExamState::FINISHED {
-                EXAM_ALREADY_FINISHED
-            } else {
-                EXAM_ALREADY_IN_ERROR
-            }
-            .to_string()
-        });
+        let enter_in_error_refusal = exam
+            .enter_in_error_refusal(&allowed_actions)
+            .map(|refusal| exam_action_refusal_message(refusal).to_string());
+        let finish_refusal = exam
+            .finish_refusal(&allowed_actions)
+            .map(|refusal| exam_action_refusal_message(refusal).to_string());
         let sites = exam
             .displayed_sites()
             .into_iter()
@@ -3575,7 +3296,7 @@ impl PerioExamPayload {
             plaque_pct_tenths: report.plaque_pct_tenths,
             calculus_sites: report.calculus_sites,
             calculus_pct_tenths: report.calculus_pct_tenths,
-            coverage: report.coverage.into(),
+            coverage: report.coverage,
             sites_carried: report.sites_carried,
             recorded_by: report.recorded_by,
             last_event_id: exam.last_event_id,
@@ -3629,66 +3350,16 @@ pub struct RecordPerioSurfaceRecessionResponse {
     pub exam_id: String,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
-#[serde(rename_all = "snake_case")]
-pub enum PerioExportDepthStatePayload {
-    Measured,
-    Unavailable,
-    UnderThreshold,
-    Carried,
-}
+pub use prakari::perio::PerioExportDepthState as PerioExportDepthStatePayload;
 
-impl From<PerioExportDepthState> for PerioExportDepthStatePayload {
-    fn from(state: PerioExportDepthState) -> Self {
-        match state {
-            PerioExportDepthState::Measured => PerioExportDepthStatePayload::Measured,
-            PerioExportDepthState::Unavailable => PerioExportDepthStatePayload::Unavailable,
-            PerioExportDepthState::UnderThreshold => PerioExportDepthStatePayload::UnderThreshold,
-            PerioExportDepthState::Carried => PerioExportDepthStatePayload::Carried,
-        }
-    }
-}
+pub use prakari::perio::PerioExportRecessionState as PerioExportRecessionStatePayload;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
-#[serde(rename_all = "snake_case")]
-pub enum PerioExportRecessionStatePayload {
-    Measured,
-    Unavailable,
-    Carried,
-}
-
-impl From<PerioExportRecessionState> for PerioExportRecessionStatePayload {
-    fn from(state: PerioExportRecessionState) -> Self {
-        match state {
-            PerioExportRecessionState::Measured => PerioExportRecessionStatePayload::Measured,
-            PerioExportRecessionState::Unavailable => PerioExportRecessionStatePayload::Unavailable,
-            PerioExportRecessionState::Carried => PerioExportRecessionStatePayload::Carried,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
-#[serde(rename_all = "snake_case")]
-pub enum PerioExportCalStatePayload {
-    Measured,
-    Unavailable,
-    Inconsistent,
-}
-
-impl From<PerioExportCalState> for PerioExportCalStatePayload {
-    fn from(state: PerioExportCalState) -> Self {
-        match state {
-            PerioExportCalState::Measured => PerioExportCalStatePayload::Measured,
-            PerioExportCalState::Unavailable => PerioExportCalStatePayload::Unavailable,
-            PerioExportCalState::Inconsistent => PerioExportCalStatePayload::Inconsistent,
-        }
-    }
-}
+pub use prakari::perio::PerioExportCalState as PerioExportCalStatePayload;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
 pub struct PerioExportSitePayload {
     pub tooth: u8,
-    pub site: PerioSitePayload,
+    pub site: PerioSite,
     pub depth_mm: Option<u8>,
     pub depth_state: PerioExportDepthStatePayload,
     pub recession_mm: Option<i8>,
@@ -3707,13 +3378,13 @@ impl From<PerioExportSite> for PerioExportSitePayload {
     fn from(site: PerioExportSite) -> Self {
         PerioExportSitePayload {
             tooth: site.tooth,
-            site: site.site.into(),
+            site: site.site,
             depth_mm: site.depth_mm,
-            depth_state: site.depth_state.into(),
+            depth_state: site.depth_state,
             recession_mm: site.recession_mm,
-            recession_state: site.recession_state.into(),
+            recession_state: site.recession_state,
             cal_mm: site.cal_mm,
-            cal_state: site.cal_state.into(),
+            cal_state: site.cal_state,
             bleeding: site.bleeding,
             suppuration: site.suppuration,
             mgj_mm: site.mgj_mm,
@@ -3777,7 +3448,7 @@ pub struct PerioSiteConflictPayload {
     pub error: String,
     pub message: String,
     pub tooth: u8,
-    pub site: PerioSitePayload,
+    pub site: PerioSite,
     pub committed_depth_mm: Option<u8>,
     pub attempted_depth_mm: Option<u8>,
     pub current_revision: i64,
@@ -3786,7 +3457,7 @@ pub struct PerioSiteConflictPayload {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
 pub struct PerioSnapshotSitePayload {
     pub tooth: u8,
-    pub site: PerioSitePayload,
+    pub site: PerioSite,
     pub depth_mm: Option<u8>,
     pub under_threshold: bool,
     pub bleeding: bool,
@@ -3805,7 +3476,7 @@ impl From<PerioSiteReading> for PerioSnapshotSitePayload {
         let cal_mm = reading.cal_mm();
         PerioSnapshotSitePayload {
             tooth: reading.tooth,
-            site: reading.site.into(),
+            site: reading.site,
             depth_mm: reading.depth_mm,
             under_threshold: reading.under_threshold,
             bleeding: reading.bleeding,
@@ -3870,7 +3541,7 @@ impl From<PerioExamSnapshot> for PerioExamSnapshotPayload {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
 pub struct PerioRevisionChangePayload {
     pub tooth: u8,
-    pub site: Option<PerioSitePayload>,
+    pub site: Option<PerioSite>,
     pub field: String,
     pub before: Option<String>,
     pub after: Option<String>,
@@ -3880,7 +3551,7 @@ impl From<PerioRevisionChange> for PerioRevisionChangePayload {
     fn from(change: PerioRevisionChange) -> Self {
         PerioRevisionChangePayload {
             tooth: change.tooth,
-            site: change.site.map(Into::into),
+            site: change.site,
             field: change.field,
             before: change.before,
             after: change.after,
@@ -3940,13 +3611,13 @@ impl From<PerioExamVersions> for PerioExamVersionsPayload {
 pub struct WorstAttachmentPayload {
     pub cal_mm: i16,
     pub tooth: u8,
-    pub site: PerioSitePayload,
+    pub site: PerioSite,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
 pub struct LostToothPayload {
     pub tooth: u8,
-    pub reason: Option<MissingReasonPayload>,
+    pub reason: Option<MissingReason>,
     pub finding_id: Option<String>,
     pub procedure_id: Option<String>,
 }
@@ -3955,7 +3626,7 @@ impl From<LostTooth> for LostToothPayload {
     fn from(lost: LostTooth) -> Self {
         LostToothPayload {
             tooth: lost.tooth,
-            reason: lost.reason.map(Into::into),
+            reason: lost.reason,
             finding_id: lost.finding_id,
             procedure_id: lost.procedure_id,
         }
@@ -3993,7 +3664,7 @@ impl From<StagingEvidence> for StagingEvidencePayload {
                 .map(|worst| WorstAttachmentPayload {
                     cal_mm: worst.cal_mm,
                     tooth: worst.tooth,
-                    site: worst.site.into(),
+                    site: worst.site,
                 }),
             bone_loss_pct: evidence.bone_loss_pct,
             tooth_loss: ToothLossPayload {
@@ -4009,29 +3680,7 @@ impl From<StagingEvidence> for StagingEvidencePayload {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
-#[serde(rename_all = "snake_case")]
-pub enum PerioDepthStatePayload {
-    Measured,
-    Under,
-    Carried,
-    NotRecorded,
-    ToothAbsent,
-    ToothDiffers,
-}
-
-impl From<DepthState> for PerioDepthStatePayload {
-    fn from(state: DepthState) -> Self {
-        match state {
-            DepthState::Measured => PerioDepthStatePayload::Measured,
-            DepthState::Under => PerioDepthStatePayload::Under,
-            DepthState::Carried => PerioDepthStatePayload::Carried,
-            DepthState::NotRecorded => PerioDepthStatePayload::NotRecorded,
-            DepthState::ToothAbsent => PerioDepthStatePayload::ToothAbsent,
-            DepthState::ToothDiffers => PerioDepthStatePayload::ToothDiffers,
-        }
-    }
-}
+pub use prakari::perio_comparison::DepthState as PerioDepthStatePayload;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
 pub struct PerioComparedExamPayload {
@@ -4051,7 +3700,7 @@ pub struct PerioComparisonCountsPayload {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
 pub struct PerioComparedSitePayload {
     pub tooth: u8,
-    pub site: PerioSitePayload,
+    pub site: PerioSite,
     pub depth_mm: Option<u8>,
     pub depth_state: PerioDepthStatePayload,
     pub previous_depth_mm: Option<u8>,
@@ -4104,11 +3753,11 @@ impl From<ComparedSite> for PerioComparedSitePayload {
     fn from(site: ComparedSite) -> Self {
         PerioComparedSitePayload {
             tooth: site.tooth,
-            site: site.site.into(),
+            site: site.site,
             depth_mm: site.depth_mm,
-            depth_state: site.depth_state.into(),
+            depth_state: site.depth_state,
             previous_depth_mm: site.previous_depth_mm,
-            previous_depth_state: site.previous_depth_state.into(),
+            previous_depth_state: site.previous_depth_state,
             change_mm: site.change_mm,
             cal_mm: site.cal_mm,
             previous_cal_mm: site.previous_cal_mm,
@@ -4162,28 +3811,14 @@ impl From<PerioExamSummary> for PerioExamSummaryPayload {
             site_count: summary.site_count,
             sites_eligible: summary.sites_eligible,
             sites_assessed: summary.sites_assessed,
-            coverage: summary.coverage.into(),
+            coverage: summary.coverage,
             takes_readings: summary.takes_readings,
             carry_source: summary.carry_source,
         }
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
-#[serde(rename_all = "snake_case")]
-pub enum ChartEntryStreamPayload {
-    Procedure,
-    Finding,
-}
-
-impl From<ChartEntryStream> for ChartEntryStreamPayload {
-    fn from(stream: ChartEntryStream) -> Self {
-        match stream {
-            ChartEntryStream::Procedure => ChartEntryStreamPayload::Procedure,
-            ChartEntryStream::Finding => ChartEntryStreamPayload::Finding,
-        }
-    }
-}
+pub use prakari::chart_state::ChartEntryStream as ChartEntryStreamPayload;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
 #[serde(rename_all = "snake_case")]
@@ -4218,43 +3853,12 @@ impl From<FindingEvent> for ChartEntryActionPayload {
     }
 }
 
-fn procedure_entry_actions(
-    status: &str,
-    is_extraction: bool,
-) -> (Vec<ChartEntryActionPayload>, Option<String>) {
-    let state = ProcedureState::parse(status);
-    let actions = procedure_lifecycle::allowed_actions(state, &ProcedureContext)
-        .into_iter()
-        .filter(|event| *event != ProcedureEvent::ReviseCause || is_extraction)
-        .map(ChartEntryActionPayload::from)
-        .collect();
-    let refusal =
-        procedure_lifecycle::transition(state, ProcedureEvent::EnterInError, &ProcedureContext)
-            .err()
-            .map(|refusal| refusal.to_string());
-    (actions, refusal)
-}
-
-fn finding_entry_actions(status: &str) -> (Vec<ChartEntryActionPayload>, Option<String>) {
-    let state = FindingState::parse(status);
-    let actions = finding_lifecycle::allowed_actions(state, &FindingContext)
-        .into_iter()
-        .map(ChartEntryActionPayload::from)
-        .collect();
-    let refusal = finding_lifecycle::transition(state, FindingEvent::EnterInError, &FindingContext)
-        .err()
-        .map(|refusal| refusal.to_string());
-    (actions, refusal)
-}
-
-fn chart_entry_actions(
-    stream: ChartEntryStream,
-    status: &str,
-    is_extraction: bool,
-) -> (Vec<ChartEntryActionPayload>, Option<String>) {
-    match stream {
-        ChartEntryStream::Procedure => procedure_entry_actions(status, is_extraction),
-        ChartEntryStream::Finding => finding_entry_actions(status),
+impl From<ChartEntryAction> for ChartEntryActionPayload {
+    fn from(action: ChartEntryAction) -> Self {
+        match action {
+            ChartEntryAction::Procedure(event) => ChartEntryActionPayload::from(event),
+            ChartEntryAction::Finding(event) => ChartEntryActionPayload::from(event),
+        }
     }
 }
 
@@ -4268,7 +3872,7 @@ pub struct ChartEntryPayload {
     pub region_kind: Option<String>,
     pub region: Option<String>,
     pub kind: String,
-    pub material: Option<MaterialPayload>,
+    pub material: Option<Material>,
     pub label: String,
     pub status: String,
     pub date: String,
@@ -4282,18 +3886,22 @@ pub struct ChartEntryPayload {
 
 impl From<ChartEntryRef> for ChartEntryPayload {
     fn from(entry: ChartEntryRef) -> Self {
-        let (allowed_actions, enter_in_error_refusal) =
-            chart_entry_actions(entry.stream, &entry.status, entry.is_extraction);
+        let allowed_actions = entry
+            .allowed_actions()
+            .into_iter()
+            .map(ChartEntryActionPayload::from)
+            .collect();
+        let enter_in_error_refusal = entry.enter_in_error_refusal();
         ChartEntryPayload {
             id: entry.id,
-            stream: entry.stream.into(),
+            stream: entry.stream,
             command_id: entry.command_id,
             tooth: entry.tooth,
             surfaces: entry.surfaces,
             region_kind: entry.region_kind,
             region: entry.region,
             kind: entry.kind,
-            material: entry.material.map(MaterialPayload::from),
+            material: entry.material,
             label: entry.label,
             status: entry.status,
             date: date_text(entry.date),
@@ -4401,8 +4009,8 @@ pub struct OpenPlannedItemPayload {
     pub procedure_code_id: String,
     pub label: String,
     pub phase: i64,
-    pub material: Option<MaterialPayload>,
-    pub alloy: Option<AlloyGradePayload>,
+    pub material: Option<Material>,
+    pub alloy: Option<AlloyGrade>,
     pub target: AnatomicalTargetPayload,
 }
 
@@ -4413,8 +4021,8 @@ impl From<OpenPlannedItem> for OpenPlannedItemPayload {
             procedure_code_id: item.procedure_code_id,
             label: item.label,
             phase: item.phase,
-            material: item.material.map(MaterialPayload::from),
-            alloy: item.alloy.map(AlloyGradePayload::from),
+            material: item.material,
+            alloy: item.alloy,
             target: AnatomicalTargetPayload {
                 numbering_system: item.numbering_system,
                 tooth: item.tooth,
@@ -4452,7 +4060,7 @@ pub struct ChartCommandResult {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
 pub struct PerioWrittenPayload {
     pub tooth: u8,
-    pub site: PerioSitePayload,
+    pub site: PerioSite,
     pub depth_mm: Option<u8>,
     pub under_threshold: bool,
     pub bleeding: Option<bool>,
@@ -4464,7 +4072,7 @@ impl From<WrittenSite> for PerioWrittenPayload {
     fn from(written: WrittenSite) -> Self {
         PerioWrittenPayload {
             tooth: written.tooth,
-            site: written.site.into(),
+            site: written.site,
             depth_mm: written.depth_mm,
             under_threshold: written.under_threshold,
             bleeding: written.bleeding,
@@ -5049,21 +4657,7 @@ impl From<PersonHit> for PersonHitPayload {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "snake_case")]
-pub enum PlanKindPayload {
-    Ppo,
-    Dhmo,
-}
-
-impl From<PlanKind> for PlanKindPayload {
-    fn from(kind: PlanKind) -> Self {
-        match kind {
-            PlanKind::Ppo => PlanKindPayload::Ppo,
-            PlanKind::Dhmo => PlanKindPayload::Dhmo,
-        }
-    }
-}
+pub use prakari::registration::PlanKind as PlanKindPayload;
 
 #[derive(Debug, Clone, Serialize, TS)]
 pub struct InsurancePlanPayload {
@@ -5084,7 +4678,7 @@ impl From<PlanListing> for InsurancePlanPayload {
             carrier_id: plan.carrier_id,
             carrier_name: plan.carrier_name,
             is_medicaid: plan.is_medicaid,
-            plan_kind: plan.plan_kind.into(),
+            plan_kind: plan.plan_kind,
             monthly_capitation_cents: plan.monthly_capitation_cents,
         }
     }
@@ -5349,7 +4943,7 @@ impl From<CoverageView> for CoveragePayload {
             insurance_plan_id: coverage.insurance_plan_id,
             plan_name: coverage.plan_name,
             carrier_name: coverage.carrier_name,
-            plan_kind: coverage.plan_kind.into(),
+            plan_kind: coverage.plan_kind,
             monthly_capitation_cents: coverage.monthly_capitation_cents,
             subscriber_person_id: coverage.subscriber_person_id,
             subscriber_name: coverage.subscriber_name,
@@ -5646,27 +5240,7 @@ pub struct CorrectionLinePayload {
     pub cents: i64,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, TS)]
-#[serde(rename_all = "snake_case")]
-pub enum CorrectionKindPayload {
-    Charge,
-    Payment,
-    CreditReturn,
-    Deposit,
-    Other,
-}
-
-impl From<CorrectionKind> for CorrectionKindPayload {
-    fn from(kind: CorrectionKind) -> Self {
-        match kind {
-            CorrectionKind::Charge => CorrectionKindPayload::Charge,
-            CorrectionKind::Payment => CorrectionKindPayload::Payment,
-            CorrectionKind::CreditReturn => CorrectionKindPayload::CreditReturn,
-            CorrectionKind::Deposit => CorrectionKindPayload::Deposit,
-            CorrectionKind::Other => CorrectionKindPayload::Other,
-        }
-    }
-}
+pub use prakari::day_sheet::CorrectionKind as CorrectionKindPayload;
 
 #[derive(Debug, Clone, Serialize, TS)]
 pub struct ProductionBlockPayload {
@@ -5775,7 +5349,7 @@ impl From<DaySheet> for DaySheetPayload {
                     .map(|line| CorrectionLinePayload {
                         entry_id: line.entry_id,
                         reverses_id: line.reverses_id,
-                        kind: line.kind.into(),
+                        kind: line.kind,
                         cents: line.cents,
                     })
                     .collect(),
@@ -5913,7 +5487,7 @@ impl From<SummaryCoverage> for SummaryCoveragePayload {
             plan_name: coverage.plan_name,
             carrier: coverage.carrier,
             ordinal: coverage.ordinal.into(),
-            plan_kind: coverage.plan_kind.into(),
+            plan_kind: coverage.plan_kind,
             monthly_capitation_cents: coverage.monthly_capitation_cents,
             annual_max_kind,
             annual_max_cents,
@@ -5964,24 +5538,10 @@ impl From<ChartRecall> for SummaryRecallPayload {
 #[derive(Debug, Clone, Serialize, TS)]
 pub struct SummaryWorstSitePayload {
     pub tooth: u8,
-    pub site: PerioSitePayload,
+    pub site: PerioSite,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
-#[serde(rename_all = "snake_case")]
-pub enum PerioCoveragePayload {
-    Complete,
-    Partial,
-}
-
-impl From<PerioCoverage> for PerioCoveragePayload {
-    fn from(coverage: PerioCoverage) -> Self {
-        match coverage {
-            PerioCoverage::Complete => PerioCoveragePayload::Complete,
-            PerioCoverage::Partial => PerioCoveragePayload::Partial,
-        }
-    }
-}
+pub use prakari::perio::PerioCoverage as PerioCoveragePayload;
 
 #[derive(Debug, Clone, Serialize, TS)]
 pub struct SummaryPerioExamPayload {
@@ -6016,12 +5576,12 @@ impl From<SummaryPerioExam> for SummaryPerioExamPayload {
             worst_depth_mm: exam.worst_depth_mm,
             worst_site: exam.worst_site.map(|worst| SummaryWorstSitePayload {
                 tooth: worst.tooth,
-                site: worst.site.into(),
+                site: worst.site,
             }),
             worst_cal_mm: exam.worst_cal_mm,
             worst_cal_site: exam.worst_cal_site.map(|worst| SummaryWorstSitePayload {
                 tooth: worst.tooth,
-                site: worst.site.into(),
+                site: worst.site,
             }),
             bleeding_pct_tenths: exam.bleeding_pct_tenths,
             bleeding_sites: exam.bleeding_sites,
@@ -6031,7 +5591,7 @@ impl From<SummaryPerioExam> for SummaryPerioExamPayload {
             calculus_sites: exam.calculus_sites,
             sites_assessed: exam.sites_assessed,
             sites_eligible: exam.sites_eligible,
-            coverage: exam.coverage.into(),
+            coverage: exam.coverage,
             worst_mobility: exam.worst_mobility,
             mobility_teeth: exam.mobility_teeth,
             worst_furcation: exam.worst_furcation,
@@ -6040,7 +5600,7 @@ impl From<SummaryPerioExam> for SummaryPerioExamPayload {
                 .into_iter()
                 .map(|worst| SummaryWorstSitePayload {
                     tooth: worst.tooth,
-                    site: worst.site.into(),
+                    site: worst.site,
                 })
                 .collect(),
             stage: exam.stage,
@@ -6515,23 +6075,7 @@ impl From<EstimateTotals> for EstimateTotalsPayload {
     }
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, TS)]
-#[serde(rename_all = "snake_case")]
-pub enum AnnualMaxSourcePayload {
-    Payer,
-    EobCorrection,
-    Practice,
-}
-
-impl From<AnnualMaxSource> for AnnualMaxSourcePayload {
-    fn from(source: AnnualMaxSource) -> Self {
-        match source {
-            AnnualMaxSource::Payer => AnnualMaxSourcePayload::Payer,
-            AnnualMaxSource::EobCorrection => AnnualMaxSourcePayload::EobCorrection,
-            AnnualMaxSource::Practice => AnnualMaxSourcePayload::Practice,
-        }
-    }
-}
+pub use prakari::benefit_year::AnnualMaxSource as AnnualMaxSourcePayload;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
@@ -6611,13 +6155,13 @@ impl From<EstimateCoverage> for EstimateCoveragePayload {
             ordinal: coverage.ordinal.into(),
             carrier_name: coverage.carrier_name,
             plan_name: coverage.plan_name,
-            plan_kind: coverage.plan_kind.into(),
+            plan_kind: coverage.plan_kind,
             monthly_capitation_cents: coverage.monthly_capitation_cents,
             member_id: coverage.member_id,
             in_network: coverage.in_network,
             verified_on: coverage.verified_on.map(date_text),
             verification_outcome: coverage.verification_outcome.map(Into::into),
-            annual_max_source: coverage.annual_max_source.map(Into::into),
+            annual_max_source: coverage.annual_max_source,
             annual_max_source_detail: coverage.annual_max_source_detail,
             annual_max_used_cents: coverage.annual_max_used_cents,
             annual_max_remaining_cents: coverage.annual_max_remaining_cents,
@@ -6778,27 +6322,7 @@ impl From<StrandedVisit> for StrandedVisitPayload {
     }
 }
 
-#[derive(Debug, Clone, Copy, Serialize, TS)]
-#[serde(rename_all = "snake_case")]
-pub enum ReportColumnKindPayload {
-    Text,
-    Date,
-    Money,
-    Count,
-    Percent,
-}
-
-impl From<ColumnKind> for ReportColumnKindPayload {
-    fn from(kind: ColumnKind) -> Self {
-        match kind {
-            ColumnKind::Text => ReportColumnKindPayload::Text,
-            ColumnKind::Date => ReportColumnKindPayload::Date,
-            ColumnKind::Money => ReportColumnKindPayload::Money,
-            ColumnKind::Count => ReportColumnKindPayload::Count,
-            ColumnKind::Percent => ReportColumnKindPayload::Percent,
-        }
-    }
-}
+pub use prakari::reports::model::ColumnKind as ReportColumnKindPayload;
 
 #[derive(Debug, Clone, Serialize, TS)]
 pub struct ReportColumnPayload {
@@ -6814,7 +6338,7 @@ impl From<Column> for ReportColumnPayload {
         ReportColumnPayload {
             key: column.key,
             label: column.label,
-            kind: column.kind.into(),
+            kind: column.kind,
             basis: column.basis,
             phi: column.phi,
         }

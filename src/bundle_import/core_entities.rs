@@ -4,8 +4,12 @@ use chrono::{Datelike, NaiveDate};
 use rusqlite::{OptionalExtension, params};
 
 use crate::access;
+use crate::bundle_import::batch::{
+    BatchCtx, BatchSpec, external_id_exists, lookup_external_id, lookup_patient_and_person,
+};
 use crate::bundle_import::types::*;
-use crate::commands::{self, CommandError, CommandRequest};
+use crate::bundle_import::validate;
+use crate::commands::{self, Command, CommandError, CommandRequest};
 use crate::dates::{SqlDate, no_date};
 use crate::db::Db;
 use crate::ids::new_ulid;
@@ -171,6 +175,13 @@ pub fn import_bundle_procedure_codes(
     codes: &[ProcedureCodeRow],
     exceptions: &mut Vec<ImportException>,
 ) -> Result<Summary, CommandError> {
+    const SPEC: BatchSpec = BatchSpec {
+        operation: IMPORT_PROCEDURE_CODES,
+        category: "procedure_code",
+        source_table: PROCEDURE_CODES_FILE,
+        skipped_key: keys::PROCEDURE_CODES_SKIPPED,
+        imported_key: keys::PROCEDURE_CODES,
+    };
     let mut summary = Summary::default();
     commands::run_refusable(
         db,
@@ -184,8 +195,18 @@ pub fn import_bundle_procedure_codes(
                 .year()
                 .clamp(1, 9999);
             let effective_from = format!("{import_year:04}-01-01");
+            let mut ctx = BatchCtx::new(
+                db,
+                request,
+                command,
+                organization,
+                &mut summary,
+                exceptions,
+                SPEC,
+            );
             for row in codes {
-                let existing: Option<String> = db
+                let existing: Option<String> = ctx
+                    .db
                     .conn()
                     .query_row(
                         "SELECT id FROM procedurecode WHERE practice_id = ?1 AND code = ?2",
@@ -194,37 +215,22 @@ pub fn import_bundle_procedure_codes(
                     )
                     .optional()?;
                 if existing.is_some() {
-                    summary.add(keys::PROCEDURE_CODES_SKIPPED, 1);
-                    exceptions.push(ImportException {
-                        category: "procedure_code".to_string(),
-                        source_table: PROCEDURE_CODES_FILE.to_string(),
-                        source_id: row.code.clone(),
-                        reason: "duplicate procedure code skipped".to_string(),
-                    });
+                    ctx.skip(&row.code, "duplicate procedure code skipped");
                     continue;
                 }
-                let id = new_ulid(db)?;
-                db.conn().execute(
+                let id = new_ulid(ctx.db)?;
+                ctx.db.conn().execute(
                     "INSERT INTO procedurecode (id, practice_id, code, chart_effect) \
                      VALUES (?1, ?2, ?3, ?4)",
                     params![id, organization.practice_id, row.code, row.chart_effect],
                 )?;
-                db.conn().execute(
+                ctx.db.conn().execute(
                     "INSERT INTO procedurecode_revision \
                      (procedure_code_id, edition, effective_from, description, is_retired) \
                      VALUES (?1, ?2, ?3, ?4, 0)",
                     params![id, import_year, effective_from, row.description],
                 )?;
-                commands::audit_success(
-                    db,
-                    request,
-                    IMPORT_PROCEDURE_CODES,
-                    "procedurecode",
-                    &id,
-                    None,
-                    command,
-                )?;
-                summary.add(keys::PROCEDURE_CODES, 1);
+                ctx.finish_row(None, "procedurecode", &id, None)?;
             }
             Ok(format!("{} procedure codes", codes.len()))
         },
@@ -239,26 +245,30 @@ pub fn import_bundle_providers(
     providers: &[ProviderRow],
     exceptions: &mut Vec<ImportException>,
 ) -> Result<Summary, CommandError> {
+    const SPEC: BatchSpec = BatchSpec {
+        operation: IMPORT_PROVIDERS,
+        category: "provider",
+        source_table: PROVIDERS_FILE,
+        skipped_key: keys::PROVIDERS_SKIPPED,
+        imported_key: keys::PROVIDERS,
+    };
     let mut summary = Summary::default();
     commands::run(db, IMPORT_PROVIDERS, request, IMPORT, |db, command| {
+        let mut ctx = BatchCtx::new(
+            db,
+            request,
+            command,
+            organization,
+            &mut summary,
+            exceptions,
+            SPEC,
+        );
         for row in providers {
-            if external_id_exists(
-                db,
-                &organization.source_system,
-                ENTITY_PROVIDER,
-                &row.source_id,
-            )? {
-                summary.add(keys::PROVIDERS_SKIPPED, 1);
-                exceptions.push(ImportException {
-                    category: "provider".to_string(),
-                    source_table: PROVIDERS_FILE.to_string(),
-                    source_id: row.source_id.clone(),
-                    reason: "duplicate provider source_id skipped".to_string(),
-                });
+            if ctx.skip_if_duplicate(ENTITY_PROVIDER, &row.source_id, "provider")? {
                 continue;
             }
-            let provider_id = new_ulid(db)?;
-            db.conn().execute(
+            let provider_id = new_ulid(ctx.db)?;
+            ctx.db.conn().execute(
                 "INSERT INTO provider (id, practice_id, name, terminated_on, provider_role) \
                  VALUES (?1, ?2, ?3, ?4, ?5)",
                 params![
@@ -269,54 +279,44 @@ pub fn import_bundle_providers(
                     row.role,
                 ],
             )?;
-            imports::record_external_identifier(
-                db,
-                &organization.source_system,
-                ENTITY_PROVIDER,
-                &row.source_id,
-                &provider_id,
-            )?;
-            for membership in &row.offices {
-                let Some(office_id) = organization.office_id(&membership.office_source_id) else {
-                    exceptions.push(ImportException {
-                        category: "provider_office".to_string(),
-                        source_table: PROVIDERS_FILE.to_string(),
-                        source_id: row.source_id.clone(),
-                        reason: format!(
-                            "unmapped office_source_id {}",
-                            membership.office_source_id
-                        ),
-                    });
-                    continue;
-                };
-                db.conn().execute(
-                    "INSERT INTO provider_office (provider_id, office_id, effective_from, effective_to) \
-                     VALUES (?1, ?2, ?3, ?4)",
-                    params![
-                        provider_id,
-                        office_id,
-                        membership.effective_from,
-                        membership.effective_to,
-                    ],
-                )?;
-            }
-            commands::audit_success(
-                db,
-                request,
-                IMPORT_PROVIDERS,
-                "provider",
-                &provider_id,
-                None,
-                command,
-            )?;
-            summary.add(keys::PROVIDERS, 1);
+            ctx.record_external_id(ENTITY_PROVIDER, &row.source_id, &provider_id)?;
+            insert_provider_offices(&mut ctx, &provider_id, row)?;
+            ctx.finish_row(None, "provider", &provider_id, None)?;
             if row.hidden {
-                summary.add(keys::PROVIDERS_HIDDEN, 1);
+                ctx.summary.add(keys::PROVIDERS_HIDDEN, 1);
             }
         }
         Ok(format!("{} providers", providers.len()))
     })?;
     Ok(summary)
+}
+
+fn insert_provider_offices(
+    ctx: &mut BatchCtx<'_>,
+    provider_id: &str,
+    row: &ProviderRow,
+) -> rusqlite::Result<()> {
+    for membership in &row.offices {
+        let Some(office_id) = ctx.org.office_id(&membership.office_source_id) else {
+            ctx.warn_as(
+                "provider_office",
+                &row.source_id,
+                format!("unmapped office_source_id {}", membership.office_source_id),
+            );
+            continue;
+        };
+        ctx.db.conn().execute(
+            "INSERT INTO provider_office (provider_id, office_id, effective_from, effective_to) \
+             VALUES (?1, ?2, ?3, ?4)",
+            params![
+                provider_id,
+                office_id,
+                membership.effective_from,
+                membership.effective_to,
+            ],
+        )?;
+    }
+    Ok(())
 }
 
 pub fn import_bundle_operatories(
@@ -326,36 +326,35 @@ pub fn import_bundle_operatories(
     operatories: &[OperatoryRow],
     exceptions: &mut Vec<ImportException>,
 ) -> Result<Summary, CommandError> {
+    const SPEC: BatchSpec = BatchSpec {
+        operation: IMPORT_OPERATORIES,
+        category: "operatory",
+        source_table: OPERATORIES_FILE,
+        skipped_key: keys::OPERATORIES_SKIPPED,
+        imported_key: keys::OPERATORIES,
+    };
     let mut summary = Summary::default();
     commands::run(db, IMPORT_OPERATORIES, request, IMPORT, |db, command| {
+        let mut ctx = BatchCtx::new(
+            db,
+            request,
+            command,
+            organization,
+            &mut summary,
+            exceptions,
+            SPEC,
+        );
         for row in operatories {
-            if external_id_exists(
-                db,
-                &organization.source_system,
-                ENTITY_OPERATORY,
-                &row.source_id,
-            )? {
-                summary.add(keys::OPERATORIES_SKIPPED, 1);
-                exceptions.push(ImportException {
-                    category: "operatory".to_string(),
-                    source_table: OPERATORIES_FILE.to_string(),
-                    source_id: row.source_id.clone(),
-                    reason: "duplicate operatory source_id skipped".to_string(),
-                });
+            if ctx.skip_if_duplicate(ENTITY_OPERATORY, &row.source_id, "operatory")? {
                 continue;
             }
-            let Some(office_id) = organization.office_id(&row.office_source_id) else {
-                summary.add(keys::OPERATORIES_SKIPPED, 1);
-                exceptions.push(ImportException {
-                    category: "operatory".to_string(),
-                    source_table: OPERATORIES_FILE.to_string(),
-                    source_id: row.source_id.clone(),
-                    reason: format!("unmapped office_source_id {}", row.office_source_id),
-                });
+            let Some(office_id) =
+                ctx.require_office(&row.source_id, "office_source_id", &row.office_source_id)
+            else {
                 continue;
             };
-            let operatory_id = new_ulid(db)?;
-            db.conn().execute(
+            let operatory_id = new_ulid(ctx.db)?;
+            ctx.db.conn().execute(
                 "INSERT INTO operatory (id, office_id, name, terminated_on, kind) \
                  VALUES (?1, ?2, ?3, ?4, ?5)",
                 params![
@@ -366,25 +365,14 @@ pub fn import_bundle_operatories(
                     row.kind
                 ],
             )?;
-            imports::record_external_identifier(
-                db,
-                &organization.source_system,
-                ENTITY_OPERATORY,
-                &row.source_id,
-                &operatory_id,
-            )?;
-            commands::audit_success(
-                db,
-                request,
-                IMPORT_OPERATORIES,
+            ctx.finish_row(
+                Some((ENTITY_OPERATORY, &row.source_id)),
                 "operatory",
                 &operatory_id,
                 None,
-                command,
             )?;
-            summary.add(keys::OPERATORIES, 1);
             if row.hidden {
-                summary.add(keys::OPERATORIES_HIDDEN, 1);
+                ctx.summary.add(keys::OPERATORIES_HIDDEN, 1);
             }
         }
         Ok(format!("{} operatories", operatories.len()))
@@ -399,150 +387,124 @@ pub fn import_bundle_patients(
     patients: &[PatientRow],
     exceptions: &mut Vec<ImportException>,
 ) -> Result<Summary, CommandError> {
+    const SPEC: BatchSpec = BatchSpec {
+        operation: IMPORT_PATIENTS,
+        category: "patient",
+        source_table: PATIENTS_FILE,
+        skipped_key: keys::PATIENTS_SKIPPED,
+        imported_key: keys::PATIENTS,
+    };
     let mut summary = Summary::default();
     commands::run(db, IMPORT_PATIENTS, request, IMPORT, |db, command| {
+        let mut ctx = BatchCtx::new(
+            db,
+            request,
+            command,
+            organization,
+            &mut summary,
+            exceptions,
+            SPEC,
+        );
         for row in patients {
-            if external_id_exists(
-                db,
-                &organization.source_system,
-                ENTITY_PATIENT,
-                &row.source_id,
-            )? {
-                summary.add(keys::PATIENTS_SKIPPED, 1);
-                exceptions.push(ImportException {
-                    category: "patient".to_string(),
-                    source_table: PATIENTS_FILE.to_string(),
-                    source_id: row.source_id.clone(),
-                    reason: "duplicate patient source_id skipped".to_string(),
-                });
-                continue;
-            }
-            let Some(home_office_id) = organization.office_id(&row.home_office_source_id) else {
-                summary.add(keys::PATIENTS_SKIPPED, 1);
-                exceptions.push(ImportException {
-                    category: "patient".to_string(),
-                    source_table: PATIENTS_FILE.to_string(),
-                    source_id: row.source_id.clone(),
-                    reason: format!(
-                        "unmapped home_office_source_id {}",
-                        row.home_office_source_id
-                    ),
-                });
-                continue;
-            };
-            let provider_of_record_id = match &row.provider_of_record_source_id {
-                Some(provider_source_id) => lookup_external_id(
-                    db,
-                    &organization.source_system,
-                    ENTITY_PROVIDER,
-                    provider_source_id,
-                )?,
-                None => None,
-            };
-            let preferred_name =
-                patients::normalised_preferred_name(row.preferred_name.as_deref(), &row.first_name);
-            let person_id = new_ulid(db)?;
-            db.conn().execute(
-                "INSERT INTO person (id, first_name, last_name, birth_date, preferred_name, sex, language) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                params![
-                    person_id,
-                    row.first_name,
-                    row.last_name,
-                    row.birth_date,
-                    preferred_name,
-                    row.sex,
-                    row.language,
-                ],
-            )?;
-            let patient_id = new_ulid(db)?;
-            patients::insert_patient(
-                db,
-                &patient_id,
-                &NewPatient {
-                    person_id: &person_id,
-                    practice_id: &organization.practice_id,
-                    home_office_id,
-                },
-            )?;
-            if let Some(provider_id) = provider_of_record_id.as_deref() {
-                db.conn().execute(
-                    "UPDATE patient SET provider_of_record_id = ?2 WHERE id = ?1",
-                    params![patient_id, provider_id],
-                )?;
-            }
-            patients::insert_office_chart(db, &patient_id)?;
-            imports::record_external_identifier(
-                db,
-                &organization.source_system,
-                ENTITY_PATIENT,
-                &row.source_id,
-                &patient_id,
-            )?;
-            if let Some(chart_number) = &row.chart_number {
-                if external_id_exists(
-                    db,
-                    &organization.source_system,
-                    ENTITY_CHART_NUMBER,
-                    chart_number,
-                )? {
-                    summary.add(keys::CHART_NUMBERS_DUPLICATE, 1);
-                    exceptions.push(ImportException {
-                        category: "patient".to_string(),
-                        source_table: PATIENTS_FILE.to_string(),
-                        source_id: row.source_id.clone(),
-                        reason: format!("duplicate chart_number '{chart_number}' skipped"),
-                    });
-                } else {
-                    imports::record_external_identifier(
-                        db,
-                        &organization.source_system,
-                        ENTITY_CHART_NUMBER,
-                        chart_number,
-                        &patient_id,
-                    )?;
-                }
-            }
-            for extra in &row.additional_external_ids {
-                if external_id_exists(
-                    db,
-                    &organization.source_system,
-                    &extra.entity_type,
-                    &extra.raw_value,
-                )? {
-                    exceptions.push(ImportException {
-                        category: "patient".to_string(),
-                        source_table: PATIENTS_FILE.to_string(),
-                        source_id: row.source_id.clone(),
-                        reason: format!(
-                            "duplicate additional external id {}:{} skipped",
-                            extra.entity_type, extra.raw_value
-                        ),
-                    });
-                } else {
-                    imports::record_external_identifier(
-                        db,
-                        &organization.source_system,
-                        &extra.entity_type,
-                        &extra.raw_value,
-                        &patient_id,
-                    )?;
-                }
-            }
-            commands::audit_success(
-                db,
-                request,
-                IMPORT_PATIENTS,
-                "patient",
-                &patient_id,
-                Some(&patient_id),
-                command,
-            )?;
-            summary.add(keys::PATIENTS, 1);
+            import_one_patient(&mut ctx, row)?;
         }
         Ok(format!("{} patients", patients.len()))
     })?;
     Ok(summary)
+}
+
+fn import_one_patient(ctx: &mut BatchCtx<'_>, row: &PatientRow) -> rusqlite::Result<()> {
+    if ctx.skip_if_duplicate(ENTITY_PATIENT, &row.source_id, "patient")? {
+        return Ok(());
+    }
+    let Some(home_office_id) = ctx.require_office(
+        &row.source_id,
+        "home_office_source_id",
+        &row.home_office_source_id,
+    ) else {
+        return Ok(());
+    };
+    let provider_of_record_id =
+        ctx.optional_ref(ENTITY_PROVIDER, row.provider_of_record_source_id.as_deref())?;
+    let preferred_name =
+        patients::normalised_preferred_name(row.preferred_name.as_deref(), &row.first_name);
+    let sex = validate::normalize_sex(row.sex.as_deref());
+    let person_id = new_ulid(ctx.db)?;
+    ctx.db.conn().execute(
+        "INSERT INTO person (id, first_name, last_name, birth_date, preferred_name, sex, language) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![
+            person_id,
+            row.first_name,
+            row.last_name,
+            row.birth_date,
+            preferred_name,
+            sex,
+            row.language,
+        ],
+    )?;
+    let patient_id = new_ulid(ctx.db)?;
+    patients::insert_patient(
+        ctx.db,
+        &patient_id,
+        &NewPatient {
+            person_id: &person_id,
+            practice_id: &ctx.org.practice_id,
+            home_office_id,
+        },
+    )?;
+    if let Some(provider_id) = provider_of_record_id.as_deref() {
+        ctx.db.conn().execute(
+            "UPDATE patient SET provider_of_record_id = ?2 WHERE id = ?1",
+            params![patient_id, provider_id],
+        )?;
+    }
+    patients::insert_office_chart(ctx.db, &patient_id)?;
+    ctx.record_external_id(ENTITY_PATIENT, &row.source_id, &patient_id)?;
+    record_patient_extra_external_ids(ctx, &patient_id, row)?;
+    ctx.finish_row(None, "patient", &patient_id, Some(&patient_id))
+}
+
+fn record_patient_extra_external_ids(
+    ctx: &mut BatchCtx<'_>,
+    patient_id: &str,
+    row: &PatientRow,
+) -> rusqlite::Result<()> {
+    if let Some(chart_number) = &row.chart_number {
+        if external_id_exists(
+            ctx.db,
+            &ctx.org.source_system,
+            ENTITY_CHART_NUMBER,
+            chart_number,
+        )? {
+            ctx.summary.add(keys::CHART_NUMBERS_DUPLICATE, 1);
+            ctx.warn(
+                &row.source_id,
+                format!("duplicate chart_number '{chart_number}' skipped"),
+            );
+        } else {
+            ctx.record_external_id(ENTITY_CHART_NUMBER, chart_number, patient_id)?;
+        }
+    }
+    for extra in &row.additional_external_ids {
+        if external_id_exists(
+            ctx.db,
+            &ctx.org.source_system,
+            &extra.entity_type,
+            &extra.raw_value,
+        )? {
+            ctx.warn(
+                &row.source_id,
+                format!(
+                    "duplicate additional external id {}:{} skipped",
+                    extra.entity_type, extra.raw_value
+                ),
+            );
+        } else {
+            ctx.record_external_id(&extra.entity_type, &extra.raw_value, patient_id)?;
+        }
+    }
+    Ok(())
 }
 
 pub fn import_bundle_responsible_parties(
@@ -553,6 +515,13 @@ pub fn import_bundle_responsible_parties(
     default_patient_source_ids: &[String],
     exceptions: &mut Vec<ImportException>,
 ) -> Result<Summary, CommandError> {
+    const SPEC: BatchSpec = BatchSpec {
+        operation: IMPORT_RESPONSIBLE_PARTIES,
+        category: "responsible_party",
+        source_table: RESPONSIBLE_PARTIES_FILE,
+        skipped_key: keys::RESPONSIBLE_PARTIES_SKIPPED,
+        imported_key: keys::RESPONSIBLE_PARTIES,
+    };
     let mut summary = Summary::default();
     commands::run(
         db,
@@ -560,117 +529,122 @@ pub fn import_bundle_responsible_parties(
         request,
         IMPORT,
         |db, command| {
+            let mut ctx = BatchCtx::new(
+                db,
+                request,
+                command,
+                organization,
+                &mut summary,
+                exceptions,
+                SPEC,
+            );
+            let sentinel = no_date().format("%Y-%m-%d").to_string();
             let mut explicit_patients = BTreeSet::new();
             for row in rows {
-                let Some((patient_id, patient_person_id)) = lookup_patient_and_person(
-                    db,
-                    &organization.source_system,
-                    &row.patient_source_id,
-                )?
-                else {
-                    summary.add(keys::RESPONSIBLE_PARTIES_SKIPPED, 1);
-                    exceptions.push(ImportException {
-                        category: "responsible_party".to_string(),
-                        source_table: RESPONSIBLE_PARTIES_FILE.to_string(),
-                        source_id: row.patient_source_id.clone(),
-                        reason: "patient not imported".to_string(),
-                    });
-                    continue;
-                };
-                let guarantor_person_id =
-                    if row.guarantor_patient_source_id == row.patient_source_id {
-                        patient_person_id
-                    } else {
-                        match lookup_patient_and_person(
-                            db,
-                            &organization.source_system,
-                            &row.guarantor_patient_source_id,
-                        )? {
-                            Some((_, person_id)) => person_id,
-                            None => {
-                                exceptions.push(ImportException {
-                                    category: "responsible_party".to_string(),
-                                    source_table: RESPONSIBLE_PARTIES_FILE.to_string(),
-                                    source_id: row.patient_source_id.clone(),
-                                    reason: format!(
-                                        "guarantor {} not imported; defaulted to self",
-                                        row.guarantor_patient_source_id
-                                    ),
-                                });
-                                patient_person_id
-                            }
-                        }
-                    };
-                let effective_from = row
-                    .effective_from
-                    .clone()
-                    .unwrap_or_else(|| no_date().format("%Y-%m-%d").to_string());
-                if has_overlapping_responsible_party(db, &patient_id, &effective_from)? {
-                    summary.add(keys::RESPONSIBLE_PARTIES_SKIPPED, 1);
-                    exceptions.push(ImportException {
-                        category: "responsible_party".to_string(),
-                        source_table: RESPONSIBLE_PARTIES_FILE.to_string(),
-                        source_id: row.patient_source_id.clone(),
-                        reason: "overlapping responsible_party interval skipped".to_string(),
-                    });
-                    continue;
+                if import_explicit_responsible_party(&mut ctx, row, &sentinel)? {
+                    explicit_patients.insert(row.patient_source_id.as_str());
                 }
-                let id = new_ulid(db)?;
-                db.conn().execute(
-                    "INSERT INTO responsible_party (id, patient_id, person_id, effective_from) \
-                     VALUES (?1, ?2, ?3, ?4)",
-                    params![id, patient_id, guarantor_person_id, effective_from],
-                )?;
-                commands::audit_success(
-                    db,
-                    request,
-                    IMPORT_RESPONSIBLE_PARTIES,
-                    "responsible_party",
-                    &id,
-                    Some(&patient_id),
-                    command,
-                )?;
-                explicit_patients.insert(row.patient_source_id.as_str());
-                summary.add(keys::RESPONSIBLE_PARTIES, 1);
             }
-
-            let sentinel = no_date().format("%Y-%m-%d").to_string();
             for patient_source_id in default_patient_source_ids {
-                if explicit_patients.contains(patient_source_id.as_str()) {
-                    continue;
-                }
-                let Some((patient_id, person_id)) =
-                    lookup_patient_and_person(db, &organization.source_system, patient_source_id)?
-                else {
-                    continue;
-                };
-                if has_overlapping_responsible_party(db, &patient_id, &sentinel)? {
-                    continue;
-                }
-                let id = new_ulid(db)?;
-                db.conn().execute(
-                    "INSERT INTO responsible_party (id, patient_id, person_id, effective_from) \
-                     VALUES (?1, ?2, ?3, ?4)",
-                    params![id, patient_id, person_id, sentinel],
+                import_default_responsible_party(
+                    &mut ctx,
+                    &explicit_patients,
+                    patient_source_id,
+                    &sentinel,
                 )?;
-                commands::audit_success(
-                    db,
-                    request,
-                    IMPORT_RESPONSIBLE_PARTIES,
-                    "responsible_party",
-                    &id,
-                    Some(&patient_id),
-                    command,
-                )?;
-                summary.add(keys::RESPONSIBLE_PARTIES, 1);
             }
             Ok(format!(
                 "{} responsible parties",
-                summary.count(keys::RESPONSIBLE_PARTIES)
+                ctx.summary.count(keys::RESPONSIBLE_PARTIES)
             ))
         },
     )?;
     Ok(summary)
+}
+
+fn import_default_responsible_party(
+    ctx: &mut BatchCtx<'_>,
+    explicit_patients: &BTreeSet<&str>,
+    patient_source_id: &str,
+    sentinel: &str,
+) -> rusqlite::Result<()> {
+    if explicit_patients.contains(patient_source_id) {
+        return Ok(());
+    }
+    let Some((patient_id, person_id)) =
+        lookup_patient_and_person(ctx.db, &ctx.org.source_system, patient_source_id)?
+    else {
+        return Ok(());
+    };
+    if has_overlapping_responsible_party(ctx.db, &patient_id, sentinel)? {
+        return Ok(());
+    }
+    insert_responsible_party(ctx, &patient_id, &person_id, sentinel)
+}
+
+fn import_explicit_responsible_party(
+    ctx: &mut BatchCtx<'_>,
+    row: &ResponsiblePartyRow,
+    sentinel: &str,
+) -> rusqlite::Result<bool> {
+    let Some((patient_id, patient_person_id)) =
+        lookup_patient_and_person(ctx.db, &ctx.org.source_system, &row.patient_source_id)?
+    else {
+        ctx.skip(&row.patient_source_id, "patient not imported");
+        return Ok(false);
+    };
+    let guarantor_person_id = if row.guarantor_patient_source_id == row.patient_source_id {
+        patient_person_id
+    } else {
+        match lookup_patient_and_person(
+            ctx.db,
+            &ctx.org.source_system,
+            &row.guarantor_patient_source_id,
+        )? {
+            Some((_, person_id)) => person_id,
+            None => {
+                ctx.warn(
+                    &row.patient_source_id,
+                    format!(
+                        "guarantor {} not imported; defaulted to self",
+                        row.guarantor_patient_source_id
+                    ),
+                );
+                patient_person_id
+            }
+        }
+    };
+    let effective_from = row.effective_from.as_deref().unwrap_or(sentinel);
+    if has_overlapping_responsible_party(ctx.db, &patient_id, effective_from)? {
+        ctx.skip(
+            &row.patient_source_id,
+            "overlapping responsible_party interval skipped",
+        );
+        return Ok(false);
+    }
+    insert_responsible_party(ctx, &patient_id, &guarantor_person_id, effective_from)?;
+    Ok(true)
+}
+
+fn insert_responsible_party(
+    ctx: &mut BatchCtx<'_>,
+    patient_id: &str,
+    person_id: &str,
+    effective_from: &str,
+) -> rusqlite::Result<()> {
+    let id = new_ulid(ctx.db)?;
+    ctx.db.conn().execute(
+        "INSERT INTO responsible_party (id, patient_id, person_id, effective_from) \
+         VALUES (?1, ?2, ?3, ?4)",
+        params![id, patient_id, person_id, effective_from],
+    )?;
+    ctx.finish_row(None, "responsible_party", &id, Some(patient_id))
+}
+
+#[derive(Clone, Copy)]
+enum TerminationTarget {
+    Provider,
+    Operatory,
 }
 
 pub fn import_bundle_terminations(
@@ -691,74 +665,36 @@ pub fn import_bundle_terminations(
             let fallback_today = local_time::practice_today(db, &organization.practice_id)
                 .map_err(CommandError::Zone)?;
             for provider in providers {
-                if !provider.hidden || provider.terminated_on.is_some() {
-                    continue;
+                if provider.hidden
+                    && provider.terminated_on.is_none()
+                    && terminate_hidden_resource(
+                        db,
+                        request,
+                        command,
+                        organization,
+                        TerminationTarget::Provider,
+                        &provider.source_id,
+                        fallback_today,
+                    )?
+                {
+                    summary.add(keys::TERMINATIONS_PROVIDERS, 1);
                 }
-                let Some(provider_id) = lookup_external_id(
-                    db,
-                    &organization.source_system,
-                    ENTITY_PROVIDER,
-                    &provider.source_id,
-                )?
-                else {
-                    continue;
-                };
-                let day = last_reservation_day(
-                    db,
-                    "provider_id",
-                    &provider_id,
-                    &organization.source_system,
-                )?
-                .unwrap_or(fallback_today);
-                db.conn().execute(
-                    "UPDATE provider SET terminated_on = ?2 WHERE id = ?1",
-                    params![provider_id, SqlDate(day)],
-                )?;
-                commands::audit_success(
-                    db,
-                    request,
-                    IMPORT_TERMINATIONS,
-                    "provider",
-                    &provider_id,
-                    None,
-                    command,
-                )?;
-                summary.add(keys::TERMINATIONS_PROVIDERS, 1);
             }
             for operatory in operatories {
-                if !operatory.hidden || operatory.terminated_on.is_some() {
-                    continue;
+                if operatory.hidden
+                    && operatory.terminated_on.is_none()
+                    && terminate_hidden_resource(
+                        db,
+                        request,
+                        command,
+                        organization,
+                        TerminationTarget::Operatory,
+                        &operatory.source_id,
+                        fallback_today,
+                    )?
+                {
+                    summary.add(keys::TERMINATIONS_OPERATORIES, 1);
                 }
-                let Some(operatory_id) = lookup_external_id(
-                    db,
-                    &organization.source_system,
-                    ENTITY_OPERATORY,
-                    &operatory.source_id,
-                )?
-                else {
-                    continue;
-                };
-                let day = last_reservation_day(
-                    db,
-                    "operatory_id",
-                    &operatory_id,
-                    &organization.source_system,
-                )?
-                .unwrap_or(fallback_today);
-                db.conn().execute(
-                    "UPDATE operatory SET terminated_on = ?2 WHERE id = ?1",
-                    params![operatory_id, SqlDate(day)],
-                )?;
-                commands::audit_success(
-                    db,
-                    request,
-                    IMPORT_TERMINATIONS,
-                    "operatory",
-                    &operatory_id,
-                    None,
-                    command,
-                )?;
-                summary.add(keys::TERMINATIONS_OPERATORIES, 1);
             }
             Ok("bundle terminations".to_string())
         },
@@ -766,48 +702,55 @@ pub fn import_bundle_terminations(
     Ok(summary)
 }
 
-pub(crate) fn external_id_exists(
+fn terminate_hidden_resource(
     db: &Db,
-    source: &str,
-    entity_type: &str,
-    raw_value: &str,
-) -> rusqlite::Result<bool> {
-    Ok(lookup_external_id(db, source, entity_type, raw_value)?.is_some())
-}
-
-pub(crate) fn lookup_external_id(
-    db: &Db,
-    source: &str,
-    entity_type: &str,
-    raw_value: &str,
-) -> rusqlite::Result<Option<String>> {
-    db.conn()
-        .prepare_cached(
-            "SELECT target_id FROM external_identifier \
-             WHERE source = ?1 AND entity_type = ?2 AND raw_value = ?3",
-        )?
-        .query_row(params![source, entity_type, raw_value], |row| row.get(0))
-        .optional()
-}
-
-pub(crate) fn lookup_patient_and_person(
-    db: &Db,
-    source: &str,
-    patient_source_id: &str,
-) -> rusqlite::Result<Option<(String, String)>> {
-    db.conn()
-        .prepare_cached(
-            "SELECT patient.id, patient.person_id \
-             FROM external_identifier \
-             JOIN patient ON patient.id = external_identifier.target_id \
-             WHERE external_identifier.source = ?1 \
-               AND external_identifier.entity_type = ?2 \
-               AND external_identifier.raw_value = ?3",
-        )?
-        .query_row(params![source, ENTITY_PATIENT, patient_source_id], |row| {
-            Ok((row.get(0)?, row.get(1)?))
-        })
-        .optional()
+    request: &CommandRequest,
+    command: &Command,
+    organization: &BundleOrganization,
+    target: TerminationTarget,
+    source_id: &str,
+    fallback_today: NaiveDate,
+) -> Result<bool, CommandError> {
+    let (entity_type, reservation_col, audit_table) = match target {
+        TerminationTarget::Provider => (ENTITY_PROVIDER, "provider_id", "provider"),
+        TerminationTarget::Operatory => (ENTITY_OPERATORY, "operatory_id", "operatory"),
+    };
+    let Some(resource_id) =
+        lookup_external_id(db, &organization.source_system, entity_type, source_id)?
+    else {
+        return Ok(false);
+    };
+    let day = last_reservation_day(
+        db,
+        reservation_col,
+        &resource_id,
+        &organization.source_system,
+    )?
+    .unwrap_or(fallback_today);
+    match target {
+        TerminationTarget::Provider => {
+            db.conn().execute(
+                "UPDATE provider SET terminated_on = ?2 WHERE id = ?1",
+                params![resource_id, SqlDate(day)],
+            )?;
+        }
+        TerminationTarget::Operatory => {
+            db.conn().execute(
+                "UPDATE operatory SET terminated_on = ?2 WHERE id = ?1",
+                params![resource_id, SqlDate(day)],
+            )?;
+        }
+    }
+    commands::audit_success(
+        db,
+        request,
+        IMPORT_TERMINATIONS,
+        audit_table,
+        &resource_id,
+        None,
+        command,
+    )?;
+    Ok(true)
 }
 
 fn has_overlapping_responsible_party(

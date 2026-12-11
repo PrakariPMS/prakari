@@ -2,7 +2,7 @@ use api::app::{AppState, Mode, router};
 use api::startup;
 use api::store::Store;
 use axum::Router;
-use axum::body::{Body, to_bytes};
+use axum::body::Body;
 use axum::http::{Method, Request, StatusCode, header};
 use chrono::{Days, NaiveDate};
 use prakari::commands::Reader;
@@ -11,7 +11,8 @@ use prakari::day_book;
 use prakari::demo::{DEMO_BUILDING_ID, DEMO_OFFICE_ID, DEMO_PRACTICE_ID, DEMO_USER_ID};
 use prakari::local_time;
 use serde_json::{Value, json};
-use tower::ServiceExt;
+
+use crate::common::{Reply, authed_post_empty as post, get, post_json, send, sign_in};
 
 const TECHNICIAN: &str = "01JD0000000000000000009997";
 const HYGIENE_TYPE: &str = "01JD0000000000000000000051";
@@ -29,64 +30,6 @@ const LATE_START: &str = "13:00:00";
 const REBOOK_START: &str = "10:00:00";
 const WEEKS_AHEAD: u64 = 3;
 
-struct Reply {
-    status: StatusCode,
-    body: Vec<u8>,
-}
-
-impl Reply {
-    fn json(&self) -> Value {
-        serde_json::from_slice(&self.body).unwrap()
-    }
-}
-
-async fn send(app: &Router, request: Request<Body>) -> (Reply, Option<String>) {
-    let response = app.clone().oneshot(request).await.unwrap();
-    let status = response.status();
-    let cookie = response.headers().get(header::SET_COOKIE).map(|value| {
-        value
-            .to_str()
-            .unwrap()
-            .split(';')
-            .next()
-            .unwrap()
-            .to_string()
-    });
-    let body = to_bytes(response.into_body(), usize::MAX)
-        .await
-        .unwrap()
-        .to_vec();
-    (Reply { status, body }, cookie)
-}
-
-fn get(path: &str, cookie: Option<&str>) -> Request<Body> {
-    let mut builder = Request::builder().method(Method::GET).uri(path);
-    if let Some(cookie) = cookie {
-        builder = builder.header(header::COOKIE, cookie);
-    }
-    builder.body(Body::empty()).unwrap()
-}
-
-fn post_json(path: &str, cookie: Option<&str>, body: Value) -> Request<Body> {
-    let mut builder = Request::builder()
-        .method(Method::POST)
-        .uri(path)
-        .header(header::CONTENT_TYPE, "application/json");
-    if let Some(cookie) = cookie {
-        builder = builder.header(header::COOKIE, cookie);
-    }
-    builder.body(Body::from(body.to_string())).unwrap()
-}
-
-fn post(path: &str, cookie: &str) -> Request<Body> {
-    Request::builder()
-        .method(Method::POST)
-        .uri(path)
-        .header(header::COOKIE, cookie)
-        .body(Body::empty())
-        .unwrap()
-}
-
 fn post_empty_json(path: &str, cookie: &str) -> Request<Body> {
     Request::builder()
         .method(Method::POST)
@@ -95,16 +38,6 @@ fn post_empty_json(path: &str, cookie: &str) -> Request<Body> {
         .header(header::COOKIE, cookie)
         .body(Body::empty())
         .unwrap()
-}
-
-async fn sign_in(app: &Router, user_id: &str) -> String {
-    let (reply, cookie) = send(
-        app,
-        post_json("/api/session", None, json!({ "user_id": user_id })),
-    )
-    .await;
-    assert_eq!(reply.status, StatusCode::OK);
-    cookie.unwrap()
 }
 
 struct Clinic {
@@ -239,7 +172,7 @@ impl Clinic {
     }
 
     async fn book_for(&self, patient_id: &str, key: &str, time: &str, minutes: i64) -> String {
-        let (reply, _) = send(
+        let reply = send(
             &self.app,
             post_json(
                 "/api/appointments",
@@ -267,7 +200,7 @@ impl Clinic {
     }
 
     async fn cancel_body(&self, appointment_id: &str, body: Value) {
-        let (reply, _) = send(
+        let reply = send(
             &self.app,
             post_json(
                 &format!("/api/appointments/{appointment_id}/cancel"),
@@ -306,7 +239,6 @@ impl Clinic {
             ),
         )
         .await
-        .0
     }
 
     async fn reschedule(&self, cookie: &str, appointment_id: &str, body: Value) -> Reply {
@@ -319,7 +251,6 @@ impl Clinic {
             ),
         )
         .await
-        .0
     }
 
     async fn undo(&self, cookie: &str, appointment_id: &str, event_id: &str) -> Reply {
@@ -332,7 +263,6 @@ impl Clinic {
             ),
         )
         .await
-        .0
     }
 
     async fn latest_event(&self, appointment_id: &str) -> String {
@@ -350,17 +280,15 @@ impl Clinic {
              &operatory_id={CHAIR}&provider_id={HYGIENIST}",
             self.at(LATE_START)
         );
-        send(&self.app, get(&path, Some(cookie))).await.0
+        send(&self.app, get(&path, Some(cookie))).await
     }
 
     async fn command(&self, cookie: &str, path: &str) -> Reply {
-        send(&self.app, post_json(path, Some(cookie), json!({})))
-            .await
-            .0
+        send(&self.app, post_json(path, Some(cookie), json!({}))).await
     }
 
     async fn list(&self, cookie: &str, path: &str) -> Vec<Value> {
-        let (reply, _) = send(&self.app, get(path, Some(cookie))).await;
+        let reply = send(&self.app, get(path, Some(cookie))).await;
         assert_eq!(reply.status, StatusCode::OK, "{path}");
         reply.json().as_array().unwrap().clone()
     }
@@ -709,7 +637,7 @@ async fn a_cancel_with_an_unknown_reason_or_an_unknown_field_is_a_bad_request_an
         json!({ "reason": "vacation" }),
         json!({ "reason": "schedule_conflict", "note": "no" }),
     ] {
-        let (reply, _) = send(
+        let reply = send(
             &clinic.app,
             post_json(
                 &format!("/api/appointments/{visit}/cancel"),
@@ -776,7 +704,7 @@ async fn a_cancel_with_no_body_still_cancels_with_no_reason() {
         ),
     ];
     for request in requests {
-        let (reply, _) = send(&clinic.app, request).await;
+        let reply = send(&clinic.app, request).await;
         assert_eq!(reply.status, StatusCode::OK, "{}", reply.json());
     }
     for visit in [&bare, &empty_json, &null_reason] {
@@ -987,10 +915,10 @@ async fn rebooking_with_an_empty_key_is_rejected_and_a_malformed_body_is_rejecte
 async fn the_new_routes_without_a_session_are_unauthorized() {
     let clinic = clinic().await;
     for path in ["/api/short-notice", "/api/cancelled-visits"] {
-        let (reply, _) = send(&clinic.app, get(path, None)).await;
+        let reply = send(&clinic.app, get(path, None)).await;
         assert_eq!(reply.status, StatusCode::UNAUTHORIZED, "{path}");
     }
-    let (reply, _) = send(
+    let reply = send(
         &clinic.app,
         post_json(
             "/api/appointments/anything/rebook",
@@ -1010,7 +938,7 @@ async fn the_new_lists_without_schedule_view_are_forbidden_and_audited_denied() 
         ("/api/short-notice", "short_notice"),
         ("/api/cancelled-visits", "cancelled_list"),
     ] {
-        let (reply, _) = send(&clinic.app, get(path, Some(&cookie))).await;
+        let reply = send(&clinic.app, get(path, Some(&cookie))).await;
         assert_eq!(reply.status, StatusCode::FORBIDDEN, "{path}");
         assert_eq!(reply.json()["error"], "forbidden");
         assert_eq!(
@@ -1564,7 +1492,7 @@ async fn move_check_on_a_visit_with_no_visit_type_answers_the_same_refusal_as_re
          &operatory_id={CHAIR}&provider_id={HYGIENIST}",
         clinic.at(LATE_START)
     );
-    let (reply, _) = send(&clinic.app, get(&path, Some(&clinic.cookie))).await;
+    let reply = send(&clinic.app, get(&path, Some(&clinic.cookie))).await;
     assert_eq!(reply.status, StatusCode::CONFLICT, "{}", reply.json());
     assert_eq!(reply.json()["error"], "no_visit_type_to_reschedule");
     assert_eq!(

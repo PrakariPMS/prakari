@@ -154,20 +154,7 @@ pub enum ApiClientError {
     Database(rusqlite::Error),
 }
 
-impl From<rusqlite::Error> for ApiClientError {
-    fn from(failure: rusqlite::Error) -> Self {
-        Self::Database(failure)
-    }
-}
-
-impl From<ApiClientError> for CommandError {
-    fn from(failure: ApiClientError) -> Self {
-        match failure {
-            ApiClientError::Database(failure) => CommandError::Database(failure),
-            other => CommandError::ApiClient(other),
-        }
-    }
-}
+crate::commands::command_error_impl!(ApiClientError => ApiClient);
 
 #[derive(Debug)]
 pub enum ApiClientAuthError {
@@ -180,11 +167,7 @@ pub enum ApiClientAuthError {
     Database(rusqlite::Error),
 }
 
-impl From<rusqlite::Error> for ApiClientAuthError {
-    fn from(failure: rusqlite::Error) -> Self {
-        Self::Database(failure)
-    }
-}
+crate::commands::command_error_impl!(db: ApiClientAuthError);
 
 #[derive(Debug)]
 pub enum ApiClientOpError {
@@ -194,11 +177,7 @@ pub enum ApiClientOpError {
     Database(rusqlite::Error),
 }
 
-impl From<rusqlite::Error> for ApiClientOpError {
-    fn from(failure: rusqlite::Error) -> Self {
-        Self::Database(failure)
-    }
-}
+crate::commands::command_error_impl!(db: ApiClientOpError);
 
 pub fn create_api_client(
     db: &Db,

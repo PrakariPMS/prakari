@@ -187,20 +187,7 @@ pub enum DocumentError {
     Database(rusqlite::Error),
 }
 
-impl From<rusqlite::Error> for DocumentError {
-    fn from(failure: rusqlite::Error) -> Self {
-        DocumentError::Database(failure)
-    }
-}
-
-impl From<DocumentError> for CommandError {
-    fn from(failure: DocumentError) -> Self {
-        match failure {
-            DocumentError::Database(failure) => CommandError::Database(failure),
-            other => CommandError::Document(other),
-        }
-    }
-}
+crate::commands::command_error_impl!(DocumentError => Document);
 
 pub fn register_document(
     db: &Db,

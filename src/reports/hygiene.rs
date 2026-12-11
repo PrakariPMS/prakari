@@ -1,16 +1,19 @@
 use std::collections::BTreeSet;
 
-use chrono::{NaiveDate, NaiveDateTime};
+use chrono::NaiveDate;
 use rusqlite::{OptionalExtension, params};
 
 use crate::availability::{self, AvailabilityColumn};
 use crate::commands::Reader;
-use crate::dates::{self, SqlDate, SqlInstant};
+use crate::dates::{self, SqlInstant};
 use crate::db::Db;
 use crate::local_time;
 use crate::patients;
 use crate::permissions::Permission;
 use crate::visit_state::AppointmentStatus;
+
+use super::availability_window::{AvailabilityQuery, load_resource_availability};
+use super::common::scoped_offices;
 
 use super::model::{
     AppliedFilter, Cell, Column, ColumnKind, DefaultPeriod, Definition, Filter, Period, Report,
@@ -93,33 +96,23 @@ struct SummaryMetrics {
     available_minutes: i64,
 }
 
-fn column(key: &str, label: &str, kind: ColumnKind, basis: Option<&str>, phi: bool) -> Column {
-    Column {
-        key: key.to_string(),
-        label: label.to_string(),
-        kind,
-        basis: basis.map(str::to_string),
-        phi,
-    }
-}
-
 fn summary_columns() -> Vec<Column> {
     vec![
-        column("measure", "Measure", ColumnKind::Text, None, false),
-        column("value", "Value", ColumnKind::Text, Some(VALUE_BASIS), false),
-        column("numerator", "Numerator", ColumnKind::Text, None, false),
-        column("denominator", "Denominator", ColumnKind::Text, None, false),
+        Column::new("measure", "Measure", ColumnKind::Text, None, false),
+        Column::new("value", "Value", ColumnKind::Text, Some(VALUE_BASIS), false),
+        Column::new("numerator", "Numerator", ColumnKind::Text, None, false),
+        Column::new("denominator", "Denominator", ColumnKind::Text, None, false),
     ]
 }
 
 fn drill_columns() -> Vec<Column> {
     vec![
-        column("patient", "Patient", ColumnKind::Text, None, true),
-        column("visit", "Visit", ColumnKind::Date, None, false),
-        column("hygienist", "Hygienist", ColumnKind::Text, None, false),
-        column("reappointed", "Reappointed", ColumnKind::Text, None, false),
-        column("next", "Next hygiene visit", ColumnKind::Date, None, false),
-        column("booked", "Booked on", ColumnKind::Date, None, false),
+        Column::new("patient", "Patient", ColumnKind::Text, None, true),
+        Column::new("visit", "Visit", ColumnKind::Date, None, false),
+        Column::new("hygienist", "Hygienist", ColumnKind::Text, None, false),
+        Column::new("reappointed", "Reappointed", ColumnKind::Text, None, false),
+        Column::new("next", "Next hygiene visit", ColumnKind::Date, None, false),
+        Column::new("booked", "Booked on", ColumnKind::Date, None, false),
     ]
 }
 
@@ -457,186 +450,6 @@ fn failed_appointment_counts(
     Ok((failed, total))
 }
 
-fn active_hygienists_on(db: &Db, office_id: &str, on: NaiveDate) -> rusqlite::Result<Vec<String>> {
-    let mut statement = db.conn().prepare(
-        "SELECT DISTINCT provider.id \
-         FROM provider \
-         JOIN provider_office ON provider_office.provider_id = provider.id \
-         JOIN office ON office.id = provider_office.office_id \
-         WHERE provider_office.office_id = ?1 \
-           AND provider.practice_id = office.practice_id \
-           AND provider.provider_role = ?2 \
-           AND provider_office.effective_from <= ?3 \
-           AND (provider_office.effective_to IS NULL OR ?3 < provider_office.effective_to) \
-           AND (provider.terminated_on IS NULL OR provider.terminated_on >= ?3) \
-         ORDER BY provider.id",
-    )?;
-    statement
-        .query_map(params![office_id, HYGIENIST, SqlDate(on)], |row| row.get(0))?
-        .collect()
-}
-
-fn provider_blockouts(
-    db: &Db,
-    office_id: &str,
-    provider_id: &str,
-    window_start: NaiveDateTime,
-    window_end: NaiveDateTime,
-) -> Result<Vec<availability::Segment>, ReportError> {
-    let mut statement = db.conn().prepare_cached(
-        "SELECT starts_at, ends_at
-         FROM resource_reservation
-         WHERE appointment_id IS NULL
-           AND released_at IS NULL
-           AND office_id = ?1
-           AND provider_id = ?2
-           AND ends_at > ?3
-           AND starts_at < ?4
-         ORDER BY starts_at, ends_at",
-    )?;
-    let rows = statement.query_map(
-        params![
-            office_id,
-            provider_id,
-            SqlInstant(window_start),
-            SqlInstant(window_end)
-        ],
-        |row| {
-            let starts_at: SqlInstant = row.get(0)?;
-            let ends_at: SqlInstant = row.get(1)?;
-            Ok(availability::Segment {
-                starts_at: starts_at.0,
-                ends_at: ends_at.0,
-            })
-        },
-    )?;
-    let mut segments = Vec::new();
-    for row in rows {
-        segments.push(row?);
-    }
-    Ok(segments)
-}
-
-fn subtract_one_blockout(
-    segments: Vec<availability::Segment>,
-    block: &availability::Segment,
-) -> Vec<availability::Segment> {
-    if block.ends_at <= block.starts_at {
-        return segments;
-    }
-    let mut out = Vec::with_capacity(segments.len());
-    for seg in segments {
-        if seg.ends_at <= seg.starts_at {
-            continue;
-        }
-        if block.ends_at <= seg.starts_at || block.starts_at >= seg.ends_at {
-            out.push(seg);
-            continue;
-        }
-        if seg.starts_at < block.starts_at {
-            out.push(availability::Segment {
-                starts_at: seg.starts_at,
-                ends_at: block.starts_at,
-            });
-        }
-        if block.ends_at < seg.ends_at {
-            out.push(availability::Segment {
-                starts_at: block.ends_at,
-                ends_at: seg.ends_at,
-            });
-        }
-    }
-    out
-}
-
-fn subtract_intervals(
-    available: &[availability::Segment],
-    blocked: &[availability::Segment],
-) -> Vec<availability::Segment> {
-    let mut remaining = available.to_vec();
-    for block in blocked {
-        remaining = subtract_one_blockout(remaining, block);
-    }
-    remaining.sort_by_key(|seg| (seg.starts_at, seg.ends_at));
-    remaining
-}
-
-fn merged_minutes(intervals: &[availability::Segment]) -> i64 {
-    let mut total = 0;
-    let mut current: Option<(NaiveDateTime, NaiveDateTime)> = None;
-    for segment in intervals {
-        if segment.ends_at <= segment.starts_at {
-            continue;
-        }
-        match current {
-            Some((start, end)) if segment.starts_at <= end => {
-                current = Some((start, end.max(segment.ends_at)));
-            }
-            Some((start, end)) => {
-                total += (end - start).num_minutes();
-                current = Some((segment.starts_at, segment.ends_at));
-            }
-            None => current = Some((segment.starts_at, segment.ends_at)),
-        }
-    }
-    if let Some((start, end)) = current {
-        total += (end - start).num_minutes();
-    }
-    total
-}
-
-fn provider_day_minutes(
-    db: &Db,
-    office_id: &str,
-    provider_id: &str,
-    day: NaiveDate,
-) -> Result<i64, ReportError> {
-    let intervals = availability::available_intervals(
-        db,
-        AvailabilityColumn::Provider,
-        provider_id,
-        office_id,
-        day,
-    )?;
-    let (Some(window_start), Some(window_end)) = (
-        intervals.iter().map(|seg| seg.starts_at).min(),
-        intervals.iter().map(|seg| seg.ends_at).max(),
-    ) else {
-        return Ok(0);
-    };
-    let blocked = provider_blockouts(db, office_id, provider_id, window_start, window_end)?;
-    let net = subtract_intervals(&intervals, &blocked);
-    Ok(merged_minutes(&net))
-}
-
-fn office_available_minutes(
-    db: &Db,
-    office_id: &str,
-    provider_filter: Option<&str>,
-    period: &Period,
-) -> Result<i64, ReportError> {
-    let mut total = 0;
-    let mut day = period.from;
-    loop {
-        if availability::office_open_on(db, office_id, day)? {
-            for provider_id in active_hygienists_on(db, office_id, day)? {
-                if provider_filter.is_some_and(|wanted| wanted != provider_id.as_str()) {
-                    continue;
-                }
-                total += provider_day_minutes(db, office_id, &provider_id, day)?;
-            }
-        }
-        if day >= period.to {
-            break;
-        }
-        let Some(next) = day.succ_opt() else {
-            break;
-        };
-        day = next;
-    }
-    Ok(total)
-}
-
 fn available_hygienist_minutes(
     db: &Db,
     held: &BTreeSet<String>,
@@ -644,14 +457,23 @@ fn available_hygienist_minutes(
     provider_id: Option<&str>,
     period: &Period,
 ) -> Result<i64, ReportError> {
-    let mut total = 0;
-    for office in held {
-        if office_id.is_some_and(|wanted| wanted != office.as_str()) {
-            continue;
-        }
-        total += office_available_minutes(db, office, provider_id, period)?;
-    }
-    Ok(total)
+    let offices = scoped_offices(held, office_id);
+    let available = load_resource_availability(
+        db,
+        &AvailabilityQuery {
+            offices: &offices,
+            period,
+            column: AvailabilityColumn::Provider,
+            provider_role: Some(HYGIENIST),
+            provider_filter: provider_id,
+            weekday_filter: None,
+        },
+    )?;
+    Ok(available
+        .by_day
+        .values()
+        .map(|segments| availability::merged_minutes(segments))
+        .sum())
 }
 
 fn format_dollars(cents: i64) -> String {

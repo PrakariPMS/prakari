@@ -1,48 +1,15 @@
 use api::app::{AppState, Mode, router};
 use api::startup;
-use axum::body::{Body, to_bytes};
-use axum::http::{Method, Request, StatusCode, header};
+use axum::http::StatusCode;
 use prakari::commands::CommandRequest;
 use prakari::demo::{DEMO_OFFICE_ID, DEMO_PRACTICE_ID};
-use serde_json::{Value, json};
-use tower::ServiceExt;
+use serde_json::Value;
 
-async fn send(app: &axum::Router, req: Request<Body>) -> (StatusCode, Option<String>, Vec<u8>) {
-    let resp = app.clone().oneshot(req).await.unwrap();
-    let status = resp.status();
-    let cookie = resp
-        .headers()
-        .get(header::SET_COOKIE)
-        .and_then(|v| v.to_str().ok())
-        .map(|s| s.split(';').next().unwrap_or("").to_string());
-    let body = to_bytes(resp.into_body(), usize::MAX)
-        .await
-        .unwrap()
-        .to_vec();
-    (status, cookie, body)
-}
-
-async fn sign_in(app: &axum::Router, user_id: &str) -> String {
-    let req = Request::builder()
-        .method(Method::POST)
-        .uri("/api/session")
-        .header(header::CONTENT_TYPE, "application/json")
-        .body(Body::from(json!({ "user_id": user_id }).to_string()))
-        .unwrap();
-    let (status, cookie, _) = send(app, req).await;
-    assert_eq!(status, StatusCode::OK);
-    cookie.expect("session cookie")
-}
+use crate::common::{send_get, sign_in};
 
 async fn get_req(app: &axum::Router, uri: &str, cookie: &str) -> (StatusCode, Vec<u8>) {
-    let req = Request::builder()
-        .method(Method::GET)
-        .uri(uri)
-        .header(header::COOKIE, cookie)
-        .body(Body::empty())
-        .unwrap();
-    let (status, _, body) = send(app, req).await;
-    (status, body)
+    let reply = send_get(app, uri, Some(cookie)).await;
+    (reply.status, reply.body)
 }
 
 #[tokio::test]

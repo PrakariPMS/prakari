@@ -4,6 +4,7 @@ use prakari_rules::patient_record_lifecycle::PatientRecordState;
 use prakari_rules::task_lifecycle::TaskPriority;
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
+use ts_rs::TS;
 
 use crate::commands::{self, CommandError, CommandRequest, ReadOutcome, Reader};
 use crate::dates::{SqlDate, instant_text};
@@ -73,8 +74,9 @@ impl BatchActionSpec {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
+#[ts(rename = "BatchSkipReasonPayload")]
 pub enum BatchSkipReason {
     MissingPatient,
     DuplicatePatient,
@@ -182,20 +184,7 @@ pub enum WorklistBatchError {
     Database(rusqlite::Error),
 }
 
-impl From<rusqlite::Error> for WorklistBatchError {
-    fn from(failure: rusqlite::Error) -> Self {
-        WorklistBatchError::Database(failure)
-    }
-}
-
-impl From<WorklistBatchError> for CommandError {
-    fn from(failure: WorklistBatchError) -> Self {
-        match failure {
-            WorklistBatchError::Database(inner) => CommandError::Database(inner),
-            other => CommandError::WorklistBatch(other),
-        }
-    }
-}
+crate::commands::command_error_impl!(WorklistBatchError => WorklistBatch);
 
 pub fn worklist_batch_policy(
     db: &Db,

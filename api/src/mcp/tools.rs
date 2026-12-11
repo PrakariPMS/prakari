@@ -33,8 +33,8 @@ use crate::mcp::protocol::{
     JsonRpcResponse, McpToolAnnotations, McpToolSpec,
 };
 use crate::mcp::session::{
-    McpSessionContext, PhiDisclosureMode, attach_phi_metadata, format_name_for_mode,
-    mask_birth_date, mask_chart_number, mask_identifier, sanitize_phi_value,
+    McpSessionContext, PhiDisclosureMode, finalize_phi_payload, format_name_for_mode,
+    mask_birth_date, mask_chart_number, mask_identifier,
 };
 use crate::payload::{MorningHuddlePayload, PracticeScorecardPayload};
 use crate::store::Store;
@@ -642,16 +642,6 @@ pub async fn execute_tool_async(
         .map_err(|_| ToolCallError::Internal("Store stopped.".to_string()))?
 }
 
-pub fn execute_tool(
-    db: &Db,
-    client: &AuthenticatedApiClient,
-    tool_name: &str,
-    arguments: Value,
-) -> Result<Value, ToolCallError> {
-    let session = McpSessionContext::stateless();
-    execute_tool_with_session(db, client, &session, tool_name, arguments)
-}
-
 pub fn execute_tool_with_session(
     db: &Db,
     client: &AuthenticatedApiClient,
@@ -793,7 +783,7 @@ fn run_find_recall_candidates(
         "candidates": candidates,
         "phi_redacted": !can_view_patient,
     });
-    attach_phi_metadata(&mut payload, mode);
+    finalize_phi_payload(&mut payload, mode);
     Ok(payload)
 }
 
@@ -889,7 +879,7 @@ fn run_find_unscheduled_treatment(
         "rows": rows,
         "phi_redacted": !can_view_patient,
     });
-    attach_phi_metadata(&mut payload, mode);
+    finalize_phi_payload(&mut payload, mode);
     Ok(payload)
 }
 
@@ -953,8 +943,7 @@ fn run_get_claim_followup_context(
         "patient_id": args.patient_id,
         "claims": claims_json,
     });
-    sanitize_phi_value(&mut payload, mode);
-    attach_phi_metadata(&mut payload, mode);
+    finalize_phi_payload(&mut payload, mode);
     Ok(payload)
 }
 
@@ -1214,8 +1203,7 @@ fn run_get_patient_summary(
         "money": money_section,
         "chart": chart_section,
     });
-    sanitize_phi_value(&mut payload, mode);
-    attach_phi_metadata(&mut payload, mode);
+    finalize_phi_payload(&mut payload, mode);
     Ok(payload)
 }
 
@@ -1265,8 +1253,7 @@ fn run_calculate_treatment_estimate(
         },
         "lines": lines,
     });
-    sanitize_phi_value(&mut payload, mode);
-    attach_phi_metadata(&mut payload, mode);
+    finalize_phi_payload(&mut payload, mode);
     Ok(payload)
 }
 
@@ -1428,7 +1415,7 @@ fn run_list_daily_exceptions(
         "items": items,
         "phi_redacted": !can_view_patient,
     });
-    attach_phi_metadata(&mut payload, mode);
+    finalize_phi_payload(&mut payload, mode);
     Ok(payload)
 }
 
@@ -1483,24 +1470,25 @@ fn run_get_morning_huddle(
             .map_err(|err| ToolCallError::Internal(err.to_string()))?;
     let mut payload = serde_json::to_value(MorningHuddlePayload::from(huddle))
         .map_err(|err| ToolCallError::Internal(err.to_string()))?;
-    if !can_view_patient {
-        if let Some(highlights) = payload.get_mut("highlights").and_then(Value::as_array_mut) {
-            for item in highlights.iter_mut() {
-                if let Some(obj) = item.as_object_mut() {
-                    obj.remove("patient_id");
-                    obj.remove("patient_name");
-                }
+    if !can_view_patient
+        && let Some(highlights) = payload.get_mut("highlights").and_then(Value::as_array_mut)
+    {
+        for item in highlights.iter_mut() {
+            if let Some(obj) = item.as_object_mut() {
+                obj.remove("patient_id");
+                obj.remove("patient_name");
             }
         }
-    } else if mode.is_sanitized()
-        && let Some(highlights) = payload.get_mut("highlights")
-    {
-        sanitize_phi_value(highlights, mode);
     }
     if let Some(obj) = payload.as_object_mut() {
         obj.insert("phi_redacted".to_string(), Value::Bool(!can_view_patient));
     }
-    attach_phi_metadata(&mut payload, mode);
+    let effective_mode = if can_view_patient {
+        mode
+    } else {
+        PhiDisclosureMode::Sanitized
+    };
+    finalize_phi_payload(&mut payload, effective_mode);
     Ok(payload)
 }
 

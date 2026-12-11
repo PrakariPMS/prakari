@@ -110,7 +110,7 @@ export async function landedVisit(page: Browser, appointmentId: string, opening:
 }
 
 export async function liveBook(page: Browser): Promise<DayBookPayload> {
-  await page.run(['wait', '--fn', 'globalThis.__abDayBook !== undefined']);
+  await page.waitForFunction('globalThis.__abDayBook !== undefined');
   const result = await page.evalScript('globalThis.__abDayBook');
   return result.result as DayBookPayload;
 }

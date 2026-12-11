@@ -1,7 +1,7 @@
 use prakari::dates::date_text;
 use prakari::online_intake::{
     AcceptedWebIntakeRequest, CreatedOnlineBooking, OnlineBookingOpenings, OnlineBookingRule,
-    OnlineBookingSlot, WebIntakeRequestState, WebIntakeRequestView,
+    OnlineBookingSlot, WebIntakeRequestView,
 };
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
@@ -104,23 +104,7 @@ impl From<OnlineBookingOpenings> for OnlineBookingOpeningsPayload {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, TS)]
-#[serde(rename_all = "snake_case")]
-pub enum WebIntakeRequestStatusPayload {
-    Pending,
-    Accepted,
-    Declined,
-}
-
-impl From<WebIntakeRequestState> for WebIntakeRequestStatusPayload {
-    fn from(state: WebIntakeRequestState) -> Self {
-        match state {
-            WebIntakeRequestState::Pending => WebIntakeRequestStatusPayload::Pending,
-            WebIntakeRequestState::Accepted => WebIntakeRequestStatusPayload::Accepted,
-            WebIntakeRequestState::Declined => WebIntakeRequestStatusPayload::Declined,
-        }
-    }
-}
+pub use prakari::online_intake::WebIntakeRequestState as WebIntakeRequestStatusPayload;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
 pub struct WebIntakeRequestPayload {
@@ -179,7 +163,7 @@ impl From<WebIntakeRequestView> for WebIntakeRequestPayload {
             has_card_front: view.has_card_front,
             has_card_back: view.has_card_back,
             pre_arrival_forms_completed: view.pre_arrival_forms_completed,
-            status: view.status.into(),
+            status: view.status,
             allowed_actions: view.allowed_actions,
             submitted_at: view.submitted_at,
             patient_id: view.patient_id,

@@ -1,12 +1,10 @@
 use super::BasisPayload;
 use prakari::dates::date_text;
 use prakari::journal::EntryState;
-use prakari::payment_plans::{
-    Installment, InstallmentKind, InstallmentStanding, PaymentPlan, PlanAction,
-};
+use prakari::payment_plans::{Installment, PaymentPlan};
 use prakari::receipts::{
     FamilyStatement, FamilyStatementMember, FamilyStatementPendingClaim, FamilyStatementRow,
-    LedgerRow, LedgerRowKind, PatientLedger, PaymentTaken, RowAction,
+    LedgerRow, PatientLedger, PaymentTaken,
 };
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
@@ -134,53 +132,11 @@ pub struct PaymentPlanIdPayload {
     pub payment_plan_id: String,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, TS)]
-#[serde(rename_all = "snake_case")]
-pub enum PaymentPlanInstallmentKindPayload {
-    Down,
-    Monthly,
-}
+pub use prakari::payment_plans::InstallmentKind as PaymentPlanInstallmentKindPayload;
 
-impl From<InstallmentKind> for PaymentPlanInstallmentKindPayload {
-    fn from(kind: InstallmentKind) -> Self {
-        match kind {
-            InstallmentKind::Down => PaymentPlanInstallmentKindPayload::Down,
-            InstallmentKind::Monthly => PaymentPlanInstallmentKindPayload::Monthly,
-        }
-    }
-}
+pub use prakari::payment_plans::InstallmentStanding as PaymentPlanInstallmentStandingPayload;
 
-#[derive(Debug, Clone, Copy, Serialize, TS)]
-#[serde(rename_all = "snake_case")]
-pub enum PaymentPlanInstallmentStandingPayload {
-    Paid,
-    Due,
-    Missed,
-}
-
-impl From<InstallmentStanding> for PaymentPlanInstallmentStandingPayload {
-    fn from(standing: InstallmentStanding) -> Self {
-        match standing {
-            InstallmentStanding::Paid => PaymentPlanInstallmentStandingPayload::Paid,
-            InstallmentStanding::Due => PaymentPlanInstallmentStandingPayload::Due,
-            InstallmentStanding::Missed => PaymentPlanInstallmentStandingPayload::Missed,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, Serialize, TS)]
-#[serde(rename_all = "snake_case")]
-pub enum PaymentPlanActionPayload {
-    End,
-}
-
-impl From<PlanAction> for PaymentPlanActionPayload {
-    fn from(action: PlanAction) -> Self {
-        match action {
-            PlanAction::End => PaymentPlanActionPayload::End,
-        }
-    }
-}
+pub use prakari::payment_plans::PlanAction as PaymentPlanActionPayload;
 
 #[derive(Debug, Clone, Serialize, TS)]
 pub struct PaymentPlanInstallmentPayload {
@@ -196,11 +152,11 @@ impl From<Installment> for PaymentPlanInstallmentPayload {
     fn from(installment: Installment) -> Self {
         PaymentPlanInstallmentPayload {
             position: installment.position,
-            kind: installment.kind.into(),
+            kind: installment.kind,
             due_on: date_text(installment.due_on),
             amount_cents: installment.amount_cents,
             paid_cents: installment.paid_cents,
-            standing: installment.standing.into(),
+            standing: installment.standing,
         }
     }
 }
@@ -225,46 +181,12 @@ impl From<PaymentPlan> for PaymentPlanPayload {
             balance_cents: plan.balance_cents,
             started_on: date_text(plan.started_on),
             installments: plan.installments.into_iter().map(Into::into).collect(),
-            allowed_actions: plan.allowed_actions.into_iter().map(Into::into).collect(),
+            allowed_actions: plan.allowed_actions,
         }
     }
 }
 
-#[derive(Debug, Clone, Copy, Serialize, TS)]
-#[serde(rename_all = "snake_case")]
-pub enum LedgerRowKindPayload {
-    Charge,
-    LateCancelFee,
-    FeeWaiver,
-    Payment,
-    CreditApplied,
-    Unapplied,
-    Refund,
-    WriteOff,
-    InsurancePayment,
-    InsuranceRecoupment,
-    InsuranceUnposted,
-    Reversal,
-}
-
-impl From<LedgerRowKind> for LedgerRowKindPayload {
-    fn from(kind: LedgerRowKind) -> Self {
-        match kind {
-            LedgerRowKind::Charge => LedgerRowKindPayload::Charge,
-            LedgerRowKind::LateCancelFee => LedgerRowKindPayload::LateCancelFee,
-            LedgerRowKind::FeeWaiver => LedgerRowKindPayload::FeeWaiver,
-            LedgerRowKind::Payment => LedgerRowKindPayload::Payment,
-            LedgerRowKind::CreditApplied => LedgerRowKindPayload::CreditApplied,
-            LedgerRowKind::Unapplied => LedgerRowKindPayload::Unapplied,
-            LedgerRowKind::Refund => LedgerRowKindPayload::Refund,
-            LedgerRowKind::WriteOff => LedgerRowKindPayload::WriteOff,
-            LedgerRowKind::InsurancePayment => LedgerRowKindPayload::InsurancePayment,
-            LedgerRowKind::InsuranceRecoupment => LedgerRowKindPayload::InsuranceRecoupment,
-            LedgerRowKind::InsuranceUnposted => LedgerRowKindPayload::InsuranceUnposted,
-            LedgerRowKind::Reversal => LedgerRowKindPayload::Reversal,
-        }
-    }
-}
+pub use prakari::receipts::LedgerRowKind as LedgerRowKindPayload;
 
 #[derive(Debug, Clone, Copy, Serialize, TS)]
 #[serde(rename_all = "snake_case")]
@@ -284,25 +206,7 @@ impl From<EntryState> for EntryStatePayload {
     }
 }
 
-#[derive(Debug, Clone, Copy, Serialize, TS)]
-#[serde(rename_all = "snake_case")]
-pub enum EntryActionPayload {
-    Reverse,
-    Refund,
-    Unapply,
-    Waive,
-}
-
-impl From<RowAction> for EntryActionPayload {
-    fn from(action: RowAction) -> Self {
-        match action {
-            RowAction::Reverse => EntryActionPayload::Reverse,
-            RowAction::Refund => EntryActionPayload::Refund,
-            RowAction::Unapply => EntryActionPayload::Unapply,
-            RowAction::Waive => EntryActionPayload::Waive,
-        }
-    }
-}
+pub use prakari::receipts::RowAction as EntryActionPayload;
 
 #[derive(Debug, Clone, Serialize, TS)]
 pub struct LedgerRowPayload {
@@ -331,7 +235,7 @@ pub struct LedgerRowPayload {
 impl From<LedgerRow> for LedgerRowPayload {
     fn from(row: LedgerRow) -> Self {
         LedgerRowPayload {
-            kind: row.kind.into(),
+            kind: row.kind,
             occurred_on: date_text(row.occurred_on),
             code: row.code,
             tooth: row.tooth,
@@ -349,7 +253,7 @@ impl From<LedgerRow> for LedgerRowPayload {
             reason: row.reason,
             entry_state: row.entry_state.into(),
             reverses_id: row.reverses_id,
-            allowed_actions: row.allowed_actions.into_iter().map(Into::into).collect(),
+            allowed_actions: row.allowed_actions,
             entry_total_cents: row.entry_total_cents,
         }
     }
@@ -477,7 +381,7 @@ impl From<FamilyStatementRow> for FamilyStatementRowPayload {
             patient_id: row.patient_id,
             patient_name: row.patient_name,
             posted_on: date_text(row.posted_on),
-            kind: row.kind.into(),
+            kind: row.kind,
             description: row.description,
             code: row.code,
             tooth: row.tooth,

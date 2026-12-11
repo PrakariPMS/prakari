@@ -8,6 +8,7 @@
     BatchSkipReasonPayload,
     TaskPriorityPayload,
   } from './api/types';
+  import OverlayCard from './OverlayCard.svelte';
   import { allowedActions, type BatchDrawerState } from './worklistBatchState';
   import { displayName } from './time';
 
@@ -125,24 +126,21 @@
   }
 </script>
 
-<div
-  class="drawer-layer"
-  data-testid="worklist-batch-drawer"
-  data-phase={drawer.phase}
-  role="dialog"
-  aria-label="Batch action"
+<OverlayCard
+  testid="worklist-batch-drawer"
+  ariaLabel="Batch action"
+  width="560px"
+  zIndex={50}
+  variant="drawer"
+  phase={drawer.phase}
+  {onclose}
 >
-  <button class="scrim" type="button" aria-label="Close" onclick={onclose}></button>
-  <div class="drawer">
-    <div class="head">
-      <div>
-        <h3>Batch action · {sourceTitle}</h3>
-        <p class="muted">
-          Always previews eligible and skipped patients before writing any records.
-        </p>
-      </div>
-      <button class="close" type="button" aria-label="Close" onclick={onclose}>×</button>
-    </div>
+  {#snippet heading()}
+    <h3>Batch action · {sourceTitle}</h3>
+    <p class="muted">
+      Always previews eligible and skipped patients before writing any records.
+    </p>
+  {/snippet}
 
     {#if validationError !== null}
       <p class="error" role="alert" data-testid="batch-validation-error">{validationError}</p>
@@ -382,51 +380,9 @@
         </button>
       </div>
     {/if}
-  </div>
-</div>
+</OverlayCard>
 
 <style>
-  .drawer-layer {
-    position: fixed;
-    inset: 0;
-    z-index: 50;
-    display: flex;
-    justify-content: flex-end;
-    align-items: stretch;
-  }
-
-  .scrim {
-    position: absolute;
-    inset: 0;
-    border: 0;
-    padding: 0;
-    background: color-mix(in srgb, var(--ink) 35%, transparent);
-    cursor: default;
-  }
-
-  .drawer {
-    position: relative;
-    z-index: 1;
-    width: min(560px, 100%);
-    height: 100vh;
-    overflow: auto;
-    padding: 16px;
-    background: var(--surface);
-    border-left: 1px solid var(--hairline);
-    box-shadow: var(--shadow);
-    font-size: var(--text-base);
-    display: flex;
-    flex-direction: column;
-    gap: 12px;
-  }
-
-  .head {
-    display: flex;
-    align-items: flex-start;
-    justify-content: space-between;
-    gap: 12px;
-  }
-
   h3 {
     margin: 0;
     font-size: var(--text-lg);
@@ -437,17 +393,6 @@
     margin: 8px 0 4px;
     font-size: var(--text-base);
     font-weight: 600;
-  }
-
-  .close {
-    width: 32px;
-    height: 32px;
-    border: 0;
-    border-radius: 8px;
-    background: transparent;
-    color: var(--secondary);
-    font-size: var(--text-xl);
-    line-height: 1;
   }
 
   .form {
@@ -509,22 +454,13 @@
   }
 
   table {
-    width: 100%;
-    border-collapse: collapse;
     font-size: var(--text-sm);
   }
 
   th,
   td {
     padding: 5px 6px;
-    text-align: left;
-    border-bottom: 1px solid var(--hairline);
     vertical-align: top;
-  }
-
-  th {
-    color: var(--secondary);
-    font-weight: 600;
   }
 
   .badge {
@@ -560,9 +496,5 @@
 
   .btn:disabled {
     opacity: 0.5;
-  }
-
-  .muted {
-    color: var(--secondary);
   }
 </style>

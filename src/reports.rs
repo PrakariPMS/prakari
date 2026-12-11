@@ -15,16 +15,19 @@ use crate::receipts::{self, ReceiptError};
 pub(crate) mod accounting_summary;
 pub(crate) mod aged_unbilled;
 mod ar_aging;
+mod availability_window;
 mod case_acceptance;
 pub mod catalog;
 mod clinical_quality;
 mod close_exceptions;
 mod close_history;
+mod common;
 mod contracted_fees;
 mod credit_balances;
 mod denials;
 mod emergency_visits;
 mod exports;
+mod financial_attribution;
 mod hygiene;
 mod inquiry_conversion;
 mod lab_cases;
@@ -164,22 +167,7 @@ impl From<JournalError> for DepositError {
     }
 }
 
-impl From<rusqlite::Error> for DepositError {
-    fn from(failure: rusqlite::Error) -> Self {
-        DepositError::Database(failure)
-    }
-}
-
-impl From<DepositError> for CommandError {
-    fn from(failure: DepositError) -> Self {
-        match failure {
-            DepositError::Database(failure) => CommandError::Database(failure),
-            DepositError::Receipt(failure) => failure.into(),
-            DepositError::Journal(failure) => failure.into(),
-            other => CommandError::Deposit(other),
-        }
-    }
-}
+crate::commands::command_error_impl!(DepositError => Deposit, into: [Receipt, Journal]);
 
 struct LineSelection {
     account_role: &'static str,

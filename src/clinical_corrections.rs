@@ -372,7 +372,8 @@ fn write_procedure_cause(
         clinical::load_procedure(db, procedure_id)?.ok_or(ClinicalError::UnknownProcedure)?;
     clinical::require_procedure_event(&current.status, ProcedureEvent::ReviseCause)?;
     let owner = clinical::writable_chart(db, &current.chart_id)?;
-    if !chart_state::procedure_code_is_extraction(db, &current.procedure_code_id)? {
+    let is_extraction = chart_state::procedure_code_is_extraction(db, &current.procedure_code_id)?;
+    if !chart_state::procedure_event_allowed_for_kind(ProcedureEvent::ReviseCause, is_extraction) {
         return Err(ClinicalError::CauseNeedsExtraction);
     }
     #[derive(serde::Serialize)]

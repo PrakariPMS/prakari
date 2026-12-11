@@ -11,6 +11,7 @@ use crate::patients::display_name;
 use crate::permissions::Permission;
 use crate::visit_state::AppointmentStatus;
 
+use super::common::{basis_points_cell, provider_label, scoped_offices};
 use super::model::{
     AppliedFilter, Cell, Column, ColumnKind, DefaultPeriod, Definition, Filter, Period, Report,
     ReportDef, ReportError, ReportGroup, ReportRequest, Row,
@@ -74,57 +75,47 @@ fn parse_weekday(text: &str) -> Result<(Weekday, &'static str), ReportError> {
     }
 }
 
-fn column(key: &str, label: &str, kind: ColumnKind, basis: Option<&str>, phi: bool) -> Column {
-    Column {
-        key: key.to_string(),
-        label: label.to_string(),
-        kind,
-        basis: basis.map(str::to_string),
-        phi,
-    }
-}
-
 fn summary_columns() -> Vec<Column> {
     vec![
-        column("measure", "Measure", ColumnKind::Text, None, false),
-        column(
+        Column::new("measure", "Measure", ColumnKind::Text, None, false),
+        Column::new(
             "value",
             "Value",
             ColumnKind::Percent,
             Some(VALUE_BASIS),
             false,
         ),
-        column("numerator", "Numerator", ColumnKind::Text, None, false),
-        column("denominator", "Denominator", ColumnKind::Text, None, false),
+        Column::new("numerator", "Numerator", ColumnKind::Text, None, false),
+        Column::new("denominator", "Denominator", ColumnKind::Text, None, false),
     ]
 }
 
 fn drill_columns() -> Vec<Column> {
     vec![
-        column("patient", "Patient", ColumnKind::Text, None, true),
-        column("no_shows", "No-shows", ColumnKind::Count, None, false),
-        column(
+        Column::new("patient", "Patient", ColumnKind::Text, None, true),
+        Column::new("no_shows", "No-shows", ColumnKind::Count, None, false),
+        Column::new(
             "appointments",
             "Appointments",
             ColumnKind::Count,
             None,
             false,
         ),
-        column(
+        Column::new(
             "latest_no_show",
             "Latest no-show",
             ColumnKind::Date,
             None,
             false,
         ),
-        column(
+        Column::new(
             "late_cancels",
             "Late cancels",
             ColumnKind::Count,
             Some("unexcused patient late cancels in rolling reliability window"),
             false,
         ),
-        column(
+        Column::new(
             "effective_misses",
             "Effective misses",
             ColumnKind::Count,
@@ -133,7 +124,7 @@ fn drill_columns() -> Vec<Column> {
             ),
             false,
         ),
-        column(
+        Column::new(
             "kept_streak",
             "Kept streak",
             ColumnKind::Count,
@@ -182,18 +173,6 @@ fn definitions() -> Vec<Definition> {
     .collect()
 }
 
-fn provider_label(db: &Db, provider_id: &str) -> rusqlite::Result<String> {
-    let name: Option<String> = db
-        .conn()
-        .query_row(
-            "SELECT name FROM provider WHERE id = ?1",
-            [provider_id],
-            |row| row.get(0),
-        )
-        .optional()?;
-    Ok(name.unwrap_or_else(|| provider_id.to_string()))
-}
-
 fn appointment_type_label(db: &Db, type_id: &str) -> rusqlite::Result<String> {
     let name: Option<String> = db
         .conn()
@@ -235,7 +214,7 @@ fn applied_filters(
         filters.push(AppliedFilter {
             name: Filter::Provider.name().to_string(),
             value: provider_id.to_string(),
-            label: provider_label(db, provider_id)?,
+            label: provider_label(db, provider_id, provider_id)?,
         });
     }
     if let Some(type_id) = request.appointment_type_id.as_deref() {
@@ -343,15 +322,6 @@ fn selected_appointments(
         .collect())
 }
 
-fn basis_points(no_shows: i64, total: i64) -> Cell {
-    if total == 0 {
-        return Cell::Empty;
-    }
-    let numerator = i128::from(no_shows);
-    let denominator = i128::from(total);
-    Cell::Number(((numerator * 10_000 + denominator / 2) / denominator) as i64)
-}
-
 fn no_show_words(count: i64) -> String {
     if count == 1 {
         "1 no-show".to_string()
@@ -378,7 +348,7 @@ fn summary_row(appointments: &[SelectedAppointment]) -> Row {
         key: RATE_KEY.to_string(),
         cells: vec![
             Cell::Text("No-show rate".to_string()),
-            basis_points(no_shows, total),
+            basis_points_cell(no_shows, total),
             Cell::Text(no_show_words(no_shows)),
             Cell::Text(appointment_words(total)),
         ],
@@ -457,13 +427,6 @@ fn repeat_patients(
         });
     }
     Ok(rows)
-}
-
-fn scoped_offices(held: &BTreeSet<String>, office_id: Option<&str>) -> Vec<String> {
-    held.iter()
-        .filter(|id| office_id.is_none_or(|wanted| wanted == id.as_str()))
-        .cloned()
-        .collect()
 }
 
 fn run(

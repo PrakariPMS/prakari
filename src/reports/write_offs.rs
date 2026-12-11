@@ -7,9 +7,10 @@ use crate::db::Db;
 use crate::local_time;
 use crate::permissions::Permission;
 
+use super::common::group_by_applied_filters;
 use super::model::{
-    AppliedFilter, Cell, Column, ColumnKind, DefaultPeriod, Definition, Filter, GroupByOption,
-    Period, Report, ReportDef, ReportError, ReportGroup, ReportRequest, Row,
+    Cell, Column, DefaultPeriod, Definition, Filter, GroupByOption, Period, Report, ReportDef,
+    ReportError, ReportGroup, ReportRequest, Row,
 };
 use super::{ReportScope, WRITE_OFF_LINES, lines_at, selected_lines};
 
@@ -279,7 +280,7 @@ fn envelope(
         generated_at: db.now_utc(),
         period: Some(period),
         office_id: request.office_id.clone(),
-        filters: applied_filters(request),
+        filters: group_by_applied_filters(&DEF, request),
         columns: columns(grouping),
         rows,
         totals: Some(total_cells(built)?),
@@ -289,58 +290,16 @@ fn envelope(
     })
 }
 
-fn applied_filters(request: &ReportRequest) -> Vec<AppliedFilter> {
-    let Some(value) = &request.group_by else {
-        return Vec::new();
-    };
-    let label = DEF
-        .group_by
-        .iter()
-        .find(|option| option.value == value)
-        .map(|option| option.label)
-        .unwrap_or(value.as_str());
-    vec![AppliedFilter {
-        name: Filter::GroupBy.name().to_string(),
-        value: value.clone(),
-        label: label.to_string(),
-    }]
-}
-
 fn columns(grouping: Grouping) -> Vec<Column> {
     let (key, label) = grouping.column();
     vec![
-        column(key, label, ColumnKind::Text, None),
-        column("procedures", "Procedures", ColumnKind::Count, None),
-        column("ucr", "UCR fee", ColumnKind::Money, Some(UCR_BASIS)),
-        column(
-            "contracted",
-            "Contracted",
-            ColumnKind::Money,
-            Some(CONTRACTED_BASIS),
-        ),
-        column(
-            "write_off",
-            "Write-off",
-            ColumnKind::Money,
-            Some(WRITE_OFF_BASIS),
-        ),
-        column(
-            "share",
-            "Write-off share",
-            ColumnKind::Percent,
-            Some(SHARE_BASIS),
-        ),
+        Column::text(key, label),
+        Column::count("procedures", "Procedures", None),
+        Column::money("ucr", "UCR fee", UCR_BASIS),
+        Column::money("contracted", "Contracted", CONTRACTED_BASIS),
+        Column::money("write_off", "Write-off", WRITE_OFF_BASIS),
+        Column::percent("share", "Write-off share", SHARE_BASIS),
     ]
-}
-
-fn column(key: &str, label: &str, kind: ColumnKind, basis: Option<&str>) -> Column {
-    Column {
-        key: key.to_string(),
-        label: label.to_string(),
-        kind,
-        basis: basis.map(str::to_string),
-        phi: false,
-    }
 }
 
 fn figure_cells(row: &Built) -> Result<Vec<Cell>, ReportError> {

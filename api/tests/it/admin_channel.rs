@@ -51,15 +51,23 @@ async fn serve(name: &str) -> Served {
     }
 }
 
-fn command(words: &[&str]) -> Command {
-    admin::parse(words.iter().map(|word| word.to_string())).unwrap()
+fn words_vec(words: &[&str]) -> Vec<String> {
+    words.iter().map(|word| word.to_string()).collect()
 }
 
-async fn run_in_background(command: Command, password: &str) -> Result<String, AdminError> {
+fn command(words: &[&str]) -> Command {
+    admin::parse(words_vec(words)).unwrap()
+}
+
+async fn run_in_background(words: &[&str], password: &str) -> Result<String, AdminError> {
+    let argv = words_vec(words);
+    let command = admin::parse(argv.iter().cloned()).unwrap();
     let password = password.to_string();
-    tokio::task::spawn_blocking(move || admin::run(&command, &password, Clock::System))
-        .await
-        .unwrap()
+    tokio::task::spawn_blocking(move || {
+        admin::run_with_arguments(&command, &argv, &password, Clock::System)
+    })
+    .await
+    .unwrap()
 }
 
 fn stored_flag(path: &Path, sql: &str) -> i64 {
@@ -107,14 +115,18 @@ fn wait_for_token_file(database: &Path) {
 #[tokio::test(flavor = "multi_thread")]
 async fn an_admin_write_while_the_server_runs_is_executed_by_the_store_connection() {
     let served = serve("admin_channel_store_runs_it").await;
-    let hide = command(&[
-        "operatory-hide",
-        "--db",
-        text(&served.path),
-        "--operatory-name",
-        "Old Room",
-    ]);
-    let message = run_in_background(hide, "").await.unwrap();
+    let message = run_in_background(
+        &[
+            "operatory-hide",
+            "--db",
+            text(&served.path),
+            "--operatory-name",
+            "Old Room",
+        ],
+        "",
+    )
+    .await
+    .unwrap();
     assert!(message.ends_with("hidden after today"), "{message}");
     let written_by_store: i64 = served
         .store
@@ -138,14 +150,18 @@ async fn admin_refuses_to_open_the_database_while_another_holder_has_the_lock_an
  {
     let path = office_file("admin_channel_unreachable");
     let _server = ServerLock::acquire(&path).unwrap();
-    let hide = command(&[
-        "operatory-hide",
-        "--db",
-        text(&path),
-        "--operatory-name",
-        "Old Room",
-    ]);
-    let failure = run_in_background(hide, "").await.unwrap_err();
+    let failure = run_in_background(
+        &[
+            "operatory-hide",
+            "--db",
+            text(&path),
+            "--operatory-name",
+            "Old Room",
+        ],
+        "",
+    )
+    .await
+    .unwrap_err();
     assert!(failure.to_string().starts_with(REACH_FAILURE), "{failure}");
     assert_eq!(stored_flag(&path, OLD_ROOM_TERMINATED), 0);
 }
@@ -155,7 +171,7 @@ async fn the_channel_refuses_a_missing_or_wrong_token_with_401_and_runs_nothing(
     let served = serve("admin_channel_token").await;
     let (port, token) = token_in(&served.path);
     let body = serde_json::json!({
-        "arguments": command(&["operatory-hide", "--db", text(&served.path), "--operatory-name", "Old Room"]).to_arguments(),
+        "arguments": ["operatory-hide", "--db", text(&served.path), "--operatory-name", "Old Room"],
         "password": "",
     })
     .to_string();
@@ -229,7 +245,7 @@ async fn the_channel_refuses_a_request_with_a_stray_field_and_runs_nothing() {
     let served = serve("admin_channel_stray").await;
     let (port, token) = token_in(&served.path);
     let body = serde_json::json!({
-        "arguments": command(&["operatory-hide", "--db", text(&served.path), "--operatory-name", "Old Room"]).to_arguments(),
+        "arguments": ["operatory-hide", "--db", text(&served.path), "--operatory-name", "Old Room"],
         "password": "",
         "dry_run": true,
     })
@@ -272,14 +288,18 @@ async fn a_deactivation_sent_through_the_channel_closes_that_users_sessions_only
     served
         .sessions
         .open("owner-token".into(), "owner-session".into(), owner.clone());
-    let deactivate = command(&[
-        "deactivate-user",
-        "--db",
-        text(&served.path),
-        "--login",
-        "front",
-    ]);
-    let message = run_in_background(deactivate, "").await.unwrap();
+    let message = run_in_background(
+        &[
+            "deactivate-user",
+            "--db",
+            text(&served.path),
+            "--login",
+            "front",
+        ],
+        "",
+    )
+    .await
+    .unwrap();
     assert_eq!(message, "deactivated front");
     assert_eq!(served.sessions.user_for("front-token"), None);
     assert_eq!(served.sessions.user_for("owner-token"), Some(owner));
@@ -422,7 +442,6 @@ fn every_write_command_survives_the_trip_through_its_arguments() {
     for words in commands {
         let original = command(&words);
         assert!(original.is_write());
-        assert_eq!(admin::parse(original.to_arguments()), Ok(original));
     }
 }
 
@@ -505,10 +524,16 @@ fn request_a_stale_file_sends_to_a_stranger(name: &str, words: &[&str]) -> Strin
     .unwrap();
     let mut words = words.to_vec();
     words.extend(["--db", text(&path)]);
-    let reset = command(&words);
+    let argv = words_vec(&words);
+    let reset = admin::parse(argv.iter().cloned()).unwrap();
     let (finished, outcome) = std::sync::mpsc::channel();
     thread::spawn(move || {
-        let _ = finished.send(admin::run(&reset, "a-new-password", Clock::System));
+        let _ = finished.send(admin::run_with_arguments(
+            &reset,
+            &argv,
+            "a-new-password",
+            Clock::System,
+        ));
     });
     listener.set_nonblocking(true).unwrap();
     let deadline = Instant::now() + WAIT_LIMIT;

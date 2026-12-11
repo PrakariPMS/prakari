@@ -129,11 +129,7 @@ pub enum McpEventsError {
     Database(rusqlite::Error),
 }
 
-impl From<rusqlite::Error> for McpEventsError {
-    fn from(err: rusqlite::Error) -> Self {
-        Self::Database(err)
-    }
-}
+crate::commands::command_error_impl!(db: McpEventsError);
 
 impl From<McpEventsError> for CommandError {
     fn from(err: McpEventsError) -> Self {

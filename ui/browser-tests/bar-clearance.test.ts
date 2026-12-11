@@ -600,9 +600,9 @@ async function readDocumentScroll(): Promise<DocumentScroll> {
 }
 
 async function clickAt(x: number, y: number): Promise<void> {
-  await page.run(['mouse', 'move', String(Math.round(x)), String(Math.round(y))]);
-  await page.run(['mouse', 'down', 'left']);
-  await page.run(['mouse', 'up', 'left']);
+  await page.mouseMove(x, y, 1);
+  await page.mouseDown('left');
+  await page.mouseUp('left');
 }
 
 async function assertBookingStartedFor(patientId: string): Promise<void> {

@@ -7,16 +7,17 @@ use api::app::{AppState, Mode, router};
 use api::store::Store;
 use api::test_peer::PeerOverride;
 use axum::Router;
-use axum::body::{Body, to_bytes};
+use axum::body::Body;
 use axum::extract::ConnectInfo;
-use axum::http::{HeaderMap, Method, Request, StatusCode, header};
+use axum::http::{Method, Request, StatusCode, header};
 use chrono::DateTime;
 use prakari::commands::CommandRequest;
 use prakari::db::{Clock, Db};
 use prakari::demo;
 use prakari::documents::{DocumentKind, NewDocument, register_document};
-use serde_json::{Value, json};
-use tower::ServiceExt;
+use serde_json::json;
+
+use crate::common::{self, Reply, get as get_request, json_request, sign_in};
 
 const PDF_BYTES: &[u8] = b"%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF\n";
 const HTML_BYTES: &[u8] = b"<!doctype html><html><body><script>alert(1)</script></body></html>";
@@ -59,22 +60,6 @@ impl ShareDir {
 impl Drop for ShareDir {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.root);
-    }
-}
-
-struct Reply {
-    status: StatusCode,
-    headers: HeaderMap,
-    bytes: Vec<u8>,
-}
-
-impl Reply {
-    fn json(&self) -> Value {
-        serde_json::from_slice(&self.bytes).unwrap()
-    }
-
-    fn header(&self, name: header::HeaderName) -> Option<&str> {
-        self.headers.get(name).and_then(|value| value.to_str().ok())
     }
 }
 
@@ -159,64 +144,8 @@ impl Harness {
     }
 
     async fn send(&self, request: Request<Body>) -> Reply {
-        let response = self.app.clone().oneshot(request).await.unwrap();
-        let status = response.status();
-        let headers = response.headers().clone();
-        let bytes = to_bytes(response.into_body(), usize::MAX)
-            .await
-            .unwrap()
-            .to_vec();
-        Reply {
-            status,
-            headers,
-            bytes,
-        }
+        common::send(&self.app, request).await
     }
-}
-
-async fn sign_in(app: &Router, user_id: &str) -> String {
-    let response = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method(Method::POST)
-                .uri("/api/session")
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(json!({ "user_id": user_id }).to_string()))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-    response
-        .headers()
-        .get(header::SET_COOKIE)
-        .unwrap()
-        .to_str()
-        .unwrap()
-        .split(';')
-        .next()
-        .unwrap()
-        .to_string()
-}
-
-fn json_request(method: Method, uri: &str, cookie: Option<&str>, body: Value) -> Request<Body> {
-    let mut builder = Request::builder()
-        .method(method)
-        .uri(uri)
-        .header(header::CONTENT_TYPE, "application/json");
-    if let Some(cookie) = cookie {
-        builder = builder.header(header::COOKIE, cookie);
-    }
-    builder.body(Body::from(body.to_string())).unwrap()
-}
-
-fn get_request(uri: &str, cookie: Option<&str>) -> Request<Body> {
-    let mut builder = Request::builder().method(Method::GET).uri(uri);
-    if let Some(cookie) = cookie {
-        builder = builder.header(header::COOKIE, cookie);
-    }
-    builder.body(Body::empty()).unwrap()
 }
 
 fn assert_refusal(reply: &Reply, code: &str, message: &str) {
@@ -726,7 +655,7 @@ async fn signed_form_file_enforces_security_headers_inline_allowlist_and_non_for
         ))
         .await;
     assert_eq!(inline_pdf.status, StatusCode::OK);
-    assert_eq!(inline_pdf.bytes, PDF_BYTES);
+    assert_eq!(inline_pdf.body, PDF_BYTES);
     assert_eq!(
         inline_pdf.header(header::CONTENT_TYPE),
         Some("application/pdf")
@@ -755,7 +684,7 @@ async fn signed_form_file_enforces_security_headers_inline_allowlist_and_non_for
         ))
         .await;
     assert_eq!(html_download.status, StatusCode::OK);
-    assert_eq!(html_download.bytes, HTML_BYTES);
+    assert_eq!(html_download.body, HTML_BYTES);
     assert_eq!(
         html_download.header(header::CONTENT_TYPE),
         Some("application/octet-stream")

@@ -13,6 +13,7 @@ use crate::perio::exam_lifecycle::ExamState;
 use crate::permissions::Permission;
 use crate::visit_state::AppointmentStatus;
 
+use super::common::basis_points_cell;
 use super::model::{
     AppliedFilter, Cell, Column, ColumnKind, DefaultPeriod, Definition, Filter, Period, Report,
     ReportDef, ReportError, ReportGroup, ReportRequest, Row,
@@ -20,7 +21,6 @@ use super::model::{
 
 const NAME: &str = "clinical_quality";
 const DRILL_PREFIX: &str = "metric:";
-const RATE_SCALE: i128 = 10_000;
 const ADULT_AGE: i32 = 18;
 const PERIO_LOOKBACK_MONTHS: u32 = 12;
 const DEEP_POCKET_MM: i64 = 5;
@@ -85,28 +85,18 @@ struct PeriodExam {
     adult_as_of_period_end: bool,
 }
 
-fn column(key: &str, label: &str, kind: ColumnKind, basis: Option<&str>, phi: bool) -> Column {
-    Column {
-        key: key.to_string(),
-        label: label.to_string(),
-        kind,
-        basis: basis.map(str::to_string),
-        phi,
-    }
-}
-
 fn summary_columns() -> Vec<Column> {
     vec![
-        column("measure", "Measure", ColumnKind::Text, None, false),
-        column(
+        Column::new("measure", "Measure", ColumnKind::Text, None, false),
+        Column::new(
             "value",
             "Value",
             ColumnKind::Percent,
             Some("numerator divided by denominator"),
             false,
         ),
-        column("numerator", "Numerator", ColumnKind::Count, None, false),
-        column("denominator", "Denominator", ColumnKind::Count, None, false),
+        Column::new("numerator", "Numerator", ColumnKind::Count, None, false),
+        Column::new("denominator", "Denominator", ColumnKind::Count, None, false),
     ]
 }
 
@@ -143,16 +133,6 @@ fn age_years_on(birth_date: NaiveDate, on: NaiveDate) -> i32 {
         age -= 1;
     }
     age
-}
-
-fn rate_basis_points(numerator: i64, denominator: i64) -> Cell {
-    if denominator <= 0 {
-        return Cell::Empty;
-    }
-    Cell::Number(
-        ((i128::from(numerator) * RATE_SCALE + i128::from(denominator) / 2)
-            / i128::from(denominator)) as i64,
-    )
 }
 
 fn validate_provider(db: &Db, provider_id: &str) -> Result<String, ReportError> {
@@ -434,7 +414,7 @@ fn summary_report(
             key: DrillMetric::AdultPerioCoverage.key().to_string(),
             cells: vec![
                 Cell::Text("Adult perio charting coverage (12 mo)".to_string()),
-                rate_basis_points(covered_count, seen_total),
+                basis_points_cell(covered_count, seen_total),
                 Cell::Number(covered_count),
                 Cell::Number(seen_total),
             ],
@@ -448,7 +428,7 @@ fn summary_report(
             key: "perio_bop_rate".to_string(),
             cells: vec![
                 Cell::Text("Bleeding on probing (BOP) sites".to_string()),
-                rate_basis_points(bop_sites, total_sites),
+                basis_points_cell(bop_sites, total_sites),
                 Cell::Number(bop_sites),
                 Cell::Number(total_sites),
             ],
@@ -459,7 +439,7 @@ fn summary_report(
             key: DrillMetric::PerioDeepPockets.key().to_string(),
             cells: vec![
                 Cell::Text("Adults with >=5 mm pockets".to_string()),
-                rate_basis_points(deep_pocket_patients, adult_exams_patients),
+                basis_points_cell(deep_pocket_patients, adult_exams_patients),
                 Cell::Number(deep_pocket_patients),
                 Cell::Number(adult_exams_patients),
             ],
@@ -473,7 +453,7 @@ fn summary_report(
             key: "perio_staged_share".to_string(),
             cells: vec![
                 Cell::Text("Exams with AAP stage & grade".to_string()),
-                rate_basis_points(staged_exams, total_exams),
+                basis_points_cell(staged_exams, total_exams),
                 Cell::Number(staged_exams),
                 Cell::Number(total_exams),
             ],
@@ -548,16 +528,16 @@ fn drill_coverage_gap(
         office_id: request.office_id.clone(),
         filters,
         columns: vec![
-            column("patient", "Patient", ColumnKind::Text, None, true),
-            column("last_visit", "Last visit", ColumnKind::Date, None, false),
-            column(
+            Column::new("patient", "Patient", ColumnKind::Text, None, true),
+            Column::new("last_visit", "Last visit", ColumnKind::Date, None, false),
+            Column::new(
                 "last_perio_exam",
                 "Last perio exam",
                 ColumnKind::Date,
                 None,
                 false,
             ),
-            column("age", "Age", ColumnKind::Count, None, false),
+            Column::new("age", "Age", ColumnKind::Count, None, false),
         ],
         rows,
         totals: None,
@@ -621,17 +601,17 @@ fn drill_deep_pockets(
         office_id: request.office_id.clone(),
         filters,
         columns: vec![
-            column("patient", "Patient", ColumnKind::Text, None, true),
-            column("exam_on", "Exam", ColumnKind::Date, None, false),
-            column(
+            Column::new("patient", "Patient", ColumnKind::Text, None, true),
+            Column::new("exam_on", "Exam", ColumnKind::Date, None, false),
+            Column::new(
                 "max_depth_mm",
                 "Max pocket (mm)",
                 ColumnKind::Count,
                 None,
                 false,
             ),
-            column("bop_sites", "BOP sites", ColumnKind::Count, None, false),
-            column("stage", "Stage & grade", ColumnKind::Text, None, false),
+            Column::new("bop_sites", "BOP sites", ColumnKind::Count, None, false),
+            Column::new("stage", "Stage & grade", ColumnKind::Text, None, false),
         ],
         rows,
         totals: None,

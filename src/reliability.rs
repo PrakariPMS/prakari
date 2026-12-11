@@ -5,6 +5,7 @@ use chrono::{DateTime, Datelike, Duration, Months, NaiveDate, NaiveDateTime};
 use chrono_tz::Tz;
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
+use ts_rs::TS;
 
 use crate::availability;
 use crate::commands::{self, CommandError, CommandRequest, ReadTarget, Reader};
@@ -64,30 +65,7 @@ impl fmt::Display for ReliabilityError {
     }
 }
 
-impl From<rusqlite::Error> for ReliabilityError {
-    fn from(err: rusqlite::Error) -> Self {
-        ReliabilityError::Database(err)
-    }
-}
-
-impl From<ZoneError> for ReliabilityError {
-    fn from(err: ZoneError) -> Self {
-        match err {
-            ZoneError::Database(db) => ReliabilityError::Database(db),
-            other => ReliabilityError::Zone(other),
-        }
-    }
-}
-
-impl From<ReliabilityError> for CommandError {
-    fn from(err: ReliabilityError) -> Self {
-        match err {
-            ReliabilityError::Database(db) => CommandError::Database(db),
-            ReliabilityError::Zone(zone) => CommandError::Zone(zone),
-            other => CommandError::Reliability(other),
-        }
-    }
-}
+crate::commands::command_error_impl!(ReliabilityError => Reliability, zone: zone, into: [Zone]);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -170,8 +148,9 @@ impl Default for ReliabilityPolicy {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
+#[ts(rename = "ReliabilityIncidentKindPayload")]
 pub enum ReliabilityIncidentKind {
     NoShow,
     LateCancel,

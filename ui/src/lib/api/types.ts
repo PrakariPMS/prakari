@@ -338,12 +338,6 @@ export type OpeningPayload = { resource: ResourcePayload, starts_local: string, 
 
 export type ZoneWarningPayload = { resource_kind: string, resource_id: string, };
 
-export type MissingReasonPayload = "extracted" | "congenital" | "exfoliated" | "periodontal" | "caries" | "trauma" | "unknown" | "other";
-
-export type MaterialPayload = "amalgam" | "composite" | "gold" | "porcelain_ceramic" | "porcelain_fused_to_metal" | "glass_ionomer" | "temporary" | "unknown";
-
-export type AlloyGradePayload = "high_noble" | "noble" | "base";
-
 export type FindingTypePayload = "existing_restoration" | "existing_sealant" | "existing_crown" | "existing_veneer" | "existing_root_canal" | "existing_post_core" | "existing_implant" | "existing_bridge_retainer" | "existing_pontic" | "existing_other" | "existing_denture_full" | "existing_denture_partial" | "caries" | "defective_restoration" | "fracture" | "impacted" | "unerupted" | "periapical_lesion" | "condition_other" | "missing" | "present";
 
 export type EntryIdPayload = { "kind": "finding", id: string, } | { "kind": "procedure", id: string, } | { "kind": "plan_item", id: string, };
@@ -354,9 +348,9 @@ export type LayerKindPayload = "restoration" | "sealant" | "crown" | "veneer" | 
 
 export type LayerSubjectPayload = { "kind": "procedure_code", code: string, description: string, } | { "kind": "finding_type", finding_type: FindingTypePayload, };
 
-export type LayerPayload = { kind: LayerKindPayload, legend: LegendPayload, material: MaterialPayload | null, alloy: AlloyGradePayload | null, label: string | null, source: EntryIdPayload, visit: number | null, subject: LayerSubjectPayload | null, referred: boolean, };
+export type LayerPayload = { kind: LayerKindPayload, legend: LegendPayload, material: Material | null, alloy: AlloyGrade | null, label: string | null, source: EntryIdPayload, visit: number | null, subject: LayerSubjectPayload | null, referred: boolean, };
 
-export type PresencePayload = { "kind": "erupted" } | { "kind": "unerupted", impacted: boolean, } | { "kind": "missing", reason: MissingReasonPayload | null, } | { "kind": "implant" } | { "kind": "pontic" };
+export type PresencePayload = { "kind": "erupted" } | { "kind": "unerupted", impacted: boolean, } | { "kind": "missing", reason: MissingReason | null, } | { "kind": "implant" } | { "kind": "pontic" };
 
 export type SurfacesPayload = { mesial: Array<LayerPayload>, occlusal_incisal: Array<LayerPayload>, distal: Array<LayerPayload>, buccal_facial: Array<LayerPayload>, lingual: Array<LayerPayload>, };
 
@@ -422,9 +416,7 @@ export type ChartNotePayload = { id: string, body: string, revision_event_id: st
 
 export type PlanVersionPayload = { version_id: string | null, };
 
-export type PerioSitePayload = "DB" | "B" | "MB" | "DL" | "L" | "ML";
-
-export type PerioSiteReadingPayload = { tooth: number, site: PerioSitePayload, depth_mm: number | null, under_threshold: boolean, bleeding: boolean, suppuration: boolean, recession_mm: number | null, cal_mm: number | null, cal_inconsistent: boolean, furcation: number | null, mgj_mm: number | null, mucogingival_defect: boolean, plaque: boolean, calculus: boolean, depth_provenance: ValueOriginPayload, recession_provenance: ValueOriginPayload, bleeding_provenance: ValueOriginPayload, author_event_id: string | null, undoable_by_reader: boolean, undo_command_id: string | null, undo_refusal: string | null, };
+export type PerioSiteReadingPayload = { tooth: number, site: PerioSite, depth_mm: number | null, under_threshold: boolean, bleeding: boolean, suppuration: boolean, recession_mm: number | null, cal_mm: number | null, cal_inconsistent: boolean, furcation: number | null, mgj_mm: number | null, mucogingival_defect: boolean, plaque: boolean, calculus: boolean, depth_provenance: ValueOriginPayload, recession_provenance: ValueOriginPayload, bleeding_provenance: ValueOriginPayload, author_event_id: string | null, undoable_by_reader: boolean, undo_command_id: string | null, undo_refusal: string | null, };
 
 export type PerioSurfaceObservationPayload = { facial_max_recession_mm: number | null, lingual_max_recession_mm: number | null, scope: string, };
 
@@ -446,15 +438,15 @@ export type PerioExportRecessionStatePayload = "measured" | "unavailable" | "car
 
 export type PerioExportCalStatePayload = "measured" | "unavailable" | "inconsistent";
 
-export type PerioExportSitePayload = { tooth: number, site: PerioSitePayload, depth_mm: number | null, depth_state: PerioExportDepthStatePayload, recession_mm: number | null, recession_state: PerioExportRecessionStatePayload, cal_mm: number | null, cal_state: PerioExportCalStatePayload, bleeding: boolean, suppuration: boolean, mgj_mm: number | null, mucogingival_defect: boolean, plaque: boolean, calculus: boolean, };
+export type PerioExportSitePayload = { tooth: number, site: PerioSite, depth_mm: number | null, depth_state: PerioExportDepthStatePayload, recession_mm: number | null, recession_state: PerioExportRecessionStatePayload, cal_mm: number | null, cal_state: PerioExportCalStatePayload, bleeding: boolean, suppuration: boolean, mgj_mm: number | null, mucogingival_defect: boolean, plaque: boolean, calculus: boolean, };
 
 export type PerioExportSurfaceObservationPayload = { tooth: number, facial_max_recession_mm: number | null, lingual_max_recession_mm: number | null, scope: string, };
 
 export type PerioExamExportPayload = { exam_id: string, exam_on: string, patient_id: string, margin_convention: string, cal_formula: string, sites: Array<PerioExportSitePayload>, surface_observations: Array<PerioExportSurfaceObservationPayload>, };
 
-export type WorstAttachmentPayload = { cal_mm: number, tooth: number, site: PerioSitePayload, };
+export type WorstAttachmentPayload = { cal_mm: number, tooth: number, site: PerioSite, };
 
-export type LostToothPayload = { tooth: number, reason: MissingReasonPayload | null, finding_id: string | null, procedure_id: string | null, };
+export type LostToothPayload = { tooth: number, reason: MissingReason | null, finding_id: string | null, procedure_id: string | null, };
 
 export type ToothLossPayload = { periodontal: Array<LostToothPayload>, cause_not_recorded: Array<LostToothPayload>, not_counted: Array<LostToothPayload>, };
 
@@ -472,7 +464,7 @@ export type PerioComparedExamPayload = { exam_id: string, exam_on: string, };
 
 export type PerioComparisonCountsPayload = { sites_eligible: number, compared: number, deeper: number, shallower: number, unchanged: number, };
 
-export type PerioComparedSitePayload = { tooth: number, site: PerioSitePayload, depth_mm: number | null, depth_state: PerioDepthStatePayload, previous_depth_mm: number | null, previous_depth_state: PerioDepthStatePayload, change_mm: number | null, cal_mm: number | null, previous_cal_mm: number | null, cal_change_mm: number | null, };
+export type PerioComparedSitePayload = { tooth: number, site: PerioSite, depth_mm: number | null, depth_state: PerioDepthStatePayload, previous_depth_mm: number | null, previous_depth_state: PerioDepthStatePayload, change_mm: number | null, cal_mm: number | null, previous_cal_mm: number | null, cal_change_mm: number | null, };
 
 export type PerioComparedToothPayload = { tooth: number, compared: number, mean_change_tenths: number | null, };
 
@@ -482,7 +474,7 @@ export type ChartEntryStreamPayload = "procedure" | "finding";
 
 export type ChartEntryActionPayload = "completed" | "recorded" | "revised" | "resolved" | "cause_revised" | "entered_in_error";
 
-export type ChartEntryPayload = { id: string, stream: ChartEntryStreamPayload, command_id: string, tooth: string | null, surfaces: string | null, region_kind: string | null, region: string | null, kind: string, material: MaterialPayload | null, label: string, status: string, date: string, provider: string | null, position: number, undoable_by_reader: boolean, undo_command_id: string | null, allowed_actions: Array<ChartEntryActionPayload>, enter_in_error_refusal: string | null, };
+export type ChartEntryPayload = { id: string, stream: ChartEntryStreamPayload, command_id: string, tooth: string | null, surfaces: string | null, region_kind: string | null, region: string | null, kind: string, material: Material | null, label: string, status: string, date: string, provider: string | null, position: number, undoable_by_reader: boolean, undo_command_id: string | null, allowed_actions: Array<ChartEntryActionPayload>, enter_in_error_refusal: string | null, };
 
 export type ChartStopPayload = { date: string, pinned: boolean, };
 
@@ -492,7 +484,7 @@ export type ProcedureCodePayload = { id: string, code: string, label: string, tr
 
 export type ProcedureCodeCatalogPayload = { code_edition: string, codes: Array<ProcedureCodePayload>, };
 
-export type OpenPlannedItemPayload = { plan_item_id: string, procedure_code_id: string, label: string, phase: number, material: MaterialPayload | null, alloy: AlloyGradePayload | null, target: AnatomicalTargetPayload, };
+export type OpenPlannedItemPayload = { plan_item_id: string, procedure_code_id: string, label: string, phase: number, material: Material | null, alloy: AlloyGrade | null, target: AnatomicalTargetPayload, };
 
 export type Material = "amalgam" | "composite" | "gold" | "porcelain_ceramic" | "porcelain_fused_to_metal" | "glass_ionomer" | "temporary" | "unknown";
 
@@ -538,7 +530,7 @@ export type CodeAnatomyWarningPayload = { "kind": "target_not_for_treatment_area
 
 export type ChartCommandWarning = { "kind": "code_anatomy", item_index: number | null, warning: CodeAnatomyWarningPayload, } | { "kind": "retired_code", item_index: number, retired_in: number, replacement_code_ids: Array<string>, } | { "kind": "clinical", message: string, };
 
-export type PerioWrittenPayload = { tooth: number, site: PerioSitePayload, depth_mm: number | null, under_threshold: boolean, bleeding: boolean | null, suppuration: boolean | null, recession_mm: number | null, };
+export type PerioWrittenPayload = { tooth: number, site: PerioSite, depth_mm: number | null, under_threshold: boolean, bleeding: boolean | null, suppuration: boolean | null, recession_mm: number | null, };
 
 export type ChartCommandRequest = { idempotency_key: string, commands: Array<CoreCommandPayload>, };
 
@@ -806,7 +798,7 @@ export type SummaryMoneyPayload = { balance_cents: number, patient_due_cents: nu
 
 export type SummaryRecallPayload = { last_trigger_date: string, due_date: string | null, };
 
-export type SummaryWorstSitePayload = { tooth: number, site: PerioSitePayload, };
+export type SummaryWorstSitePayload = { tooth: number, site: PerioSite, };
 
 export type PerioCoveragePayload = "complete" | "partial";
 
@@ -1062,15 +1054,15 @@ export type SrpDecisionOutcomePayload = { decision_id: string, plan_item_id: str
 
 export type PerioMaintenanceStatusPayload = { active_perio: boolean, recommended_code: string | null, latest_srp_on: string | null, maintenance_payable_on: string | null, wait_weeks: number, recall_default_months: number, };
 
-export type PerioSiteConflictPayload = { error: string, message: string, tooth: number, site: PerioSitePayload, committed_depth_mm: number | null, attempted_depth_mm: number | null, current_revision: number, };
+export type PerioSiteConflictPayload = { error: string, message: string, tooth: number, site: PerioSite, committed_depth_mm: number | null, attempted_depth_mm: number | null, current_revision: number, };
 
-export type PerioSnapshotSitePayload = { tooth: number, site: PerioSitePayload, depth_mm: number | null, under_threshold: boolean, bleeding: boolean, suppuration: boolean, recession_mm: number | null, cal_mm: number | null, furcation: number | null, mgj_mm: number | null, mucogingival_defect: boolean, plaque: boolean, calculus: boolean, };
+export type PerioSnapshotSitePayload = { tooth: number, site: PerioSite, depth_mm: number | null, under_threshold: boolean, bleeding: boolean, suppuration: boolean, recession_mm: number | null, cal_mm: number | null, furcation: number | null, mgj_mm: number | null, mucogingival_defect: boolean, plaque: boolean, calculus: boolean, };
 
 export type PerioSnapshotToothPayload = { tooth: number, mobility: number | null, facial_max_recession_mm: number | null, lingual_max_recession_mm: number | null, };
 
 export type PerioExamSnapshotPayload = { status: string, recorded_at: string, finished_at: string | null, stage: number | null, grade: string | null, bone_loss_pct: number | null, sites: Array<PerioSnapshotSitePayload>, teeth: Array<PerioSnapshotToothPayload>, };
 
-export type PerioRevisionChangePayload = { tooth: number, site: PerioSitePayload | null, field: string, before: string | null, after: string | null, };
+export type PerioRevisionChangePayload = { tooth: number, site: PerioSite | null, field: string, before: string | null, after: string | null, };
 
 export type PerioRevisionRecordPayload = { event_id: string, recorded_at: string, actor_user_id: string, actor_name: string, reason: string, changes: Array<PerioRevisionChangePayload>, };
 

@@ -72,20 +72,7 @@ pub enum RecallTypeError {
     Database(rusqlite::Error),
 }
 
-impl From<rusqlite::Error> for RecallTypeError {
-    fn from(failure: rusqlite::Error) -> Self {
-        RecallTypeError::Database(failure)
-    }
-}
-
-impl From<RecallTypeError> for CommandError {
-    fn from(failure: RecallTypeError) -> Self {
-        match failure {
-            RecallTypeError::Database(inner) => CommandError::Database(inner),
-            other => CommandError::RecallType(other),
-        }
-    }
-}
+crate::commands::command_error_impl!(RecallTypeError => RecallType);
 
 struct ChartScope {
     patient_id: String,

@@ -1,75 +1,16 @@
 use api::app::{AppState, Mode, router};
 use api::startup;
 use axum::Router;
-use axum::body::{Body, to_bytes};
-use axum::http::{Method, Request, StatusCode, header};
+use axum::http::StatusCode;
 use prakari::demo::{DEMO_BILLING_USER_ID, DEMO_OFFICE_ID, DEMO_STOCK_FRONT_DESK_USER_ID};
 use serde_json::{Value, json};
-use tower::ServiceExt;
+
+use crate::common::{get, post_json as post, send, sign_in};
 
 const HYGIENIST_USER_ID: &str = "01JD0000000000000000000017";
 
-struct Reply {
-    status: StatusCode,
-    body: Vec<u8>,
-}
-
-impl Reply {
-    fn json(&self) -> Value {
-        serde_json::from_slice(&self.body).unwrap()
-    }
-}
-
-async fn send(app: &Router, request: Request<Body>) -> (Reply, Option<String>) {
-    let response = app.clone().oneshot(request).await.unwrap();
-    let status = response.status();
-    let set_cookie = response.headers().get(header::SET_COOKIE).map(|value| {
-        value
-            .to_str()
-            .unwrap()
-            .split(';')
-            .next()
-            .unwrap()
-            .to_string()
-    });
-    let body = to_bytes(response.into_body(), usize::MAX)
-        .await
-        .unwrap()
-        .to_vec();
-    (Reply { status, body }, set_cookie)
-}
-
-fn get(path: &str, cookie: Option<&str>) -> Request<Body> {
-    let mut builder = Request::builder().method(Method::GET).uri(path);
-    if let Some(cookie) = cookie {
-        builder = builder.header(header::COOKIE, cookie);
-    }
-    builder.body(Body::empty()).unwrap()
-}
-
-fn post(path: &str, cookie: Option<&str>, body: Value) -> Request<Body> {
-    let mut builder = Request::builder()
-        .method(Method::POST)
-        .uri(path)
-        .header(header::CONTENT_TYPE, "application/json");
-    if let Some(cookie) = cookie {
-        builder = builder.header(header::COOKIE, cookie);
-    }
-    builder.body(Body::from(body.to_string())).unwrap()
-}
-
-async fn sign_in(app: &Router, user_id: &str) -> String {
-    let (reply, cookie) = send(
-        app,
-        post("/api/session", None, json!({ "user_id": user_id })),
-    )
-    .await;
-    assert_eq!(reply.status, StatusCode::OK, "{}", reply.json());
-    cookie.unwrap()
-}
-
 async fn register_patient(app: &Router, front_desk: &str, last_name: &str) -> (String, String) {
-    let (reply, _) = send(
+    let reply = send(
         app,
         post(
             "/api/patients",
@@ -110,7 +51,7 @@ async fn app_and_chart(tag: &str) -> (Router, String, String, String, String) {
 async fn perio_readings_and_revision_round_trip_mgj_and_mucogingival_defect_and_refuse_out_of_range()
  {
     let (app, chart_id, _, hygienist, _) = app_and_chart("MgjTest").await;
-    let (post_reply, _) = send(
+    let post_reply = send(
         &app,
         post(
             &format!("/api/charts/{chart_id}/commands"),
@@ -140,7 +81,7 @@ async fn perio_readings_and_revision_round_trip_mgj_and_mucogingival_defect_and_
     .await;
     assert_eq!(post_reply.status, StatusCode::OK, "{}", post_reply.json());
 
-    let (read_reply, _) = send(
+    let read_reply = send(
         &app,
         get(&format!("/api/charts/{chart_id}/perio"), Some(&hygienist)),
     )
@@ -157,7 +98,7 @@ async fn perio_readings_and_revision_round_trip_mgj_and_mucogingival_defect_and_
     assert_eq!(site["mgj_mm"], 2);
     assert_eq!(site["mucogingival_defect"], true);
 
-    let (bad_reply, _) = send(
+    let bad_reply = send(
         &app,
         post(
             &format!("/api/charts/{chart_id}/commands"),
@@ -186,7 +127,7 @@ async fn perio_readings_and_revision_round_trip_mgj_and_mucogingival_defect_and_
     assert_eq!(bad_reply.json()["error"], "mgj_out_of_range");
     assert_eq!(bad_reply.json()["message"], "Enter MGJ from 0 to 15 mm.");
 
-    let (rev_reply, _) = send(
+    let rev_reply = send(
         &app,
         post(
             &format!("/api/charts/{chart_id}/commands"),
@@ -212,7 +153,7 @@ async fn perio_readings_and_revision_round_trip_mgj_and_mucogingival_defect_and_
     .await;
     assert_eq!(rev_reply.status, StatusCode::OK, "{}", rev_reply.json());
 
-    let (after_reply, _) = send(
+    let after_reply = send(
         &app,
         get(&format!("/api/charts/{chart_id}/perio"), Some(&hygienist)),
     )
@@ -226,7 +167,7 @@ async fn perio_readings_and_revision_round_trip_mgj_and_mucogingival_defect_and_
 #[tokio::test]
 async fn perio_exam_export_route_preserves_zero_mm_versus_unavailable_and_enforces_chart_view() {
     let (app, chart_id, patient_id, hygienist, billing) = app_and_chart("ExportTest").await;
-    let (post_reply, _) = send(
+    let post_reply = send(
         &app,
         post(
             &format!("/api/charts/{chart_id}/commands"),
@@ -263,14 +204,14 @@ async fn perio_exam_export_route_preserves_zero_mm_versus_unavailable_and_enforc
     .await;
     assert_eq!(post_reply.status, StatusCode::OK, "{}", post_reply.json());
 
-    let (exam_reply, _) = send(
+    let exam_reply = send(
         &app,
         get(&format!("/api/charts/{chart_id}/perio"), Some(&hygienist)),
     )
     .await;
     let exam_id = exam_reply.json()["id"].as_str().unwrap().to_string();
 
-    let (denied_real, _) = send(
+    let denied_real = send(
         &app,
         get(
             &format!("/api/charts/{chart_id}/perio/exams/{exam_id}/export"),
@@ -278,7 +219,7 @@ async fn perio_exam_export_route_preserves_zero_mm_versus_unavailable_and_enforc
         ),
     )
     .await;
-    let (denied_unknown, _) = send(
+    let denied_unknown = send(
         &app,
         get(
             "/api/charts/no-such-chart/perio/exams/no-such-exam/export",
@@ -289,7 +230,7 @@ async fn perio_exam_export_route_preserves_zero_mm_versus_unavailable_and_enforc
     assert_eq!(denied_real.status, StatusCode::FORBIDDEN);
     assert_eq!(denied_unknown.status, StatusCode::FORBIDDEN);
 
-    let (export_reply, _) = send(
+    let export_reply = send(
         &app,
         get(
             &format!("/api/charts/{chart_id}/perio/exams/{exam_id}/export"),
@@ -334,7 +275,7 @@ async fn perio_exam_export_route_preserves_zero_mm_versus_unavailable_and_enforc
 async fn surface_recession_route_keeps_surface_scope_separate_from_sites_and_enforces_permissions()
 {
     let (app, chart_id, _, hygienist, billing) = app_and_chart("SurfaceRecTest").await;
-    let (post_reply, _) = send(
+    let post_reply = send(
         &app,
         post(
             &format!("/api/charts/{chart_id}/commands"),
@@ -359,14 +300,14 @@ async fn surface_recession_route_keeps_surface_scope_separate_from_sites_and_enf
     )
     .await;
     assert_eq!(post_reply.status, StatusCode::OK, "{}", post_reply.json());
-    let (exam_reply, _) = send(
+    let exam_reply = send(
         &app,
         get(&format!("/api/charts/{chart_id}/perio"), Some(&hygienist)),
     )
     .await;
     let exam_id = exam_reply.json()["id"].as_str().unwrap().to_string();
 
-    let (denied, _) = send(
+    let denied = send(
         &app,
         post(
             &format!("/api/charts/{chart_id}/perio/surface-recession"),
@@ -383,7 +324,7 @@ async fn surface_recession_route_keeps_surface_scope_separate_from_sites_and_enf
     .await;
     assert_eq!(denied.status, StatusCode::FORBIDDEN);
 
-    let (unknown_field, _) = send(
+    let unknown_field = send(
         &app,
         post(
             &format!("/api/charts/{chart_id}/perio/surface-recession"),
@@ -408,7 +349,7 @@ async fn surface_recession_route_keeps_surface_scope_separate_from_sites_and_enf
         "surface": "facial",
         "max_recession_mm": 2
     });
-    let (ok_reply, _) = send(
+    let ok_reply = send(
         &app,
         post(
             &format!("/api/charts/{chart_id}/perio/surface-recession"),
@@ -420,7 +361,7 @@ async fn surface_recession_route_keeps_surface_scope_separate_from_sites_and_enf
     assert_eq!(ok_reply.status, StatusCode::OK, "{}", ok_reply.json());
     assert_eq!(ok_reply.json()["exam_id"], exam_id);
 
-    let (replay_reply, _) = send(
+    let replay_reply = send(
         &app,
         post(
             &format!("/api/charts/{chart_id}/perio/surface-recession"),
@@ -432,7 +373,7 @@ async fn surface_recession_route_keeps_surface_scope_separate_from_sites_and_enf
     assert_eq!(replay_reply.status, StatusCode::OK);
     assert_eq!(replay_reply.json()["exam_id"], exam_id);
 
-    let (after_reply, _) = send(
+    let after_reply = send(
         &app,
         get(&format!("/api/charts/{chart_id}/perio"), Some(&hygienist)),
     )
@@ -459,7 +400,7 @@ async fn surface_recession_route_keeps_surface_scope_separate_from_sites_and_enf
         }])
     );
 
-    let (bad_rec, _) = send(
+    let bad_rec = send(
         &app,
         post(
             &format!("/api/charts/{chart_id}/perio/surface-recession"),

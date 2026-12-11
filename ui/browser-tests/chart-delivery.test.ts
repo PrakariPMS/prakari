@@ -125,7 +125,7 @@ test('a committed post with a failed reload keeps its toast and Undo and Ctrl-Z 
   await expect(page.getByTestId(`tooth-${tooth}`)).not.toContainText('MISS');
 });
 
-const ABORT_ENTRIES_ROUTE = ['network', 'route', '**/api/charts/*/entries*', '--abort'];
+const ABORT_ENTRIES_PATTERN = '**/api/charts/*/entries*';
 
 async function recordThenUndoWith(tooth: number, breakRule: () => Promise<void>): Promise<void> {
   await enter(tooth);
@@ -139,7 +139,7 @@ async function recordThenUndoWith(tooth: number, breakRule: () => Promise<void>)
 test('an aborted reload after a recorded entry shows the reload sentence and no code', async () => {
   const tooth = await prepare();
   const cursor = await page.fetchCursor();
-  await page.run(ABORT_ENTRIES_ROUTE);
+  await page.routeNetwork(ABORT_ENTRIES_PATTERN, { abort: true });
   try {
     await enter(tooth);
     await expect(page.getByTestId('chart-toast')).toHaveText(`Recorded: Missing #${tooth} · Ctrl+Z Undo`);
@@ -147,7 +147,7 @@ test('an aborted reload after a recorded entry shows the reload sentence and no 
     await expect(page.getByTestId('quick-line-error')).toHaveText(RELOAD_FAILED_SENTENCE);
     await expect(page.getByTestId('quick-line-error')).not.toContainText('request_failed');
   } finally {
-    await page.run(['network', 'unroute']);
+    await page.unrouteNetwork();
     await undoRecorded(cursor);
   }
   await oneEntryGone(tooth);
@@ -310,7 +310,7 @@ test('retyping after a failed reload and successful date jumps uses a fresh key 
   assert.equal((await entries()).filter((entry) => entry.tooth === String(tooth) && entry.status !== 'undone').length, 2);
 });
 
-const ABORT_COMMANDS_ROUTE = ['network', 'route', '**/api/charts/*/commands*', '--abort'];
+const ABORT_COMMANDS_PATTERN = '**/api/charts/*/commands*';
 
 async function stubCommands(status: number, error: string): Promise<void> {
   const respond = error === 'internal' ? internalError() : { status, body: { error, message: null } };
@@ -319,7 +319,7 @@ async function stubCommands(status: number, error: string): Promise<void> {
 
 async function clearStubs(): Promise<void> {
   await page.setFetchRules([]);
-  await page.run(['network', 'unroute']);
+  await page.unrouteNetwork();
 }
 
 type Failure = { code: string; apply: () => Promise<void>; send: string; undo: () => Promise<string> };
@@ -327,7 +327,7 @@ type Failure = { code: string; apply: () => Promise<void>; send: string; undo: (
 const FAILURES: Failure[] = [
   {
     code: 'request_failed',
-    apply: () => page.run(ABORT_COMMANDS_ROUTE).then(() => undefined),
+    apply: () => page.routeNetwork(ABORT_COMMANDS_PATTERN, { abort: true }),
     send: NO_ANSWER_SEND,
     undo: async () => `Could not reach Prakari, so the undo may not have gone through. Press ${await undoKey()} to try again.`,
   },

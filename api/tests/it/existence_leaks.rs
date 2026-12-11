@@ -4,10 +4,11 @@ use api::app::{AppState, Mode, router};
 use api::startup;
 use api::store::Store;
 use axum::Router;
-use axum::body::{Body, to_bytes};
-use axum::http::{Method, Request, StatusCode, header};
+use axum::body::Body;
+use axum::http::{Method, Request, StatusCode};
 use serde_json::{Value, json};
-use tower::ServiceExt;
+
+use crate::common::{self, Reply};
 
 const MISSING: &str = "01JD00000000000000000099ZZ";
 const MALFORMED: &str = "not-an-id";
@@ -1750,28 +1751,18 @@ fn every_route_taking_an_id_is_covered_or_exempt_with_a_reason() {
     );
 }
 
-struct Reply {
-    status: StatusCode,
-    body: Vec<u8>,
-}
-
 struct World {
     app: Router,
     store: Store,
 }
 
 fn request(method: &str, path: &str, cookie: Option<&str>, body: Option<Value>) -> Request<Body> {
-    let mut builder = Request::builder().method(method).uri(path);
-    if let Some(cookie) = cookie {
-        builder = builder.header(header::COOKIE, cookie);
-    }
-    match body {
-        Some(body) => builder
-            .header(header::CONTENT_TYPE, "application/json")
-            .body(Body::from(body.to_string()))
-            .unwrap(),
-        None => builder.body(Body::empty()).unwrap(),
-    }
+    common::request(
+        Method::from_bytes(method.as_bytes()).unwrap(),
+        path,
+        cookie,
+        body,
+    )
 }
 
 impl World {
@@ -1781,35 +1772,12 @@ impl World {
         World { app, store }
     }
 
-    async fn send(&self, request: Request<Body>) -> (Reply, Option<String>) {
-        let response = self.app.clone().oneshot(request).await.unwrap();
-        let status = response.status();
-        let cookie = response.headers().get(header::SET_COOKIE).map(|value| {
-            value
-                .to_str()
-                .unwrap()
-                .split(';')
-                .next()
-                .unwrap()
-                .to_string()
-        });
-        let body = to_bytes(response.into_body(), usize::MAX)
-            .await
-            .unwrap()
-            .to_vec();
-        (Reply { status, body }, cookie)
+    async fn send(&self, request: Request<Body>) -> Reply {
+        common::send(&self.app, request).await
     }
 
     async fn sign_in(&self, user_id: &str) -> String {
-        let request = request(
-            Method::POST.as_str(),
-            "/api/session",
-            None,
-            Some(json!({ "user_id": user_id })),
-        );
-        let (reply, cookie) = self.send(request).await;
-        assert_eq!(reply.status, StatusCode::OK);
-        cookie.unwrap()
+        common::sign_in(&self.app, user_id).await
     }
 
     async fn create_user(&self, number: u64, permissions: Vec<&'static str>) -> String {
@@ -2683,7 +2651,6 @@ impl Case {
         self.world
             .send(request(self.route.method, &path, Some(cookie), body))
             .await
-            .0
     }
 
     async fn denial(&mut self, cookie: &str, slot: &str, id: &str) -> Result<Denial, String> {
@@ -2838,7 +2805,7 @@ async fn appointment_undo_without_permissions_denies_real_unknown_and_malformed_
     let mut first_body = None;
     for event in [event_id.as_str(), MISSING, MALFORMED] {
         let before = world.row_counts().await;
-        let (reply, _) = world
+        let reply = world
             .send(request(
                 "POST",
                 &format!("/api/appointments/{appointment_id}/undo"),
@@ -2917,7 +2884,7 @@ async fn either_schedule_permission_reaches_undo_refusals_and_unknown_ids_are_no
                 "not_found",
             ),
         ] {
-            let (reply, _) = world
+            let reply = world
                 .send(request(
                     "POST",
                     &format!("/api/appointments/{appointment}/undo"),
@@ -2938,7 +2905,7 @@ async fn either_schedule_permission_reaches_undo_refusals_and_unknown_ids_are_no
         (MALFORMED, MALFORMED),
     ] {
         let before = world.row_counts().await;
-        let (reply, _) = world
+        let reply = world
             .send(request(
                 "POST",
                 &format!("/api/appointments/{appointment}/undo"),
@@ -3336,7 +3303,7 @@ impl World {
 
     async fn seed_post(&self, cookie: &str, chart_id: &str, key: &str, command: Value) -> String {
         let body = chart_commands(key, json!([command]));
-        let (reply, _) = self
+        let reply = self
             .send(request(
                 "POST",
                 &format!("/api/charts/{chart_id}/commands"),
@@ -3541,7 +3508,7 @@ async fn chart_command_denial(
     key: &str,
 ) -> Result<Denial, String> {
     let before = world.row_counts().await;
-    let (reply, _) = world
+    let reply = world
         .send(request(
             "POST",
             &format!("/api/charts/{chart_id}/commands"),
@@ -3743,8 +3710,8 @@ async fn a_coverage_of_another_patient_and_a_missing_coverage_answer_unknown_cov
             Some(verification_body(key)),
         ))
     };
-    let (foreign, _) = send(&coverage_b, "foreign").await;
-    let (missing, _) = send(MISSING, "missing").await;
+    let foreign = send(&coverage_b, "foreign").await;
+    let missing = send(MISSING, "missing").await;
     assert_eq!(foreign.status, StatusCode::NOT_FOUND);
     assert_eq!(missing.status, StatusCode::NOT_FOUND);
     assert_eq!(foreign.body, missing.body);

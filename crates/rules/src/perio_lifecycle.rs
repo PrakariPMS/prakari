@@ -133,30 +133,17 @@ pub mod exam_lifecycle {
         pub revision_stands: bool,
     }
 
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    pub enum ExamRefusal {
-        AbsentExam,
-        AlreadyRecorded,
-        ExamFinished,
-        AlreadyFinished,
-        EnteredInError,
-        LaterEventStillCounts,
-    }
-
-    impl core::fmt::Display for ExamRefusal {
-        fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-            formatter.write_str(match self {
-                Self::AbsentExam => "no perio exam",
-                Self::AlreadyRecorded => "already recorded",
-                Self::ExamFinished => "exam finished",
-                Self::AlreadyFinished => "already finished",
-                Self::EnteredInError => "entered in error",
-                Self::LaterEventStillCounts => "a later event still counts",
-            })
+    closed_enum! {
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub enum ExamRefusal: error {
+            AbsentExam => "no perio exam",
+            AlreadyRecorded => "already recorded",
+            ExamFinished => "exam finished",
+            AlreadyFinished => "already finished",
+            EnteredInError => "entered in error",
+            LaterEventStillCounts => "a later event still counts",
         }
     }
-
-    impl core::error::Error for ExamRefusal {}
 
     pub fn transition(
         state: ExamState,
@@ -258,34 +245,22 @@ pub mod readings_lifecycle {
         }
     }
 
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    pub enum ReadingsEvent {
-        Add,
-        Undo,
-    }
-
-    impl ReadingsEvent {
-        pub const ALL: [ReadingsEvent; 2] = [ReadingsEvent::Add, ReadingsEvent::Undo];
-    }
-
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    pub enum ReadingsRefusal {
-        NotAdded,
-        AlreadyAdded,
-        AlreadyUndone,
-    }
-
-    impl core::fmt::Display for ReadingsRefusal {
-        fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-            formatter.write_str(match self {
-                Self::NotAdded => "readings not added",
-                Self::AlreadyAdded => "readings already added",
-                Self::AlreadyUndone => "readings already undone",
-            })
+    closed_enum! {
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub enum ReadingsEvent {
+            Add,
+            Undo,
         }
     }
 
-    impl core::error::Error for ReadingsRefusal {}
+    closed_enum! {
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub enum ReadingsRefusal: error {
+            NotAdded => "readings not added",
+            AlreadyAdded => "readings already added",
+            AlreadyUndone => "readings already undone",
+        }
+    }
 
     pub fn transition(
         state: ReadingsState,

@@ -1,8 +1,8 @@
 use axum::Json;
-use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, State};
 use axum::http::{HeaderName, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post, put};
 use prakari::commands::{CommandError, CommandRequest, Reader};
 use prakari::dates::parse_date;
 use prakari::reports::catalog::{self, CsvExport};
@@ -19,7 +19,8 @@ use serde::Deserialize;
 
 use super::ledger::money_failure;
 use super::{
-    ApiError, AppState, Authenticated, Params, ReportAuthenticated, payload_hash, refusal,
+    ApiError, ApiRoutes, AppState, Authenticated, Params, ReportAuthenticated, StrictJson,
+    payload_hash, refusal,
 };
 use crate::payload::{
     CreateSavedWorklistRequest, ExecuteWorklistBatchRequest, PreviewWorklistBatchRequest,
@@ -27,6 +28,37 @@ use crate::payload::{
     SetWorklistBatchPolicyRequest, UpdateSavedWorklistRequest, WorklistBatchPolicyPayload,
     WorklistBatchPreviewPayload, WorklistBatchResultPayload,
 };
+
+pub(super) fn routes() -> ApiRoutes {
+    ApiRoutes::new()
+        .route("/reports", get(read_reports_index))
+        .query_route("/reports/{name}", get(read_report))
+        .route(
+            "/worklists/saved",
+            get(read_saved_worklists).post(post_saved_worklist),
+        )
+        .route("/worklists/saved/{worklist_id}", put(put_saved_worklist))
+        .route(
+            "/worklists/saved/{worklist_id}/retire",
+            post(post_retire_saved_worklist),
+        )
+        .query_route(
+            "/worklists/saved/{worklist_id}/run",
+            get(read_saved_worklist_run),
+        )
+        .route(
+            "/worklists/batch/preview",
+            post(post_worklist_batch_preview),
+        )
+        .route(
+            "/worklists/batch/execute",
+            post(post_worklist_batch_execute),
+        )
+        .route(
+            "/practice/worklist-batch-policy",
+            get(read_worklist_batch_policy).put(put_worklist_batch_policy),
+        )
+}
 
 const EXPORT_ROW_COUNT_HEADER: HeaderName = HeaderName::from_static("x-export-row-count");
 
@@ -136,7 +168,7 @@ fn csv_response(export: CsvExport) -> Result<Response, ApiError> {
         .into_response())
 }
 
-pub(super) async fn read_reports_index(
+async fn read_reports_index(
     State(app): State<AppState>,
     caller: ReportAuthenticated,
 ) -> Result<Json<Vec<ReportIndexEntryPayload>>, ApiError> {
@@ -158,7 +190,7 @@ pub(super) async fn read_reports_index(
     Ok(Json(entries))
 }
 
-pub(super) async fn read_report(
+async fn read_report(
     State(app): State<AppState>,
     caller: ReportAuthenticated,
     Path(name): Path<String>,
@@ -274,35 +306,29 @@ fn saved_worklist_failure(failure: CommandError) -> ApiError {
     }
 }
 
-pub(super) async fn read_saved_worklists(
+async fn read_saved_worklists(
     State(app): State<AppState>,
     caller: Authenticated,
 ) -> Result<Json<Vec<SavedWorklistPayload>>, ApiError> {
     let items = app
-        .store
-        .call(move |db| {
-            let reader = Reader {
-                user_id: &caller.user_id,
-            };
-            saved_worklists::list_saved_worklists(db, &reader)
+        .run_read(caller, |db, reader| {
+            saved_worklists::list_saved_worklists(db, reader)
+                .map(|rows| rows.into_iter().map(Into::into).collect())
+                .map_err(saved_worklist_failure)
         })
-        .await
-        .map_err(ApiError::internal)?
-        .map_err(saved_worklist_failure)?;
-    Ok(Json(items.into_iter().map(Into::into).collect()))
+        .await?;
+    Ok(Json(items))
 }
 
-pub(super) async fn post_saved_worklist(
+async fn post_saved_worklist(
     State(app): State<AppState>,
     caller: Authenticated,
-    body: Result<Json<CreateSavedWorklistRequest>, JsonRejection>,
+    StrictJson(body): StrictJson<CreateSavedWorklistRequest>,
 ) -> Result<(StatusCode, Json<SavedWorklistPayload>), ApiError> {
-    let Json(body) = body.map_err(|_| ApiError::MalformedBody)?;
     let request_hash = payload_hash(&body)?;
     let filters: SavedWorklistFilters = body.filters.into();
     let item = app
-        .store
-        .call(move |db| {
+        .run_call(move |db| {
             let req = CommandRequest {
                 user_id: &caller.user_id,
                 idempotency_key: &body.idempotency_key,
@@ -321,25 +347,23 @@ pub(super) async fn post_saved_worklist(
                     shared: body.shared,
                 },
             )
+            .map(Into::into)
+            .map_err(saved_worklist_failure)
         })
-        .await
-        .map_err(ApiError::internal)?
-        .map_err(saved_worklist_failure)?;
-    Ok((StatusCode::CREATED, Json(item.into())))
+        .await?;
+    Ok((StatusCode::CREATED, Json(item)))
 }
 
-pub(super) async fn put_saved_worklist(
+async fn put_saved_worklist(
     State(app): State<AppState>,
     caller: Authenticated,
     Path(worklist_id): Path<String>,
-    body: Result<Json<UpdateSavedWorklistRequest>, JsonRejection>,
+    StrictJson(body): StrictJson<UpdateSavedWorklistRequest>,
 ) -> Result<Json<SavedWorklistPayload>, ApiError> {
-    let Json(body) = body.map_err(|_| ApiError::MalformedBody)?;
     let request_hash = payload_hash(&body)?;
     let filters: SavedWorklistFilters = body.filters.into();
     let item = app
-        .store
-        .call(move |db| {
+        .run_call(move |db| {
             let req = CommandRequest {
                 user_id: &caller.user_id,
                 idempotency_key: &body.idempotency_key,
@@ -358,38 +382,36 @@ pub(super) async fn put_saved_worklist(
                     shared: body.shared,
                 },
             )
+            .map(Into::into)
+            .map_err(saved_worklist_failure)
         })
-        .await
-        .map_err(ApiError::internal)?
-        .map_err(saved_worklist_failure)?;
-    Ok(Json(item.into()))
+        .await?;
+    Ok(Json(item))
 }
 
-pub(super) async fn post_retire_saved_worklist(
+async fn post_retire_saved_worklist(
     State(app): State<AppState>,
     caller: Authenticated,
     Path(worklist_id): Path<String>,
-    body: Result<Json<RetireSavedWorklistRequest>, JsonRejection>,
+    StrictJson(body): StrictJson<RetireSavedWorklistRequest>,
 ) -> Result<Json<SavedWorklistPayload>, ApiError> {
-    let Json(body) = body.map_err(|_| ApiError::MalformedBody)?;
     let request_hash = payload_hash(&body)?;
     let item = app
-        .store
-        .call(move |db| {
+        .run_call(move |db| {
             let req = CommandRequest {
                 user_id: &caller.user_id,
                 idempotency_key: &body.idempotency_key,
                 request_hash: &request_hash,
             };
             saved_worklists::retire_saved_worklist(db, &req, &worklist_id)
+                .map(Into::into)
+                .map_err(saved_worklist_failure)
         })
-        .await
-        .map_err(ApiError::internal)?
-        .map_err(saved_worklist_failure)?;
-    Ok(Json(item.into()))
+        .await?;
+    Ok(Json(item))
 }
 
-pub(super) async fn read_saved_worklist_run(
+async fn read_saved_worklist_run(
     State(app): State<AppState>,
     caller: ReportAuthenticated,
     Path(worklist_id): Path<String>,
@@ -511,53 +533,46 @@ fn worklist_batch_failure(failure: CommandError) -> ApiError {
     }
 }
 
-pub(super) async fn read_worklist_batch_policy(
+async fn read_worklist_batch_policy(
     State(app): State<AppState>,
     caller: Authenticated,
 ) -> Result<Json<WorklistBatchPolicyPayload>, ApiError> {
     let policy = app
-        .store
-        .call(move |db| {
-            let reader = Reader {
-                user_id: &caller.user_id,
-            };
-            worklist_batch::worklist_batch_policy(db, &reader)
+        .run_read(caller, |db, reader| {
+            worklist_batch::worklist_batch_policy(db, reader)
+                .map(Into::into)
+                .map_err(worklist_batch_failure)
         })
-        .await
-        .map_err(ApiError::internal)?
-        .map_err(worklist_batch_failure)?;
-    Ok(Json(policy.into()))
+        .await?;
+    Ok(Json(policy))
 }
 
-pub(super) async fn put_worklist_batch_policy(
+async fn put_worklist_batch_policy(
     State(app): State<AppState>,
     caller: Authenticated,
-    body: Result<Json<SetWorklistBatchPolicyRequest>, JsonRejection>,
+    StrictJson(body): StrictJson<SetWorklistBatchPolicyRequest>,
 ) -> Result<Json<WorklistBatchPolicyPayload>, ApiError> {
-    let Json(body) = body.map_err(|_| ApiError::MalformedBody)?;
     let request_hash = payload_hash(&body)?;
     let policy = app
-        .store
-        .call(move |db| {
+        .run_call(move |db| {
             let req = CommandRequest {
                 user_id: &caller.user_id,
                 idempotency_key: &body.idempotency_key,
                 request_hash: &request_hash,
             };
             worklist_batch::set_worklist_batch_policy(db, &req, body.max_batch_size)
+                .map(Into::into)
+                .map_err(worklist_batch_failure)
         })
-        .await
-        .map_err(ApiError::internal)?
-        .map_err(worklist_batch_failure)?;
-    Ok(Json(policy.into()))
+        .await?;
+    Ok(Json(policy))
 }
 
-pub(super) async fn post_worklist_batch_preview(
+async fn post_worklist_batch_preview(
     State(app): State<AppState>,
     caller: ReportAuthenticated,
-    body: Result<Json<PreviewWorklistBatchRequest>, JsonRejection>,
+    StrictJson(body): StrictJson<PreviewWorklistBatchRequest>,
 ) -> Result<Json<WorklistBatchPreviewPayload>, ApiError> {
-    let Json(body) = body.map_err(|_| ApiError::MalformedBody)?;
     let action = body.action.into_core().map_err(|_| ApiError::InvalidDate)?;
     let input = WorklistBatchPreviewRequest {
         target: body.target.into(),
@@ -588,12 +603,11 @@ pub(super) async fn post_worklist_batch_preview(
     .map_err(ApiError::internal)?
 }
 
-pub(super) async fn post_worklist_batch_execute(
+async fn post_worklist_batch_execute(
     State(app): State<AppState>,
     caller: Authenticated,
-    body: Result<Json<ExecuteWorklistBatchRequest>, JsonRejection>,
+    StrictJson(body): StrictJson<ExecuteWorklistBatchRequest>,
 ) -> Result<Json<WorklistBatchResultPayload>, ApiError> {
-    let Json(body) = body.map_err(|_| ApiError::MalformedBody)?;
     let request_hash = payload_hash(&body)?;
     let action = body.action.into_core().map_err(|_| ApiError::InvalidDate)?;
     let idempotency_key = body.idempotency_key;
@@ -603,17 +617,16 @@ pub(super) async fn post_worklist_batch_execute(
         preview_hash: body.preview_hash,
     };
     let result = app
-        .store
-        .call(move |db| {
+        .run_call(move |db| {
             let req = CommandRequest {
                 user_id: &caller.user_id,
                 idempotency_key: &idempotency_key,
                 request_hash: &request_hash,
             };
             worklist_batch::execute_worklist_batch(db, &req, &input)
+                .map(Into::into)
+                .map_err(worklist_batch_failure)
         })
-        .await
-        .map_err(ApiError::internal)?
-        .map_err(worklist_batch_failure)?;
-    Ok(Json(result.into()))
+        .await?;
+    Ok(Json(result))
 }

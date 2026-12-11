@@ -42,11 +42,7 @@ pub enum FeeCatalogError {
     NegativeCapitation,
 }
 
-impl From<FeeCatalogError> for CommandError {
-    fn from(failure: FeeCatalogError) -> Self {
-        CommandError::FeeCatalog(failure)
-    }
-}
+crate::commands::command_error_impl!(direct: FeeCatalogError => FeeCatalog);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NewFee<'a> {

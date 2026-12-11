@@ -1,4 +1,6 @@
 use rusqlite::OptionalExtension;
+use serde::Serialize;
+use ts_rs::TS;
 
 use crate::chart_events::{self, NewEvent, StreamType};
 use crate::clinical::{ClinicalError, patient_of_chart, writable_chart};
@@ -88,7 +90,9 @@ fn signing_state(
     })
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(rename = "NoteActionPayload")]
 pub enum NoteAction {
     Sign,
     Correct,

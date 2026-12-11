@@ -37,7 +37,7 @@ test('holding Alt previews goto.today alternate label and badge, resets on relea
   await expect(todayRow).toContainText('Today');
   await expect(page.getByTestId('menu-alt-badge')).toHaveCount(0);
 
-  await page.run(['keydown', 'Alt']);
+  await page.keyDown('Alt');
   try {
     await expect(todayRow).toHaveAttribute('data-alt-active', 'true');
     await expect(todayRow).toContainText('Open a day…');
@@ -47,13 +47,13 @@ test('holding Alt previews goto.today alternate label and badge, resets on relea
     const officeAlt = await officeRow.attribute('data-alt-active');
     assert.equal(officeAlt, null);
   } finally {
-    await page.run(['keyup', 'Alt']);
+    await page.keyUp('Alt');
   }
 
   await expect(todayRow).toContainText('Today');
   await expect(page.getByTestId('menu-alt-badge')).toHaveCount(0);
 
-  await page.run(['keydown', 'Alt']);
+  await page.keyDown('Alt');
   try {
     await expect(todayRow).toHaveAttribute('data-alt-active', 'true');
     await page.evaluate(() => {
@@ -62,7 +62,7 @@ test('holding Alt previews goto.today alternate label and badge, resets on relea
     await expect(page.getByTestId('menu-alt-badge')).toHaveCount(0);
     await expect(todayRow).toContainText('Today');
   } finally {
-    await page.run(['keyup', 'Alt']);
+    await page.keyUp('Alt');
   }
 
   await page.press('Alt+t');
@@ -92,7 +92,7 @@ test('Alt variant on patient.details enforces patient.edit independently from pr
   await expect(detailsRow).toContainText('Details');
   await expect(detailsRow).not.toHaveClass(/dimmed/);
 
-  await page.run(['keydown', 'Alt']);
+  await page.keyDown('Alt');
   try {
     await expect(detailsRow).toHaveAttribute('data-alt-active', 'true');
     await expect(detailsRow).toContainText('Update details');
@@ -100,7 +100,7 @@ test('Alt variant on patient.details enforces patient.edit independently from pr
     await expect(detailsRow).toHaveClass(/dimmed/);
     await expect(detailsRow).toContainText('Needs patient editing access');
   } finally {
-    await page.run(['keyup', 'Alt']);
+    await page.keyUp('Alt');
   }
 
   await page.press('Alt+Enter');
@@ -119,13 +119,13 @@ test('Alt variant on patient.details enforces patient.edit independently from pr
   await page.press('Enter');
 
   await expect(detailsRow).toBeVisible();
-  await page.run(['keydown', 'Alt']);
+  await page.keyDown('Alt');
   try {
     await expect(detailsRow).toHaveAttribute('data-alt-active', 'true');
     await expect(detailsRow).toContainText('Update details');
     await expect(detailsRow).not.toHaveClass(/dimmed/);
   } finally {
-    await page.run(['keyup', 'Alt']);
+    await page.keyUp('Alt');
   }
 
   await page.press('Alt+d');
@@ -141,13 +141,13 @@ test('Alt variant on patient.details enforces patient.edit independently from pr
   await expect(detailsRow).toBeVisible();
   await expect(detailsRow).toContainText('Details');
 
-  await page.run(['keydown', 'Alt']);
+  await page.keyDown('Alt');
   try {
     await expect(detailsRow).toHaveAttribute('data-alt-active', 'true');
     await expect(detailsRow).toContainText('Update details');
     await expect(detailsRow.getByTestId('menu-alt-badge')).toHaveText('Alt');
   } finally {
-    await page.run(['keyup', 'Alt']);
+    await page.keyUp('Alt');
   }
 
   await page.press('Alt+Enter');

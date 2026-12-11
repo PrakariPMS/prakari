@@ -2,8 +2,8 @@ use api::app::{AppState, Mode, router};
 use api::startup;
 use api::store::Store;
 use axum::Router;
-use axum::body::{Body, to_bytes};
-use axum::http::{Method, Request, StatusCode, header};
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
 use chrono::{FixedOffset, NaiveDate, TimeZone};
 use prakari::access::{self, NewOverride};
 use prakari::commands::CommandRequest;
@@ -13,7 +13,8 @@ use prakari::demo::{DEMO_STOCK_FRONT_DESK_USER_ID, DEMO_USER_ID};
 use prakari::local_time;
 use prakari::permissions::{AGENT_TEMPLATE, OverrideEffect, Permission};
 use serde_json::{Value, json};
-use tower::ServiceExt;
+
+use crate::common::{authed_get, send, sign_in_request as sign_in};
 
 const PRACTICE: &str = "01JS0000000000000000000001";
 const BUILDING: &str = "01JS0000000000000000000002";
@@ -23,28 +24,6 @@ const DESK: &str = "01JS0000000000000000000011";
 const PROVIDER: &str = "01JS0000000000000000000030";
 const GRACE_NAME: &str = "Dr. Grace";
 const DEMO_OWNER_USER_ID: &str = "01JD0000000000000000000013";
-
-struct Reply {
-    status: StatusCode,
-    set_cookie: Option<String>,
-    body: Vec<u8>,
-}
-
-impl Reply {
-    fn json(&self) -> Value {
-        serde_json::from_slice(&self.body).unwrap()
-    }
-
-    fn session_pair(&self) -> String {
-        self.set_cookie
-            .as_deref()
-            .unwrap()
-            .split(';')
-            .next()
-            .unwrap()
-            .to_string()
-    }
-}
 
 enum Service {
     Open,
@@ -66,40 +45,8 @@ struct Ready {
     utc_day: NaiveDate,
 }
 
-async fn send(app: &Router, request: Request<Body>) -> Reply {
-    let response = app.clone().oneshot(request).await.unwrap();
-    let status = response.status();
-    let set_cookie = response
-        .headers()
-        .get(header::SET_COOKIE)
-        .map(|value| value.to_str().unwrap().to_string());
-    let body = to_bytes(response.into_body(), usize::MAX)
-        .await
-        .unwrap()
-        .to_vec();
-    Reply {
-        status,
-        set_cookie,
-        body,
-    }
-}
-
-fn sign_in(user_id: &str) -> Request<Body> {
-    Request::builder()
-        .method(Method::POST)
-        .uri("/api/session")
-        .header(header::CONTENT_TYPE, "application/json")
-        .body(Body::from(format!(r#"{{"user_id":"{user_id}"}}"#)))
-        .unwrap()
-}
-
 fn get_session(cookie: &str) -> Request<Body> {
-    Request::builder()
-        .method(Method::GET)
-        .uri("/api/session")
-        .header(header::COOKIE, cookie)
-        .body(Body::empty())
-        .unwrap()
+    authed_get("/api/session", cookie)
 }
 
 fn session_clock() -> Clock {

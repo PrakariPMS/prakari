@@ -14,9 +14,10 @@ use crate::patients;
 use crate::permissions::Permission;
 use crate::visit_state::AppointmentStatus;
 
+use super::common::{basis_points_cell, group_by_applied_filters, office_in_scope};
 use super::model::{
-    AppliedFilter, Cell, Column, ColumnKind, DefaultPeriod, Definition, Filter, GroupByOption,
-    Period, Report, ReportDef, ReportError, ReportGroup, ReportRequest, Row,
+    Cell, Column, ColumnKind, DefaultPeriod, Definition, Filter, GroupByOption, Period, Report,
+    ReportDef, ReportError, ReportGroup, ReportRequest, Row,
 };
 
 const NAME: &str = "recall_completion";
@@ -69,13 +70,6 @@ impl Grouping {
             None | Some(GROUP_KIND) => Ok(Self::Kind),
             Some(GROUP_OFFICE) => Ok(Self::Office),
             Some(_) => Err(ReportError::Invalid(Filter::GroupBy.name())),
-        }
-    }
-
-    fn label(self) -> &'static str {
-        match self {
-            Self::Kind => "By recall kind",
-            Self::Office => "By location",
         }
     }
 }
@@ -172,10 +166,6 @@ impl Tally {
             CompletionStatus::Due => self.still_due += 1,
         }
     }
-}
-
-fn in_scope(office_id: &str, held: &BTreeSet<String>, requested: Option<&str>) -> bool {
-    held.contains(office_id) && requested.is_none_or(|wanted| wanted == office_id)
 }
 
 fn office_label(db: &Db, held: &BTreeSet<String>, office_id: &str) -> rusqlite::Result<String> {
@@ -374,7 +364,7 @@ fn build_cohort(
     let mut entries = Vec::new();
 
     for candidate in candidates {
-        if !in_scope(&candidate.home_office_id, held, office_id) {
+        if !office_in_scope(&candidate.home_office_id, held, office_id) {
             continue;
         }
         let triggers = triggers_by_patient
@@ -427,45 +417,26 @@ fn build_cohort(
     Ok(entries)
 }
 
-fn basis_points(completed: i64, due_cohort: i64) -> Cell {
-    if due_cohort <= 0 {
-        return Cell::Empty;
-    }
-    let num = i128::from(completed);
-    let den = i128::from(due_cohort);
-    Cell::Number(((num * 10_000 + den / 2) / den) as i64)
-}
-
-fn column(key: &str, label: &str, kind: ColumnKind, basis: Option<&str>, phi: bool) -> Column {
-    Column {
-        key: key.to_string(),
-        label: label.to_string(),
-        kind,
-        basis: basis.map(str::to_string),
-        phi,
-    }
-}
-
 fn summary_columns(first_key: &str, first_label: &str) -> Vec<Column> {
     vec![
-        column(first_key, first_label, ColumnKind::Text, None, false),
-        column(
+        Column::new(first_key, first_label, ColumnKind::Text, None, false),
+        Column::new(
             "due_cohort",
             "Due in period",
             ColumnKind::Count,
             Some(DUE_COHORT_BASIS),
             false,
         ),
-        column(
+        Column::new(
             "completed",
             "Completed",
             ColumnKind::Count,
             Some(COMPLETED_BASIS),
             false,
         ),
-        column("overdue", "Overdue", ColumnKind::Count, None, false),
-        column("still_due", "Due", ColumnKind::Count, None, false),
-        column(
+        Column::new("overdue", "Overdue", ColumnKind::Count, None, false),
+        Column::new("still_due", "Due", ColumnKind::Count, None, false),
+        Column::new(
             "completion_rate",
             "Completion rate",
             ColumnKind::Percent,
@@ -477,17 +448,17 @@ fn summary_columns(first_key: &str, first_label: &str) -> Vec<Column> {
 
 fn drill_columns() -> Vec<Column> {
     vec![
-        column("patient", "Patient", ColumnKind::Text, None, true),
-        column("recall_kind", "Recall kind", ColumnKind::Text, None, false),
-        column("due_date", "Due date", ColumnKind::Date, None, false),
-        column(
+        Column::new("patient", "Patient", ColumnKind::Text, None, true),
+        Column::new("recall_kind", "Recall kind", ColumnKind::Text, None, false),
+        Column::new("due_date", "Due date", ColumnKind::Date, None, false),
+        Column::new(
             "completed_date",
             "Completed date",
             ColumnKind::Date,
             None,
             false,
         ),
-        column("status", "Status", ColumnKind::Text, None, false),
+        Column::new("status", "Status", ColumnKind::Text, None, false),
     ]
 }
 
@@ -529,7 +500,7 @@ fn tally_cells(first: Cell, tally: Tally) -> Vec<Cell> {
         Cell::Number(tally.completed),
         Cell::Number(tally.overdue),
         Cell::Number(tally.still_due),
-        basis_points(tally.completed, tally.due_cohort),
+        basis_points_cell(tally.completed, tally.due_cohort),
     ]
 }
 
@@ -601,18 +572,6 @@ fn drill_row(entry: &CohortEntry) -> Row {
     }
 }
 
-fn applied_filters(request: &ReportRequest, grouping: Grouping) -> Vec<AppliedFilter> {
-    request
-        .group_by
-        .iter()
-        .map(|value| AppliedFilter {
-            name: Filter::GroupBy.name().to_string(),
-            value: value.clone(),
-            label: grouping.label().to_string(),
-        })
-        .collect()
-}
-
 fn run(
     db: &Db,
     _reader: &Reader,
@@ -629,7 +588,7 @@ fn run(
         .resolve_period(db, DEF.default_period)?
         .ok_or(ReportError::InvalidDate)?;
     let entries = build_cohort(db, held, request.office_id.as_deref(), &period)?;
-    let filters = applied_filters(request, grouping);
+    let filters = group_by_applied_filters(&DEF, request);
 
     if let Some(drill) = drill {
         let rows = entries

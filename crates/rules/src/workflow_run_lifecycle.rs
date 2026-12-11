@@ -1,106 +1,36 @@
 use alloc::vec::Vec;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum WorkflowRunState {
-    Pending,
-    Running,
-    WaitingDelay,
-    AwaitingApproval,
-    Completed,
-    Skipped,
-    Failed,
-    Cancelled,
-}
-
-impl WorkflowRunState {
-    pub const ALL: [Self; 8] = [
-        Self::Pending,
-        Self::Running,
-        Self::WaitingDelay,
-        Self::AwaitingApproval,
-        Self::Completed,
-        Self::Skipped,
-        Self::Failed,
-        Self::Cancelled,
-    ];
-
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Pending => "pending",
-            Self::Running => "running",
-            Self::WaitingDelay => "waiting_delay",
-            Self::AwaitingApproval => "awaiting_approval",
-            Self::Completed => "completed",
-            Self::Skipped => "skipped",
-            Self::Failed => "failed",
-            Self::Cancelled => "cancelled",
-        }
-    }
-
-    pub fn parse(text: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|state| state.as_str() == text)
+closed_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub enum WorkflowRunState {
+        Pending => "pending",
+        Running => "running",
+        WaitingDelay => "waiting_delay",
+        AwaitingApproval => "awaiting_approval",
+        Completed => "completed",
+        Skipped => "skipped",
+        Failed => "failed",
+        Cancelled => "cancelled",
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum WorkflowRunEvent {
-    Start,
-    Delay,
-    RequireApproval,
-    Approve,
-    Reject,
-    Complete,
-    Skip,
-    Fail,
-    Retry,
-    Cancel,
-}
-
-impl WorkflowRunEvent {
-    pub const ALL: [Self; 10] = [
-        Self::Start,
-        Self::Delay,
-        Self::RequireApproval,
-        Self::Approve,
-        Self::Reject,
-        Self::Complete,
-        Self::Skip,
-        Self::Fail,
-        Self::Retry,
-        Self::Cancel,
-    ];
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum WorkflowRunAction {
-    Start,
-    Delay,
-    RequireApproval,
-    Approve,
-    Reject,
-    Complete,
-    Skip,
-    Fail,
-    Retry,
-    Cancel,
-}
-
-impl WorkflowRunAction {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Start => "start",
-            Self::Delay => "delay",
-            Self::RequireApproval => "require_approval",
-            Self::Approve => "approve",
-            Self::Reject => "reject",
-            Self::Complete => "complete",
-            Self::Skip => "skip",
-            Self::Fail => "fail",
-            Self::Retry => "retry",
-            Self::Cancel => "cancel",
-        }
+closed_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub enum WorkflowRunEvent {
+        Start => "start",
+        Delay => "delay",
+        RequireApproval => "require_approval",
+        Approve => "approve",
+        Reject => "reject",
+        Complete => "complete",
+        Skip => "skip",
+        Fail => "fail",
+        Retry => "retry",
+        Cancel => "cancel",
     }
 }
+
+pub type WorkflowRunAction = WorkflowRunEvent;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WorkflowRunRefusal {
@@ -163,86 +93,35 @@ pub fn transition(
 }
 
 pub fn allowed_actions(state: WorkflowRunState) -> Vec<WorkflowRunAction> {
-    let mut actions = Vec::new();
-    for event in WorkflowRunEvent::ALL {
-        if transition(state, event).is_ok() {
-            actions.push(match event {
-                WorkflowRunEvent::Start => WorkflowRunAction::Start,
-                WorkflowRunEvent::Delay => WorkflowRunAction::Delay,
-                WorkflowRunEvent::RequireApproval => WorkflowRunAction::RequireApproval,
-                WorkflowRunEvent::Approve => WorkflowRunAction::Approve,
-                WorkflowRunEvent::Reject => WorkflowRunAction::Reject,
-                WorkflowRunEvent::Complete => WorkflowRunAction::Complete,
-                WorkflowRunEvent::Skip => WorkflowRunAction::Skip,
-                WorkflowRunEvent::Fail => WorkflowRunAction::Fail,
-                WorkflowRunEvent::Retry => WorkflowRunAction::Retry,
-                WorkflowRunEvent::Cancel => WorkflowRunAction::Cancel,
-            });
-        }
-    }
-    actions
+    WorkflowRunEvent::ALL
+        .into_iter()
+        .filter(|event| transition(state, *event).is_ok())
+        .collect()
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum WorkflowStepState {
-    Pending,
-    Completed,
-    Skipped,
-    Failed,
-    Cancelled,
-}
-
-impl WorkflowStepState {
-    pub const ALL: [Self; 5] = [
-        Self::Pending,
-        Self::Completed,
-        Self::Skipped,
-        Self::Failed,
-        Self::Cancelled,
-    ];
-
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Pending => "pending",
-            Self::Completed => "completed",
-            Self::Skipped => "skipped",
-            Self::Failed => "failed",
-            Self::Cancelled => "cancelled",
-        }
-    }
-
-    pub fn parse(text: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|state| state.as_str() == text)
+closed_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub enum WorkflowStepState {
+        Pending => "pending",
+        Completed => "completed",
+        Skipped => "skipped",
+        Failed => "failed",
+        Cancelled => "cancelled",
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum WorkflowStepEvent {
-    Complete,
-    Skip,
-    Fail,
-    Retry,
-    Cancel,
+closed_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub enum WorkflowStepEvent {
+        Complete,
+        Skip,
+        Fail,
+        Retry,
+        Cancel,
+    }
 }
 
-impl WorkflowStepEvent {
-    pub const ALL: [Self; 5] = [
-        Self::Complete,
-        Self::Skip,
-        Self::Fail,
-        Self::Retry,
-        Self::Cancel,
-    ];
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum WorkflowStepAction {
-    Complete,
-    Skip,
-    Fail,
-    Retry,
-    Cancel,
-}
+pub type WorkflowStepAction = WorkflowStepEvent;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WorkflowStepRefusal {
@@ -279,73 +158,32 @@ pub fn step_transition(
 }
 
 pub fn step_allowed_actions(state: WorkflowStepState) -> Vec<WorkflowStepAction> {
-    let mut actions = Vec::new();
-    for event in WorkflowStepEvent::ALL {
-        if step_transition(state, event).is_ok() {
-            actions.push(match event {
-                WorkflowStepEvent::Complete => WorkflowStepAction::Complete,
-                WorkflowStepEvent::Skip => WorkflowStepAction::Skip,
-                WorkflowStepEvent::Fail => WorkflowStepAction::Fail,
-                WorkflowStepEvent::Retry => WorkflowStepAction::Retry,
-                WorkflowStepEvent::Cancel => WorkflowStepAction::Cancel,
-            });
-        }
-    }
-    actions
+    WorkflowStepEvent::ALL
+        .into_iter()
+        .filter(|event| step_transition(state, *event).is_ok())
+        .collect()
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum WorkflowApprovalState {
-    Pending,
-    Approved,
-    Rejected,
-    Expired,
-}
-
-impl WorkflowApprovalState {
-    pub const ALL: [Self; 4] = [Self::Pending, Self::Approved, Self::Rejected, Self::Expired];
-
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Pending => "pending",
-            Self::Approved => "approved",
-            Self::Rejected => "rejected",
-            Self::Expired => "expired",
-        }
-    }
-
-    pub fn parse(text: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|state| state.as_str() == text)
+closed_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub enum WorkflowApprovalState {
+        Pending => "pending",
+        Approved => "approved",
+        Rejected => "rejected",
+        Expired => "expired",
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum WorkflowApprovalEvent {
-    Approve,
-    Reject,
-    Expire,
-}
-
-impl WorkflowApprovalEvent {
-    pub const ALL: [Self; 3] = [Self::Approve, Self::Reject, Self::Expire];
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum WorkflowApprovalAction {
-    Approve,
-    Reject,
-    Expire,
-}
-
-impl WorkflowApprovalAction {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Approve => "approve",
-            Self::Reject => "reject",
-            Self::Expire => "expire",
-        }
+closed_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub enum WorkflowApprovalEvent {
+        Approve => "approve",
+        Reject => "reject",
+        Expire => "expire",
     }
 }
+
+pub type WorkflowApprovalAction = WorkflowApprovalEvent;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WorkflowApprovalRefusal {
@@ -376,66 +214,30 @@ pub fn approval_transition(
 }
 
 pub fn approval_allowed_actions(state: WorkflowApprovalState) -> Vec<WorkflowApprovalAction> {
-    let mut actions = Vec::new();
-    for event in WorkflowApprovalEvent::ALL {
-        if approval_transition(state, event).is_ok() {
-            actions.push(match event {
-                WorkflowApprovalEvent::Approve => WorkflowApprovalAction::Approve,
-                WorkflowApprovalEvent::Reject => WorkflowApprovalAction::Reject,
-                WorkflowApprovalEvent::Expire => WorkflowApprovalAction::Expire,
-            });
-        }
-    }
-    actions
+    WorkflowApprovalEvent::ALL
+        .into_iter()
+        .filter(|event| approval_transition(state, *event).is_ok())
+        .collect()
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum WorkflowAlertState {
-    Active,
-    Acknowledged,
-    Dismissed,
-}
-
-impl WorkflowAlertState {
-    pub const ALL: [Self; 3] = [Self::Active, Self::Acknowledged, Self::Dismissed];
-
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Active => "active",
-            Self::Acknowledged => "acknowledged",
-            Self::Dismissed => "dismissed",
-        }
-    }
-
-    pub fn parse(text: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|state| state.as_str() == text)
+closed_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub enum WorkflowAlertState {
+        Active => "active",
+        Acknowledged => "acknowledged",
+        Dismissed => "dismissed",
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum WorkflowAlertEvent {
-    Acknowledge,
-    Dismiss,
-}
-
-impl WorkflowAlertEvent {
-    pub const ALL: [Self; 2] = [Self::Acknowledge, Self::Dismiss];
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum WorkflowAlertAction {
-    Acknowledge,
-    Dismiss,
-}
-
-impl WorkflowAlertAction {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Acknowledge => "acknowledge",
-            Self::Dismiss => "dismiss",
-        }
+closed_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub enum WorkflowAlertEvent {
+        Acknowledge => "acknowledge",
+        Dismiss => "dismiss",
     }
 }
+
+pub type WorkflowAlertAction = WorkflowAlertEvent;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WorkflowAlertRefusal {
@@ -460,14 +262,8 @@ pub fn alert_transition(
 }
 
 pub fn alert_allowed_actions(state: WorkflowAlertState) -> Vec<WorkflowAlertAction> {
-    let mut actions = Vec::new();
-    for event in WorkflowAlertEvent::ALL {
-        if alert_transition(state, event).is_ok() {
-            actions.push(match event {
-                WorkflowAlertEvent::Acknowledge => WorkflowAlertAction::Acknowledge,
-                WorkflowAlertEvent::Dismiss => WorkflowAlertAction::Dismiss,
-            });
-        }
-    }
-    actions
+    WorkflowAlertEvent::ALL
+        .into_iter()
+        .filter(|event| alert_transition(state, *event).is_ok())
+        .collect()
 }

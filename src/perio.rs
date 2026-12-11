@@ -369,7 +369,9 @@ pub struct CarriedFrom {
     pub exam_on: String,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(rename = "ValueOriginPayload")]
 pub enum ValueOrigin {
     Measured,
     Carried,
@@ -554,7 +556,9 @@ impl PerioExamProjection {
 
 pub const ASSESSED_SITE: &str = "(depth_mm IS NOT NULL OR under_threshold = 1 OR bleeding = 1)";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(rename = "PerioCoveragePayload")]
 pub enum PerioCoverage {
     Complete,
     Partial,
@@ -649,24 +653,11 @@ pub enum PerioError {
     Database(rusqlite::Error),
 }
 
-impl From<rusqlite::Error> for PerioError {
-    fn from(failure: rusqlite::Error) -> Self {
-        PerioError::Database(failure)
-    }
-}
+crate::commands::command_error_impl!(PerioError => Perio);
 
 impl From<ClinicalError> for PerioError {
     fn from(failure: ClinicalError) -> Self {
         PerioError::Clinical(failure)
-    }
-}
-
-impl From<PerioError> for CommandError {
-    fn from(failure: PerioError) -> Self {
-        match failure {
-            PerioError::Database(failure) => CommandError::Database(failure),
-            other => CommandError::Perio(other),
-        }
     }
 }
 
@@ -1405,7 +1396,9 @@ pub fn replay_perio_exam(
     )
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(rename = "PerioExportDepthStatePayload")]
 pub enum PerioExportDepthState {
     Measured,
     Unavailable,
@@ -1413,14 +1406,18 @@ pub enum PerioExportDepthState {
     Carried,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(rename = "PerioExportRecessionStatePayload")]
 pub enum PerioExportRecessionState {
     Measured,
     Unavailable,
     Carried,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(rename = "PerioExportCalStatePayload")]
 pub enum PerioExportCalState {
     Measured,
     Unavailable,
@@ -1754,6 +1751,48 @@ fn require_tooth_eligible(
     };
     require_teeth_present(db, chart_id, exam_on, &[entry])
 }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExamActionRefusal {
+    AlreadyFinished,
+    AlreadyInError,
+    FinalizedDeleteForbidden,
+}
+
+impl ExamActionRefusal {
+    pub fn for_enter_in_error(status: &str, allowed_actions: &[ExamEvent]) -> Option<Self> {
+        if allowed_actions.contains(&ExamEvent::EnterInError) {
+            return None;
+        }
+        Some(match ExamState::parse(status) {
+            Some(ExamState::Finished) => Self::FinalizedDeleteForbidden,
+            _ => Self::AlreadyInError,
+        })
+    }
+
+    pub fn for_finish(status: &str, allowed_actions: &[ExamEvent]) -> Option<Self> {
+        if allowed_actions.contains(&ExamEvent::Finish) {
+            return None;
+        }
+        Some(match ExamState::parse(status) {
+            Some(ExamState::Finished) => Self::AlreadyFinished,
+            _ => Self::AlreadyInError,
+        })
+    }
+}
+
+impl PerioExamProjection {
+    pub fn enter_in_error_refusal(
+        &self,
+        allowed_actions: &[ExamEvent],
+    ) -> Option<ExamActionRefusal> {
+        ExamActionRefusal::for_enter_in_error(&self.status, allowed_actions)
+    }
+
+    pub fn finish_refusal(&self, allowed_actions: &[ExamEvent]) -> Option<ExamActionRefusal> {
+        ExamActionRefusal::for_finish(&self.status, allowed_actions)
+    }
+}
+
 #[derive(Debug)]
 pub struct ExamCorrections {
     pub sites_assessed: u32,
@@ -3821,4 +3860,72 @@ pub(crate) fn auto_attach_perio_chart_document(
         command_id,
     )?;
     Ok(Some(registered.document_id))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn lifecycle_actions(state: ExamState, forbid_delete_finalized: bool) -> Vec<ExamEvent> {
+        let mut actions = exam_lifecycle::allowed_actions(
+            state,
+            ExamContext {
+                readings_still_stand: false,
+                revision_stands: false,
+            },
+        );
+        if state == ExamState::Finished && forbid_delete_finalized {
+            actions.retain(|action| *action != ExamEvent::EnterInError);
+        }
+        actions
+    }
+
+    #[test]
+    fn recorded_exam_has_no_finish_or_enter_in_error_refusal() {
+        let actions = lifecycle_actions(ExamState::Recorded, true);
+        assert_eq!(
+            ExamActionRefusal::for_finish(ExamState::RECORDED, &actions),
+            None
+        );
+        assert_eq!(
+            ExamActionRefusal::for_enter_in_error(ExamState::RECORDED, &actions),
+            None
+        );
+    }
+
+    #[test]
+    fn finished_exam_refuses_finish_and_respects_finalized_delete_policy() {
+        let deletable = lifecycle_actions(ExamState::Finished, false);
+        assert_eq!(
+            ExamActionRefusal::for_finish(ExamState::FINISHED, &deletable),
+            Some(ExamActionRefusal::AlreadyFinished)
+        );
+        assert_eq!(
+            ExamActionRefusal::for_enter_in_error(ExamState::FINISHED, &deletable),
+            None
+        );
+
+        let protected = lifecycle_actions(ExamState::Finished, true);
+        assert_eq!(
+            ExamActionRefusal::for_finish(ExamState::FINISHED, &protected),
+            Some(ExamActionRefusal::AlreadyFinished)
+        );
+        assert_eq!(
+            ExamActionRefusal::for_enter_in_error(ExamState::FINISHED, &protected),
+            Some(ExamActionRefusal::FinalizedDeleteForbidden)
+        );
+    }
+
+    #[test]
+    fn entered_in_error_exam_refuses_both_finish_and_enter_in_error() {
+        let actions = lifecycle_actions(ExamState::EnteredInError, false);
+        assert_eq!(
+            ExamActionRefusal::for_finish(ExamState::ENTERED_IN_ERROR, &actions),
+            Some(ExamActionRefusal::AlreadyInError)
+        );
+        assert_eq!(
+            ExamActionRefusal::for_enter_in_error(ExamState::ENTERED_IN_ERROR, &actions),
+            Some(ExamActionRefusal::AlreadyInError)
+        );
+    }
 }

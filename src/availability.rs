@@ -450,3 +450,62 @@ impl OfficeAvailability {
         intervals
     }
 }
+
+pub(crate) fn subtract_one_blockout(segments: Vec<Segment>, block: &Segment) -> Vec<Segment> {
+    if block.ends_at <= block.starts_at {
+        return segments;
+    }
+    let mut out = Vec::with_capacity(segments.len());
+    for seg in segments {
+        if seg.ends_at <= seg.starts_at {
+            continue;
+        }
+        if block.ends_at <= seg.starts_at || block.starts_at >= seg.ends_at {
+            out.push(seg);
+            continue;
+        }
+        if seg.starts_at < block.starts_at {
+            out.push(Segment {
+                starts_at: seg.starts_at,
+                ends_at: block.starts_at,
+            });
+        }
+        if block.ends_at < seg.ends_at {
+            out.push(Segment {
+                starts_at: block.ends_at,
+                ends_at: seg.ends_at,
+            });
+        }
+    }
+    out
+}
+
+pub(crate) fn merge_segments(mut segments: Vec<Segment>) -> Vec<Segment> {
+    segments.retain(|seg| seg.ends_at > seg.starts_at);
+    segments.sort_by_key(|seg| (seg.starts_at, seg.ends_at));
+    let mut merged: Vec<Segment> = Vec::with_capacity(segments.len());
+    for seg in segments {
+        match merged.last_mut() {
+            Some(last) if seg.starts_at <= last.ends_at => {
+                last.ends_at = last.ends_at.max(seg.ends_at);
+            }
+            _ => merged.push(seg),
+        }
+    }
+    merged
+}
+
+pub(crate) fn subtract_intervals(available: &[Segment], blocked: &[Segment]) -> Vec<Segment> {
+    let mut remaining = available.to_vec();
+    for block in blocked {
+        remaining = subtract_one_blockout(remaining, block);
+    }
+    merge_segments(remaining)
+}
+
+pub(crate) fn merged_minutes(intervals: &[Segment]) -> i64 {
+    merge_segments(intervals.to_vec())
+        .into_iter()
+        .map(|seg| (seg.ends_at - seg.starts_at).num_minutes())
+        .sum()
+}

@@ -2,81 +2,13 @@ use api::app::{AppState, Mode, router};
 use api::startup;
 use api::store::Store;
 use axum::Router;
-use axum::body::{Body, to_bytes};
-use axum::http::{Method, Request, StatusCode, header};
+use axum::http::{Method, StatusCode};
 use prakari::demo::DEMO_OFFICE_ID;
-use serde_json::{Value, json};
-use tower::ServiceExt;
+use serde_json::json;
+
+use crate::common::{get, json_request as json_req, send, sign_in as sign_in_as};
 
 const NO_PERM_USER: &str = "01SWHTTP000000000000000001";
-
-struct Reply {
-    status: StatusCode,
-    headers: axum::http::HeaderMap,
-    text: String,
-    json: Value,
-}
-
-impl Reply {
-    fn session_pair(&self) -> String {
-        let raw = self
-            .headers
-            .get(header::SET_COOKIE)
-            .expect("session cookie")
-            .to_str()
-            .unwrap();
-        raw.split(';').next().unwrap().to_string()
-    }
-}
-
-async fn send(app: &Router, request: Request<Body>) -> Reply {
-    let response = app.clone().oneshot(request).await.unwrap();
-    let status = response.status();
-    let headers = response.headers().clone();
-    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-    let text = String::from_utf8_lossy(&bytes).into_owned();
-    let json = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
-    Reply {
-        status,
-        headers,
-        text,
-        json,
-    }
-}
-
-fn get(path: &str, cookie: Option<&str>) -> Request<Body> {
-    let mut builder = Request::builder().method(Method::GET).uri(path);
-    if let Some(cookie) = cookie {
-        builder = builder.header(header::COOKIE, cookie);
-    }
-    builder.body(Body::empty()).unwrap()
-}
-
-fn json_req(method: Method, path: &str, cookie: Option<&str>, body: Value) -> Request<Body> {
-    let mut builder = Request::builder()
-        .method(method)
-        .uri(path)
-        .header(header::CONTENT_TYPE, "application/json");
-    if let Some(cookie) = cookie {
-        builder = builder.header(header::COOKIE, cookie);
-    }
-    builder.body(Body::from(body.to_string())).unwrap()
-}
-
-async fn sign_in_as(app: &Router, user_id: &str) -> String {
-    let reply = send(
-        app,
-        json_req(
-            Method::POST,
-            "/api/session",
-            None,
-            json!({ "user_id": user_id }),
-        ),
-    )
-    .await;
-    assert_eq!(reply.status, StatusCode::OK);
-    reply.session_pair()
-}
 
 fn demo() -> (Router, Store) {
     let store = startup::every_day_demo_store().unwrap();
@@ -142,8 +74,13 @@ async fn saved_worklists_http_crud_run_csv_export_strict_validation_and_existenc
         ),
     )
     .await;
-    assert_eq!(created.status, StatusCode::CREATED, "{}", created.text);
-    let worklist_id = created.json["id"].as_str().unwrap().to_string();
+    assert_eq!(
+        created.status,
+        StatusCode::CREATED,
+        "{}",
+        created.text_lossy()
+    );
+    let worklist_id = created.json_or_null()["id"].as_str().unwrap().to_string();
 
     let conflict = send(
         &app,
@@ -179,12 +116,12 @@ async fn saved_worklists_http_crud_run_csv_export_strict_validation_and_existenc
     .await;
     assert_eq!(denied_known.status, StatusCode::FORBIDDEN);
     assert_eq!(denied_unknown.status, StatusCode::FORBIDDEN);
-    assert_eq!(denied_known.text, denied_unknown.text);
+    assert_eq!(denied_known.text_lossy(), denied_unknown.text_lossy());
 
     let list = send(&app, get("/api/worklists/saved", Some(&owner_cookie))).await;
     assert_eq!(list.status, StatusCode::OK);
     assert!(
-        list.json
+        list.json_or_null()
             .as_array()
             .unwrap()
             .iter()
@@ -199,9 +136,10 @@ async fn saved_worklists_http_crud_run_csv_export_strict_validation_and_existenc
         ),
     )
     .await;
-    assert_eq!(run_json.status, StatusCode::OK, "{}", run_json.text);
-    assert_eq!(run_json.json["title"], "Riverbend Unconfirmed");
-    assert_eq!(run_json.json["columns"].as_array().unwrap().len(), 2);
+    assert_eq!(run_json.status, StatusCode::OK, "{}", run_json.text_lossy());
+    let run_body = run_json.json_or_null();
+    assert_eq!(run_body["title"], "Riverbend Unconfirmed");
+    assert_eq!(run_body["columns"].as_array().unwrap().len(), 2);
 
     let run_csv = send(
         &app,
@@ -213,7 +151,7 @@ async fn saved_worklists_http_crud_run_csv_export_strict_validation_and_existenc
     .await;
     assert_eq!(run_csv.status, StatusCode::OK);
     assert!(run_csv.headers.contains_key("x-export-row-count"));
-    assert!(run_csv.text.starts_with("Patient,Visit\r\n"));
+    assert!(run_csv.text_lossy().starts_with("Patient,Visit\r\n"));
 
     let bad_query = send(
         &app,
@@ -243,8 +181,11 @@ async fn saved_worklists_http_crud_run_csv_export_strict_validation_and_existenc
         ),
     )
     .await;
-    assert_eq!(updated.status, StatusCode::OK, "{}", updated.text);
-    assert_eq!(updated.json["name"], "Riverbend Unconfirmed Renamed");
+    assert_eq!(updated.status, StatusCode::OK, "{}", updated.text_lossy());
+    assert_eq!(
+        updated.json_or_null()["name"],
+        "Riverbend Unconfirmed Renamed"
+    );
 
     let retired = send(
         &app,
@@ -256,8 +197,8 @@ async fn saved_worklists_http_crud_run_csv_export_strict_validation_and_existenc
         ),
     )
     .await;
-    assert_eq!(retired.status, StatusCode::OK, "{}", retired.text);
-    assert_eq!(retired.json["retired"], true);
+    assert_eq!(retired.status, StatusCode::OK, "{}", retired.text_lossy());
+    assert_eq!(retired.json_or_null()["retired"], true);
 
     let run_after_retire = send(
         &app,

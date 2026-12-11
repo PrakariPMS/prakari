@@ -587,11 +587,6 @@ fn accept_clock_parses_and_round_trips_without_a_password() {
         Ok(command.clone())
     );
     assert_eq!(command.database(), Path::new("office.sqlite"));
-    assert_eq!(
-        command.to_arguments(),
-        arguments(&["accept-clock", "--db", "office.sqlite"])
-    );
-    assert_eq!(admin::parse(command.to_arguments()), Ok(command.clone()));
     assert!(!command.needs_password());
     assert!(command.is_write());
     assert_eq!(
@@ -738,7 +733,6 @@ fn appointment_type_emergency_parses_yes_or_no_requires_the_flag_and_round_trips
             is_emergency: true,
         }
     );
-    assert_eq!(admin::parse(flagged.to_arguments()), Ok(flagged));
 
     let cleared = admin::parse(arguments(&[
         "appointment-type-emergency",
@@ -758,7 +752,6 @@ fn appointment_type_emergency_parses_yes_or_no_requires_the_flag_and_round_trips
             is_emergency: false,
         }
     );
-    assert_eq!(admin::parse(cleared.to_arguments()), Ok(cleared));
 
     let missing_flag = admin::parse(arguments(&[
         "appointment-type-emergency",
@@ -913,7 +906,7 @@ async fn appointment_type_emergency_runs_through_the_admin_channel_while_the_ser
         .unwrap();
     let text = path.to_str().unwrap().to_string();
 
-    let flag = admin::parse(arguments(&[
+    let flag_args = arguments(&[
         "appointment-type-emergency",
         "--db",
         &text,
@@ -921,12 +914,14 @@ async fn appointment_type_emergency_runs_through_the_admin_channel_while_the_ser
         "Hygiene",
         "--emergency",
         "yes",
-    ]))
+    ]);
+    let flag = admin::parse(flag_args.iter().cloned()).unwrap();
+    let message = tokio::task::spawn_blocking(move || {
+        admin::run_with_arguments(&flag, &flag_args, "", Clock::System)
+    })
+    .await
+    .unwrap()
     .unwrap();
-    let message = tokio::task::spawn_blocking(move || admin::run(&flag, "", Clock::System))
-        .await
-        .unwrap()
-        .unwrap();
     assert_eq!(
         message,
         format!("appointment type {HYGIENE_TYPE} emergency yes")
@@ -945,7 +940,7 @@ async fn appointment_type_emergency_runs_through_the_admin_channel_while_the_ser
         .unwrap();
     assert_eq!(flagged, 1);
 
-    let clear = admin::parse(arguments(&[
+    let clear_args = arguments(&[
         "appointment-type-emergency",
         "--db",
         &text,
@@ -953,12 +948,14 @@ async fn appointment_type_emergency_runs_through_the_admin_channel_while_the_ser
         HYGIENE_TYPE,
         "--emergency",
         "no",
-    ]))
+    ]);
+    let clear = admin::parse(clear_args.iter().cloned()).unwrap();
+    let message = tokio::task::spawn_blocking(move || {
+        admin::run_with_arguments(&clear, &clear_args, "", Clock::System)
+    })
+    .await
+    .unwrap()
     .unwrap();
-    let message = tokio::task::spawn_blocking(move || admin::run(&clear, "", Clock::System))
-        .await
-        .unwrap()
-        .unwrap();
     assert_eq!(
         message,
         format!("appointment type {HYGIENE_TYPE} emergency no")
@@ -1170,7 +1167,6 @@ fn office_production_goal_parses_cents_or_clear_requires_one_and_round_trips() {
             goal_cents: Some(950_000),
         }
     );
-    assert_eq!(admin::parse(set.to_arguments()), Ok(set.clone()));
 
     let cleared = admin::parse(arguments(&[
         "office-production-goal",
@@ -1189,7 +1185,6 @@ fn office_production_goal_parses_cents_or_clear_requires_one_and_round_trips() {
             goal_cents: None,
         }
     );
-    assert_eq!(admin::parse(cleared.to_arguments()), Ok(cleared));
 
     let zero = admin::parse(arguments(&[
         "office-production-goal",
@@ -1282,18 +1277,14 @@ async fn office_production_goal_runs_through_the_admin_channel_while_the_server_
         .await
         .unwrap();
     let text = path.to_str().unwrap().to_string();
-    let set = admin::parse(arguments(&[
-        "office-production-goal",
-        "--db",
-        &text,
-        "--cents",
-        "950000",
-    ]))
+    let set_args = arguments(&["office-production-goal", "--db", &text, "--cents", "950000"]);
+    let set = admin::parse(set_args.iter().cloned()).unwrap();
+    let message = tokio::task::spawn_blocking(move || {
+        admin::run_with_arguments(&set, &set_args, "", Clock::System)
+    })
+    .await
+    .unwrap()
     .unwrap();
-    let message = tokio::task::spawn_blocking(move || admin::run(&set, "", Clock::System))
-        .await
-        .unwrap()
-        .unwrap();
     assert_eq!(message, format!("office {OFFICE} production goal 950000"));
     let stored: Option<i64> = store
         .call(|db| {
@@ -1308,17 +1299,14 @@ async fn office_production_goal_runs_through_the_admin_channel_while_the_server_
         .await
         .unwrap();
     assert_eq!(stored, Some(950_000));
-    let clear = admin::parse(arguments(&[
-        "office-production-goal",
-        "--db",
-        &text,
-        "--clear",
-    ]))
+    let clear_args = arguments(&["office-production-goal", "--db", &text, "--clear"]);
+    let clear = admin::parse(clear_args.iter().cloned()).unwrap();
+    let message = tokio::task::spawn_blocking(move || {
+        admin::run_with_arguments(&clear, &clear_args, "", Clock::System)
+    })
+    .await
+    .unwrap()
     .unwrap();
-    let message = tokio::task::spawn_blocking(move || admin::run(&clear, "", Clock::System))
-        .await
-        .unwrap()
-        .unwrap();
     assert_eq!(message, format!("office {OFFICE} production goal cleared"));
     let cleared: Option<i64> = store
         .call(|db| {
@@ -1554,7 +1542,6 @@ fn appointment_type_code_parses_code_or_clear_requires_one_and_round_trips() {
             code: Some("D0150".to_string()),
         }
     );
-    assert_eq!(admin::parse(set.to_arguments()), Ok(set));
 
     let cleared = admin::parse(arguments(&[
         "appointment-type-code",
@@ -1573,7 +1560,6 @@ fn appointment_type_code_parses_code_or_clear_requires_one_and_round_trips() {
             code: None,
         }
     );
-    assert_eq!(admin::parse(cleared.to_arguments()), Ok(cleared));
 
     assert_eq!(
         admin::parse(arguments(&[
@@ -1720,7 +1706,7 @@ async fn appointment_type_code_runs_through_the_admin_channel_while_the_server_h
         .unwrap();
     let text = path.to_str().unwrap().to_string();
 
-    let set = admin::parse(arguments(&[
+    let set_args = arguments(&[
         "appointment-type-code",
         "--db",
         &text,
@@ -1728,12 +1714,14 @@ async fn appointment_type_code_runs_through_the_admin_channel_while_the_server_h
         "Hygiene",
         "--code",
         "D0150",
-    ]))
+    ]);
+    let set = admin::parse(set_args.iter().cloned()).unwrap();
+    let message = tokio::task::spawn_blocking(move || {
+        admin::run_with_arguments(&set, &set_args, "", Clock::System)
+    })
+    .await
+    .unwrap()
     .unwrap();
-    let message = tokio::task::spawn_blocking(move || admin::run(&set, "", Clock::System))
-        .await
-        .unwrap()
-        .unwrap();
     assert_eq!(
         message,
         format!("appointment type {HYGIENE_TYPE} procedure code D0150")
@@ -1752,19 +1740,21 @@ async fn appointment_type_code_runs_through_the_admin_channel_while_the_server_h
         .unwrap();
     assert_eq!(stored, Some(EXAM_CODE_ID.to_string()));
 
-    let clear = admin::parse(arguments(&[
+    let clear_args = arguments(&[
         "appointment-type-code",
         "--db",
         &text,
         "--appointment-type",
         HYGIENE_TYPE,
         "--clear",
-    ]))
+    ]);
+    let clear = admin::parse(clear_args.iter().cloned()).unwrap();
+    let message = tokio::task::spawn_blocking(move || {
+        admin::run_with_arguments(&clear, &clear_args, "", Clock::System)
+    })
+    .await
+    .unwrap()
     .unwrap();
-    let message = tokio::task::spawn_blocking(move || admin::run(&clear, "", Clock::System))
-        .await
-        .unwrap()
-        .unwrap();
     assert_eq!(
         message,
         format!("appointment type {HYGIENE_TYPE} procedure code cleared")
@@ -1876,7 +1866,6 @@ fn the_lab_and_holiday_commands_store_what_the_directory_reads() {
     .unwrap();
     assert!(!parsed_lab.needs_password());
     assert!(parsed_lab.is_write());
-    assert_eq!(admin::parse(parsed_lab.to_arguments()), Ok(parsed_lab));
 
     let parsed_holiday = admin::parse(arguments(&[
         "holiday",
@@ -1890,10 +1879,6 @@ fn the_lab_and_holiday_commands_store_what_the_directory_reads() {
     .unwrap();
     assert!(!parsed_holiday.needs_password());
     assert!(parsed_holiday.is_write());
-    assert_eq!(
-        admin::parse(parsed_holiday.to_arguments()),
-        Ok(parsed_holiday)
-    );
     assert!(admin::USAGE.contains(
         "prakari-admin lab --db <file> --name <name> --turnaround-days <n> [--phone <phone>]"
     ));
@@ -1962,10 +1947,7 @@ fn removing_a_holiday_by_the_admin_command_deletes_it() {
         "--remove",
     ]))
     .unwrap();
-    assert_eq!(
-        admin::parse(parsed_remove.to_arguments()),
-        Ok(parsed_remove)
-    );
+    assert!(parsed_remove.is_write());
     assert_eq!(
         admin::parse(arguments(&[
             "holiday",

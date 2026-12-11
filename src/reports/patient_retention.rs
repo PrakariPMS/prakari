@@ -14,6 +14,7 @@ use crate::patients::display_name;
 use crate::permissions::Permission;
 use crate::visit_state::AppointmentStatus;
 
+use super::common::{BASIS_POINTS_SCALE, basis_points_cell};
 use super::model::{
     AppliedFilter, Cell, Column, ColumnKind, DefaultPeriod, Definition, Filter, Report, ReportDef,
     ReportError, ReportGroup, ReportRequest, Row,
@@ -23,7 +24,6 @@ const NAME: &str = "patient_retention";
 const DRILL_PREFIX: &str = "bucket:";
 const DENTIST: &str = "dentist";
 const HYGIENIST: &str = "hygienist";
-const SHARE_SCALE: i128 = 10_000;
 const ACTIVE_MONTHS: u32 = 12;
 const LAPSED_MONTHS: u32 = 18;
 
@@ -129,28 +129,18 @@ impl ClassifiedPatient {
     }
 }
 
-fn column(key: &str, label: &str, kind: ColumnKind, basis: Option<&str>, phi: bool) -> Column {
-    Column {
-        key: key.to_string(),
-        label: label.to_string(),
-        kind,
-        basis: basis.map(str::to_string),
-        phi,
-    }
-}
-
 fn summary_columns() -> Vec<Column> {
     vec![
-        column("segment", "Segment", ColumnKind::Text, None, false),
-        column("patients", "Patients", ColumnKind::Count, None, false),
-        column(
+        Column::new("segment", "Segment", ColumnKind::Text, None, false),
+        Column::new("patients", "Patients", ColumnKind::Count, None, false),
+        Column::new(
             "share",
             "Retention share",
             ColumnKind::Percent,
             Some("share of active, danger-zone, and lapsed living patients"),
             false,
         ),
-        column(
+        Column::new(
             "future_booked",
             "Future visit booked",
             ColumnKind::Count,
@@ -162,30 +152,30 @@ fn summary_columns() -> Vec<Column> {
 
 fn drill_columns() -> Vec<Column> {
     vec![
-        column("patient", "Patient", ColumnKind::Text, None, true),
-        column("last_visit", "Last visit", ColumnKind::Date, None, false),
-        column(
+        Column::new("patient", "Patient", ColumnKind::Text, None, true),
+        Column::new("last_visit", "Last visit", ColumnKind::Date, None, false),
+        Column::new(
             "last_provider",
             "Last provider",
             ColumnKind::Text,
             None,
             false,
         ),
-        column(
+        Column::new(
             "prior_provider",
             "Prior provider",
             ColumnKind::Text,
             None,
             false,
         ),
-        column(
+        Column::new(
             "future_visit",
             "Future visit",
             ColumnKind::Date,
             None,
             false,
         ),
-        column("status_note", "Status", ColumnKind::Text, None, false),
+        Column::new("status_note", "Status", ColumnKind::Text, None, false),
     ]
 }
 
@@ -431,15 +421,6 @@ fn classify_patient(
     }))
 }
 
-fn share_basis_points(count: i64, total: i64) -> Cell {
-    if total <= 0 {
-        return Cell::Empty;
-    }
-    Cell::Number(
-        ((i128::from(count) * SHARE_SCALE + i128::from(total) / 2) / i128::from(total)) as i64,
-    )
-}
-
 fn summary_report(
     db: &Db,
     request: &ReportRequest,
@@ -463,7 +444,7 @@ fn summary_report(
             let count = matches.len() as i64;
             let future = matches.iter().filter(|p| p.future_visit.is_some()).count() as i64;
             let share = if seg.is_retention_bucket() {
-                share_basis_points(count, retention_total)
+                basis_points_cell(count, retention_total)
             } else {
                 Cell::Empty
             };
@@ -481,7 +462,7 @@ fn summary_report(
         })
         .collect();
     let total_share = if retention_total > 0 {
-        Cell::Number(SHARE_SCALE as i64)
+        Cell::Number(BASIS_POINTS_SCALE as i64)
     } else {
         Cell::Empty
     };

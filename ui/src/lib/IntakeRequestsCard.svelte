@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { WebIntakeRequestPayload } from './api/types';
+  import OverlayCard from './OverlayCard.svelte';
   import { phoneLabel } from './menu/register';
   import { reliabilityBreakdownText, reliabilityPillText } from './reliability';
 
@@ -38,18 +39,13 @@
   }
 </script>
 
-<div class="layer" data-testid="intake-requests-card" role="dialog" aria-label="Intake requests">
-  <button class="scrim" type="button" aria-label="Close" onclick={onclose}></button>
-  <div class="panel">
-    <div class="head">
-      <div>
-        <h2>Intake requests · {officeName}</h2>
-        <p class="muted" data-testid="intake-requests-summary">
-          {requests.length} pending {requests.length === 1 ? 'request' : 'requests'}
-        </p>
-      </div>
-      <button class="close" type="button" aria-label="Close" onclick={onclose}>×</button>
-    </div>
+<OverlayCard testid="intake-requests-card" ariaLabel="Intake requests" width="1040px" {onclose}>
+  {#snippet heading()}
+    <h2>Intake requests · {officeName}</h2>
+    <p class="muted" data-testid="intake-requests-summary">
+      {requests.length} pending {requests.length === 1 ? 'request' : 'requests'}
+    </p>
+  {/snippet}
 
     {#if requests.length === 0}
       <p class="muted" data-testid="intake-requests-empty">No pending web intake requests.</p>
@@ -138,88 +134,9 @@
         <kbd>a</kbd> Accept &amp; book · <kbd>d</kbd> Decline · <kbd>j</kbd>/<kbd>k</kbd> Row · <kbd>Esc</kbd> Close
       </p>
     </div>
-  </div>
-</div>
+</OverlayCard>
 
 <style>
-  .layer {
-    position: fixed;
-    inset: 0;
-    z-index: 40;
-    display: flex;
-    justify-content: center;
-    align-items: flex-start;
-    padding: 8vh 16px 16px;
-  }
-
-  .scrim {
-    position: absolute;
-    inset: 0;
-    border: 0;
-    padding: 0;
-    background: color-mix(in srgb, var(--ink) 35%, transparent);
-    cursor: default;
-  }
-
-  .panel {
-    position: relative;
-    z-index: 1;
-    width: min(1040px, 100%);
-    max-height: calc(100vh - 12vh - 16px);
-    overflow: auto;
-    padding: 0 16px 16px;
-    background: var(--surface);
-    border: 1px solid var(--hairline);
-    border-radius: var(--radius-panel);
-    box-shadow: var(--shadow);
-    font-size: var(--text-base);
-  }
-
-  .head {
-    display: flex;
-    align-items: flex-start;
-    justify-content: space-between;
-    padding: 16px 0 8px;
-  }
-
-  h2 {
-    margin: 0;
-    font-size: var(--text-lg);
-    font-weight: 650;
-  }
-
-  .close {
-    width: 32px;
-    height: 32px;
-    border: 0;
-    border-radius: 8px;
-    background: transparent;
-    color: var(--secondary);
-    font-size: var(--text-xl);
-    line-height: 1;
-  }
-
-  table {
-    width: 100%;
-    border-collapse: collapse;
-  }
-
-  th,
-  td {
-    padding: 6px 8px;
-    text-align: left;
-    border-bottom: 1px solid var(--hairline);
-  }
-
-  th {
-    color: var(--secondary);
-    font-weight: 600;
-  }
-
-  tr.highlighted td {
-    background: var(--hairline);
-  }
-
   .actions {
     display: flex;
     gap: 6px;
@@ -250,9 +167,5 @@
 
   .keys {
     margin: 0;
-  }
-
-  .muted {
-    color: var(--secondary);
   }
 </style>

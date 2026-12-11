@@ -1,8 +1,7 @@
 use api::app::{AppState, Mode, router};
 use api::startup;
 use axum::Router;
-use axum::body::{Body, to_bytes};
-use axum::http::{Method, Request, StatusCode, header};
+use axum::http::{Method, StatusCode};
 use chrono::Days;
 use prakari::api_clients::{self, NewApiClient};
 use prakari::commands::CommandRequest;
@@ -14,7 +13,8 @@ use prakari::messaging::{
 };
 use prakari::permissions::Permission;
 use serde_json::{Value, json};
-use tower::ServiceExt;
+
+use crate::common::{request_with_headers, send};
 
 async fn call_tool_with_session(
     app: &Router,
@@ -23,32 +23,28 @@ async fn call_tool_with_session(
     name: &str,
     arguments: Value,
 ) -> Value {
-    let mut builder = Request::builder()
-        .method(Method::POST)
-        .uri("/mcp")
-        .header(header::CONTENT_TYPE, "application/json")
-        .header(header::AUTHORIZATION, format!("Bearer {token}"));
+    let auth = format!("Bearer {token}");
+    let mut headers = vec![("authorization", auth.as_str())];
     if let Some(sid) = session_id {
-        builder = builder.header("mcp-session-id", sid);
+        headers.push(("mcp-session-id", sid));
     }
-    let req = builder
-        .body(Body::from(
-            json!({
-                "jsonrpc": "2.0",
-                "id": 1,
-                "method": "tools/call",
-                "params": {
-                    "name": name,
-                    "arguments": arguments,
-                }
-            })
-            .to_string(),
-        ))
-        .unwrap();
-    let response = app.clone().oneshot(req).await.unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-    serde_json::from_slice(&body).unwrap()
+    let req = request_with_headers(
+        Method::POST,
+        "/mcp",
+        &headers,
+        Some(json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": name,
+                "arguments": arguments,
+            }
+        })),
+    );
+    let reply = send(app, req).await;
+    assert_eq!(reply.status, StatusCode::OK);
+    reply.json()
 }
 
 async fn call_tool(app: &Router, token: &str, name: &str, arguments: Value) -> Value {
@@ -56,29 +52,23 @@ async fn call_tool(app: &Router, token: &str, name: &str, arguments: Value) -> V
 }
 
 async fn init_session(app: &Router, token: &str) -> String {
-    let req = Request::builder()
-        .method(Method::POST)
-        .uri("/mcp")
-        .header(header::CONTENT_TYPE, "application/json")
-        .header(header::AUTHORIZATION, format!("Bearer {token}"))
-        .body(Body::from(
-            json!({
-                "jsonrpc": "2.0",
-                "id": 1,
-                "method": "initialize",
-                "params": { "protocolVersion": "2025-06-18" }
-            })
-            .to_string(),
-        ))
-        .unwrap();
-    let response = app.clone().oneshot(req).await.unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-    response
-        .headers()
-        .get("mcp-session-id")
+    let auth = format!("Bearer {token}");
+    let req = request_with_headers(
+        Method::POST,
+        "/mcp",
+        &[("authorization", &auth)],
+        Some(json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": { "protocolVersion": "2025-06-18" }
+        })),
+    );
+    let reply = send(app, req).await;
+    assert_eq!(reply.status, StatusCode::OK);
+    reply
+        .header("mcp-session-id")
         .expect("Mcp-Session-Id header")
-        .to_str()
-        .unwrap()
         .to_string()
 }
 
@@ -615,4 +605,366 @@ async fn mcp_read_and_write_tools_enforce_idempotency_sandbox_consent_masking_an
         .await
         .unwrap();
     assert!(audit_rows >= 8);
+}
+
+#[tokio::test]
+async fn mcp_sanitized_tools_preserve_allowlisted_fields_and_block_unlisted_phi() {
+    use api::mcp::session::{PhiDisclosureMode, sanitize_phi_value};
+
+    // 1. Fail-closed direct proof: newly added / unknown PHI fields are omitted in sanitized modes.
+    let mut raw_payload = json!({
+        "patient_id": "01PATIENT00000000000000099",
+        "display_name": "Marisol Vega",
+        "birth_date": "1986-09-14",
+        "chart_number": "C-104299",
+        "member_id": "GRP-88776655",
+        "balance_cents": 24500,
+        "guardian_full_name": "Mateo Vega",
+        "chart_narrative": "Patient mentioned anxiety about crown prep",
+        "emergency_contact_phone": "312-555-0199",
+        "ssn_last4": "9876",
+        "notes": "Free-text patient note",
+        "body": "Raw clinical note text"
+    });
+    sanitize_phi_value(&mut raw_payload, PhiDisclosureMode::Sanitized);
+    for unlisted in [
+        "guardian_full_name",
+        "chart_narrative",
+        "emergency_contact_phone",
+        "ssn_last4",
+        "notes",
+        "body",
+    ] {
+        assert!(
+            raw_payload.get(unlisted).is_none(),
+            "unlisted field '{unlisted}' leaked through sanitize_phi_value: {raw_payload}"
+        );
+    }
+    assert_eq!(
+        raw_payload["patient_id"],
+        json!("01PATIENT00000000000000099")
+    );
+    assert_eq!(raw_payload["display_name"], json!("M. V."));
+    assert_eq!(raw_payload["birth_date"], json!("1986"));
+    assert_eq!(raw_payload["chart_number"], json!("****4299"));
+    assert_eq!(raw_payload["member_id"], json!("****6655"));
+    assert_eq!(raw_payload["balance_cents"], json!(24500));
+
+    // 2. End-to-end verification across sanitized MCP tools against the demo database.
+    let store = startup::every_day_demo_store().unwrap();
+    let app = router(AppState::new(store.clone(), Mode::Demo), None);
+    let all_scopes: Vec<&'static str> = Permission::ALL.iter().map(|p| p.as_str()).collect();
+    let (_actor, token) = seed_full_mcp_token(&store, "allowlist", all_scopes, false).await;
+
+    let (marisol_patient_id, marisol_chart_id) = store
+        .call(|db| {
+            db.conn()
+                .query_row(
+                    "SELECT p.id, c.id \
+                     FROM patient p \
+                     JOIN person pe ON pe.id = p.person_id \
+                     JOIN chart c ON c.patient_id = p.id \
+                     WHERE pe.first_name = 'Marisol' AND pe.last_name = 'Vega' \
+                     LIMIT 1",
+                    [],
+                    |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+                )
+                .unwrap()
+        })
+        .await
+        .unwrap();
+
+    // Seed one patient-linked task with notes and one practice-level (non-patient) task with notes.
+    let patient_task = call_tool(
+        &app,
+        &token,
+        "create_staff_task",
+        json!({
+            "idempotency_key": "allowlist-patient-task",
+            "office_id": DEMO_OFFICE_ID,
+            "patient_id": marisol_patient_id,
+            "entity_kind": "patient",
+            "entity_id": marisol_patient_id,
+            "title": "Confirm crown pre-auth",
+            "notes": "Patient asked to call after 4pm at personal cell",
+            "priority": "important",
+        }),
+    )
+    .await;
+    assert!(patient_task.get("error").is_none(), "{patient_task}");
+    let patient_task_id = patient_task["result"]["structuredContent"]["task_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let practice_task = call_tool(
+        &app,
+        &token,
+        "create_staff_task",
+        json!({
+            "idempotency_key": "allowlist-practice-task",
+            "office_id": DEMO_OFFICE_ID,
+            "title": "Order nitrile gloves",
+            "notes": "Medium and large boxes from supplier",
+            "priority": "fyi",
+        }),
+    )
+    .await;
+    assert!(practice_task.get("error").is_none(), "{practice_task}");
+    let practice_task_id = practice_task["result"]["structuredContent"]["task_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let session_id = init_session(&app, &token).await;
+
+    // 2a. get_patient_summary (Sanitized): all non-PHI sections preserved, PHI masked.
+    let summary = call_tool_with_session(
+        &app,
+        &token,
+        Some(&session_id),
+        "get_patient_summary",
+        json!({ "patient_id": marisol_patient_id }),
+    )
+    .await;
+    assert!(summary.get("error").is_none(), "{summary}");
+    let s = &summary["result"]["structuredContent"];
+    assert_eq!(s["phi_disclosure_mode"], json!("sanitized"));
+    assert_eq!(s["phi_sanitized"], json!(true));
+    assert_eq!(s["patient_id"], json!(marisol_patient_id));
+    assert_eq!(s["chart_id"], json!(marisol_chart_id));
+    assert_eq!(s["home_office_id"], json!(DEMO_OFFICE_ID));
+    assert_eq!(s["display_name"], json!("M. V."));
+    assert_eq!(s["identifiers_masked"], json!(true));
+    assert!(s["money"]["balance_cents"].is_i64());
+    assert!(s["schedule"]["visit_withheld"].is_boolean());
+    assert!(
+        s["chart"]["coverages"]
+            .as_array()
+            .is_some_and(|c| !c.is_empty())
+    );
+    assert!(
+        s["chart"]["coverages"][0]["carrier_name"].is_string()
+            && s["chart"]["coverages"][0]["plan_name"].is_string()
+    );
+    assert!(
+        s["chart"]["plan"]["items"]
+            .as_array()
+            .is_some_and(|i| !i.is_empty())
+    );
+    assert!(
+        s["chart"]["plan"]["phases"]
+            .as_array()
+            .is_some_and(|p| !p.is_empty())
+    );
+    assert!(s["chart"]["identity"]["sex"].is_string() || s["chart"]["identity"]["sex"].is_null());
+    assert!(s["chart"]["identity"]["interpreter_needed"].is_boolean());
+    assert!(
+        !s.to_string().contains("Marisol") && !s.to_string().contains("Vega"),
+        "sanitized get_patient_summary leaked patient name: {s}"
+    );
+
+    // 2b. get_patient_clinical_record (Sanitized): sections preserved, notes withheld.
+    let clinical = call_tool_with_session(
+        &app,
+        &token,
+        Some(&session_id),
+        "get_patient_clinical_record",
+        json!({ "patient_id": marisol_patient_id }),
+    )
+    .await;
+    assert!(clinical.get("error").is_none(), "{clinical}");
+    let c = &clinical["result"]["structuredContent"];
+    assert_eq!(c["phi_disclosure_mode"], json!("sanitized"));
+    assert_eq!(c["patient_id"], json!(marisol_patient_id));
+    assert_eq!(c["chart_id"], json!(marisol_chart_id));
+    assert!(c["sections"]["medical_history"]["allergy_status"]["status"].is_string());
+    assert!(c["sections"]["procedures"]["total_count"].is_u64());
+    assert!(
+        c["sections"]["procedures"]["entries"]
+            .as_array()
+            .is_some_and(|e| !e.is_empty())
+    );
+    assert!(c["sections"]["perio"].is_array());
+    assert!(c["sections"]["prescriptions"].is_array());
+    assert!(c["sections"]["referrals"].is_array());
+    assert_eq!(
+        c["sections"]["notes"]["notes_withheld_by_phi_mode"],
+        json!(true)
+    );
+    assert!(c["sections"]["notes"]["message"].is_string());
+    assert!(c["sections"]["notes"].get("items").is_none());
+
+    // 2c. get_claim_followup_context, calculate_treatment_estimate, get_morning_huddle,
+    //     get_day_schedule, get_patient_ledger, list_daily_exceptions, list_staff_tasks,
+    //     list_schedule_queues (all in Sanitized mode).
+    let claims = call_tool_with_session(
+        &app,
+        &token,
+        Some(&session_id),
+        "get_claim_followup_context",
+        json!({ "patient_id": marisol_patient_id }),
+    )
+    .await;
+    assert!(claims.get("error").is_none(), "{claims}");
+    let cl = &claims["result"]["structuredContent"];
+    assert_eq!(cl["patient_id"], json!(marisol_patient_id));
+    assert!(cl["claims"].as_array().is_some_and(|a| !a.is_empty()));
+    assert!(cl["claims"][0]["claim_id"].is_string());
+    assert!(cl["claims"][0]["status"].is_string());
+    assert!(cl["claims"][0]["fee_cents"].is_i64());
+
+    let est = call_tool_with_session(
+        &app,
+        &token,
+        Some(&session_id),
+        "calculate_treatment_estimate",
+        json!({ "chart_id": marisol_chart_id }),
+    )
+    .await;
+    assert!(est.get("error").is_none(), "{est}");
+    let e = &est["result"]["structuredContent"];
+    assert_eq!(e["chart_id"], json!(marisol_chart_id));
+    assert!(e["totals"]["fee_cents"].is_i64());
+    assert!(e["lines"].as_array().is_some_and(|l| !l.is_empty()));
+    assert!(e["lines"][0]["code"].is_string());
+    assert!(e["lines"][0]["fee_cents"].is_i64());
+
+    let huddle = call_tool_with_session(
+        &app,
+        &token,
+        Some(&session_id),
+        "get_morning_huddle",
+        json!({ "office_id": DEMO_OFFICE_ID }),
+    )
+    .await;
+    assert!(huddle.get("error").is_none(), "{huddle}");
+    let h = &huddle["result"]["structuredContent"];
+    assert_eq!(h["office_id"], json!(DEMO_OFFICE_ID));
+    assert!(h["office_name"].is_string());
+    assert!(h["scheduled_count"].is_i64());
+    assert!(h["utilization_pct_bp"].is_i64());
+    assert!(h["yesterday"]["date"].is_string());
+    assert!(h["provider_summaries"].is_array());
+    assert!(h["highlights"].is_array());
+    assert!(
+        !h.to_string().contains("Marisol") && !h.to_string().contains("Vega"),
+        "sanitized get_morning_huddle leaked patient name: {h}"
+    );
+
+    let day_sched = call_tool_with_session(
+        &app,
+        &token,
+        Some(&session_id),
+        "get_day_schedule",
+        json!({ "office_id": DEMO_OFFICE_ID }),
+    )
+    .await;
+    assert!(day_sched.get("error").is_none(), "{day_sched}");
+    let ds = &day_sched["result"]["structuredContent"];
+    assert_eq!(ds["office_id"], json!(DEMO_OFFICE_ID));
+    assert!(ds["operatories"].as_array().is_some_and(|o| !o.is_empty()));
+    assert!(ds["operatories"][0]["name"].is_string());
+    assert!(ds["utilization"]["utilization_pct_bp"].is_i64());
+    assert!(
+        !ds.to_string().contains("Marisol") && !ds.to_string().contains("Vega"),
+        "sanitized get_day_schedule leaked patient name: {ds}"
+    );
+
+    let ledger = call_tool_with_session(
+        &app,
+        &token,
+        Some(&session_id),
+        "get_patient_ledger",
+        json!({ "patient_id": marisol_patient_id }),
+    )
+    .await;
+    assert!(ledger.get("error").is_none(), "{ledger}");
+    let l = &ledger["result"]["structuredContent"];
+    assert_eq!(l["display_name"], json!("M. V."));
+    assert!(
+        l["responsible_person_id"]
+            .as_str()
+            .is_some_and(|id| id.starts_with("****"))
+    );
+    assert!(l["summary"]["balance_cents"].is_i64());
+    assert!(l["recent_rows"].is_array());
+
+    let tasks_resp = call_tool_with_session(
+        &app,
+        &token,
+        Some(&session_id),
+        "list_staff_tasks",
+        json!({ "office_id": DEMO_OFFICE_ID }),
+    )
+    .await;
+    assert!(tasks_resp.get("error").is_none(), "{tasks_resp}");
+    let tasks_arr = tasks_resp["result"]["structuredContent"]["tasks"]
+        .as_array()
+        .unwrap();
+    let p_task = tasks_arr
+        .iter()
+        .find(|t| t["task_id"] == json!(patient_task_id))
+        .expect("patient task present");
+    assert_eq!(p_task["patient_name"], json!("M. V."));
+    assert_eq!(p_task["notes"], Value::Null);
+    let np_task = tasks_arr
+        .iter()
+        .find(|t| t["task_id"] == json!(practice_task_id))
+        .expect("practice task present");
+    assert_eq!(
+        np_task["notes"],
+        json!("Medium and large boxes from supplier")
+    );
+
+    for queue in [
+        "waitlist",
+        "cancelled_visits",
+        "short_notice",
+        "lab_deliveries",
+    ] {
+        let q_resp = call_tool_with_session(
+            &app,
+            &token,
+            Some(&session_id),
+            "list_schedule_queues",
+            json!({ "queue": queue, "office_id": DEMO_OFFICE_ID }),
+        )
+        .await;
+        assert!(q_resp.get("error").is_none(), "{queue}: {q_resp}");
+        assert_eq!(q_resp["result"]["structuredContent"]["queue"], json!(queue));
+        assert!(q_resp["result"]["structuredContent"]["items"].is_array());
+    }
+
+    // 3. Elevate to Full mode and verify clinical notes body and full names are revealed.
+    let elevated = call_tool_with_session(
+        &app,
+        &token,
+        Some(&session_id),
+        "set_session_phi_mode",
+        json!({
+            "mode": "full",
+            "confirmed_by_doctor": true,
+            "reason": "Doctor clinical record review"
+        }),
+    )
+    .await;
+    assert!(elevated.get("error").is_none(), "{elevated}");
+
+    let clinical_full = call_tool_with_session(
+        &app,
+        &token,
+        Some(&session_id),
+        "get_patient_clinical_record",
+        json!({ "patient_id": marisol_patient_id, "sections": ["notes"] }),
+    )
+    .await;
+    assert!(clinical_full.get("error").is_none(), "{clinical_full}");
+    let cf = &clinical_full["result"]["structuredContent"];
+    assert_eq!(cf["phi_disclosure_mode"], json!("full"));
+    assert_eq!(
+        cf["sections"]["notes"]["notes_withheld_by_phi_mode"],
+        json!(false)
+    );
+    assert!(cf["sections"]["notes"]["items"].is_array());
 }

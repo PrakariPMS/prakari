@@ -271,10 +271,18 @@ fn last_path_segment(text: &str) -> String {
 fn json_extractors(text: &str) -> Vec<Extractor> {
     text.match_indices("Json<")
         .map(|(index, _)| {
-            let before = text[..index].trim_end_matches("axum::");
+            let before = &text[..index];
+            let is_strict = before.ends_with("Strict")
+                && !before[..before.len() - "Strict".len()]
+                    .ends_with(|c: char| c.is_ascii_alphanumeric() || c == '_');
+            let in_result = if is_strict {
+                true
+            } else {
+                before.trim_end_matches("axum::").ends_with("Result<")
+            };
             Extractor {
                 name: last_path_segment(&text[index + "Json<".len()..]),
-                in_result: before.ends_with("Result<"),
+                in_result,
             }
         })
         .collect()
@@ -609,6 +617,9 @@ async fn f() -> Result<Json<Six>, ApiError> {}
 async fn g(body: Json<payload::Seven>) {}
 async fn h(body: Result<Json<payload::Eight>, JsonRejection>) {}
 async fn i(body: Result<Json<crate::a::Nine>, JsonRejection>) {}
+async fn j(StrictJson(body): StrictJson<Ten>) {}
+async fn k(StrictJson(body): super::StrictJson<payload::Eleven>) {}
+async fn l(body: NotStrictJson<Twelve>) {}
 "##;
     let found: Vec<(String, bool)> = json_extractors(text)
         .into_iter()
@@ -624,6 +635,9 @@ async fn i(body: Result<Json<crate::a::Nine>, JsonRejection>) {}
         ("Seven", false),
         ("Eight", true),
         ("Nine", true),
+        ("Ten", true),
+        ("Eleven", true),
+        ("Twelve", false),
     ]
     .into_iter()
     .map(|(name, wrapped)| (name.to_string(), wrapped))

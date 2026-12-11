@@ -32,11 +32,7 @@ pub(crate) enum ApplyFailure {
     Database(rusqlite::Error),
 }
 
-impl From<rusqlite::Error> for ApplyFailure {
-    fn from(failure: rusqlite::Error) -> Self {
-        ApplyFailure::Database(failure)
-    }
-}
+crate::commands::command_error_impl!(db: ApplyFailure);
 
 pub fn stored_state(db: &Db, user_id: &str) -> rusqlite::Result<DeactivationState> {
     db.conn().query_row(

@@ -1,54 +1,19 @@
 use alloc::vec::Vec;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ReviewOutcome {
-    Reviewed,
-    Flagged,
-}
-
-impl ReviewOutcome {
-    pub const ALL: [ReviewOutcome; 2] = [ReviewOutcome::Reviewed, ReviewOutcome::Flagged];
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            ReviewOutcome::Reviewed => "reviewed",
-            ReviewOutcome::Flagged => "flagged",
-        }
-    }
-
-    pub fn parse(text: &str) -> Option<ReviewOutcome> {
-        ReviewOutcome::ALL
-            .into_iter()
-            .find(|outcome| outcome.as_str() == text)
+closed_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum ReviewOutcome {
+        Reviewed => "reviewed",
+        Flagged => "flagged",
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ReviewState {
-    Unreviewed,
-    Reviewed,
-    Flagged,
-}
-
-impl ReviewState {
-    pub const ALL: [ReviewState; 3] = [
-        ReviewState::Unreviewed,
-        ReviewState::Reviewed,
-        ReviewState::Flagged,
-    ];
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            ReviewState::Unreviewed => "unreviewed",
-            ReviewState::Reviewed => "reviewed",
-            ReviewState::Flagged => "flagged",
-        }
-    }
-
-    pub fn parse(text: &str) -> Option<ReviewState> {
-        ReviewState::ALL
-            .into_iter()
-            .find(|state| state.as_str() == text)
+closed_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum ReviewState {
+        Unreviewed => "unreviewed",
+        Reviewed => "reviewed",
+        Flagged => "flagged",
     }
 }
 
@@ -73,28 +38,16 @@ pub struct ReviewCtx {
     pub on_review_day: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ReviewRefusal {
-    OwnUse,
-    AlreadyReviewed,
-    NotReviewed,
-    NotTheReviewer,
-    ReviewNotToday,
-}
-
-impl core::fmt::Display for ReviewRefusal {
-    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        formatter.write_str(match self {
-            Self::OwnUse => "own use",
-            Self::AlreadyReviewed => "already reviewed",
-            Self::NotReviewed => "not reviewed",
-            Self::NotTheReviewer => "not the reviewer",
-            Self::ReviewNotToday => "review not today",
-        })
+closed_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum ReviewRefusal: error {
+        OwnUse => "own use",
+        AlreadyReviewed => "already reviewed",
+        NotReviewed => "not reviewed",
+        NotTheReviewer => "not the reviewer",
+        ReviewNotToday => "review not today",
     }
 }
-
-impl core::error::Error for ReviewRefusal {}
 
 pub fn transition(
     state: ReviewState,

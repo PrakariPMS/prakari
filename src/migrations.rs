@@ -49,11 +49,7 @@ pub enum MigrationError {
     Database(rusqlite::Error),
 }
 
-impl From<rusqlite::Error> for MigrationError {
-    fn from(failure: rusqlite::Error) -> Self {
-        MigrationError::Database(failure)
-    }
-}
+crate::commands::command_error_impl!(db: MigrationError);
 
 impl fmt::Display for MigrationError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {

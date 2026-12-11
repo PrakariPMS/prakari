@@ -45,7 +45,8 @@
         "operationId": "getOpenApiSpec",
         "summary": "Read the published API v1 OpenAPI reference",
         "responses": {
-          "200": { "description": "OpenAPI 3.1.0 specification document" }
+          "200": { "description": "OpenAPI 3.1.0 specification document" },
+          "400": { "description": "Unexpected query parameter" }
         }
       }
     },
@@ -56,6 +57,7 @@
         "security": [{ "bearerAuth": [] }],
         "responses": {
           "200": { "description": "Authenticated client metadata, scopes, environment, and rate-limit window status" },
+          "400": { "description": "Unexpected query parameter" },
           "401": { "description": "Missing, invalid, or revoked bearer token" },
           "429": { "description": "Per-client rate limit exceeded (includes Retry-After header)" }
         }
@@ -76,6 +78,7 @@
           "400": { "description": "Invalid date or query parameter" },
           "401": { "description": "Unauthenticated or revoked token" },
           "403": { "description": "Client lacks report.production scope or office access" },
+          "404": { "description": "Unknown office_id" },
           "429": { "description": "Per-client rate limit exceeded" }
         }
       }
@@ -95,6 +98,7 @@
           "400": { "description": "Invalid date or query parameter" },
           "401": { "description": "Unauthenticated or revoked token" },
           "403": { "description": "Client lacks schedule.view scope or office access" },
+          "404": { "description": "Unknown office_id" },
           "429": { "description": "Per-client rate limit exceeded" }
         }
       },
@@ -124,8 +128,10 @@
         },
         "responses": {
           "201": { "description": "Appointment booked (or replayed idempotently for the same idempotency_key)" },
+          "400": { "description": "Malformed body, empty idempotency_key, or invalid local timestamp" },
           "401": { "description": "Unauthenticated or revoked token" },
           "403": { "description": "Client lacks schedule.book scope or office access" },
+          "404": { "description": "Unknown patient, office, operatory, or provider" },
           "409": { "description": "Slot conflict or idempotency_key reused with different body" },
           "429": { "description": "Per-client rate limit exceeded" }
         }
@@ -156,8 +162,10 @@
         },
         "responses": {
           "201": { "description": "Payment posted (or replayed idempotently for the same idempotency_key)" },
+          "400": { "description": "Malformed body, empty idempotency_key, or unknown tender" },
           "401": { "description": "Unauthenticated or revoked token" },
           "403": { "description": "Client lacks money.receive scope or office access" },
+          "404": { "description": "Unknown patient" },
           "409": { "description": "Period closed or idempotency_key reused with different body" },
           "429": { "description": "Per-client rate limit exceeded" }
         }
@@ -194,8 +202,10 @@
         },
         "responses": {
           "201": { "description": "Image or CBCT volume stored and attached to chart and tooth" },
+          "400": { "description": "Malformed body, empty idempotency_key, invalid date, invalid base64, or invalid sidecar" },
           "401": { "description": "Unauthenticated or revoked token" },
           "403": { "description": "Client lacks chart.record scope" },
+          "404": { "description": "Unknown patient, chart, document, or procedure" },
           "409": { "description": "Validation refusal or idempotency_key reused with different body" },
           "429": { "description": "Per-client rate limit exceeded" }
         }
@@ -208,6 +218,7 @@
         "security": [{ "bearerAuth": ["setup.office"] }],
         "responses": {
           "200": { "description": "Integration health summary list" },
+          "400": { "description": "Unexpected query parameter" },
           "401": { "description": "Unauthenticated or revoked token" },
           "403": { "description": "Client lacks setup.office scope" },
           "429": { "description": "Per-client rate limit exceeded" }

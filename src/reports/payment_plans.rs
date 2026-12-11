@@ -125,48 +125,38 @@ fn by_urgency(left: &MissedPlan, right: &MissedPlan) -> Ordering {
         .then_with(|| left.plan_id.cmp(&right.plan_id))
 }
 
-fn column(key: &str, label: &str, kind: ColumnKind, basis: Option<&str>, phi: bool) -> Column {
-    Column {
-        key: key.to_string(),
-        label: label.to_string(),
-        kind,
-        basis: basis.map(str::to_string),
-        phi,
-    }
-}
-
 fn columns() -> Vec<Column> {
     vec![
-        column("patient", "Patient", ColumnKind::Text, None, true),
-        column(
+        Column::new("patient", "Patient", ColumnKind::Text, None, true),
+        Column::new(
             "missed_amount",
             "Missed",
             ColumnKind::Money,
             Some(MISSED_BASIS),
             false,
         ),
-        column(
+        Column::new(
             "missed_count",
             "Missed count",
             ColumnKind::Count,
             None,
             false,
         ),
-        column(
+        Column::new(
             "earliest_missed",
             "Earliest missed",
             ColumnKind::Date,
             None,
             false,
         ),
-        column(
+        Column::new(
             "balance",
             "Plan balance",
             ColumnKind::Money,
             Some(BALANCE_BASIS),
             false,
         ),
-        column(
+        Column::new(
             "total",
             "Plan total",
             ColumnKind::Money,

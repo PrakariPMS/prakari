@@ -1,4 +1,5 @@
 <script lang="ts">
+  import OverlayCard from './OverlayCard.svelte';
   import { FOUR_KEY_FLOOR, QUICKLINE_EXAMPLES } from './learnContent';
 
   type TabId = 'start' | 'quickline';
@@ -23,27 +24,24 @@
 
 <svelte:window onkeydowncapture={onWindowKeyDown} />
 
-<div
-  class="scrim"
-  role="presentation"
-  onclick={(event) => {
-    if (event.target === event.currentTarget) onclose();
-  }}
+<OverlayCard
+  testid="learn-card"
+  ariaLabel="Learn Prakari"
+  width="720px"
+  zIndex={45}
+  variant="centered"
+  layout="modal"
+  modal
+  hideClose
+  {onclose}
 >
-  <div
-    class="modal"
-    role="dialog"
-    aria-modal="true"
-    aria-label="Learn Prakari"
-    data-testid="learn-card"
-  >
-    <header class="head">
-      <div>
-        <h2 class="title">Learn Prakari</h2>
-        <p class="subtitle">Master the four-key floor first—discover everything else as you work.</p>
-      </div>
-      <button type="button" class="btn" data-testid="learn-close" onclick={onclose}>Done</button>
-    </header>
+  {#snippet heading()}
+    <h2 class="title">Learn Prakari</h2>
+    <p class="subtitle">Master the four-key floor first—discover everything else as you work.</p>
+  {/snippet}
+  {#snippet headerActions()}
+    <button type="button" class="btn" data-testid="learn-close" onclick={onclose}>Done</button>
+  {/snippet}
 
     <div class="tabs" role="tablist" aria-label="Learn sections">
       <button
@@ -122,43 +120,9 @@
     <footer class="foot">
       <span class="foot-hint">Open anytime with <kbd>Space</kbd> <kbd>s</kbd> <kbd>h</kbd> or from <kbd>?</kbd> · Press <kbd>Esc</kbd> to close</span>
     </footer>
-  </div>
-</div>
+</OverlayCard>
 
 <style>
-  .scrim {
-    position: fixed;
-    z-index: 45;
-    inset: 0;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    padding: var(--space-4);
-    background: color-mix(in srgb, var(--ink) 45%, transparent);
-  }
-
-  .modal {
-    width: min(720px, 100%);
-    max-height: 85vh;
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-3);
-    padding: var(--space-4);
-    border: 1px solid var(--hairline);
-    border-radius: var(--radius-panel);
-    background: var(--surface);
-    color: var(--ink);
-    box-shadow: var(--shadow);
-    overflow: hidden;
-  }
-
-  .head {
-    display: flex;
-    align-items: flex-start;
-    justify-content: space-between;
-    gap: var(--space-3);
-  }
-
   .title {
     margin: 0;
     font-size: var(--text-lg);

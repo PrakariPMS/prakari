@@ -1,5 +1,7 @@
 use chrono::{Months, NaiveDate};
 use rusqlite::{OptionalExtension, params};
+use serde::Serialize;
+use ts_rs::TS;
 
 use crate::commands::{self, CommandError, CommandRequest};
 use crate::dates::SqlDate;
@@ -25,7 +27,9 @@ pub struct NewPaymentPlan<'a> {
     pub first_monthly_on: NaiveDate,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(rename = "PaymentPlanInstallmentKindPayload")]
 pub enum InstallmentKind {
     Down,
     Monthly,
@@ -52,7 +56,9 @@ impl InstallmentKind {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(rename = "PaymentPlanInstallmentStandingPayload")]
 pub enum InstallmentStanding {
     Paid,
     Due,
@@ -69,7 +75,9 @@ pub struct Installment {
     pub standing: InstallmentStanding,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(rename = "PaymentPlanActionPayload")]
 pub enum PlanAction {
     End,
 }
@@ -105,27 +113,7 @@ pub enum PaymentPlanError {
     Database(rusqlite::Error),
 }
 
-impl From<rusqlite::Error> for PaymentPlanError {
-    fn from(failure: rusqlite::Error) -> Self {
-        PaymentPlanError::Database(failure)
-    }
-}
-
-impl From<ZoneError> for PaymentPlanError {
-    fn from(failure: ZoneError) -> Self {
-        PaymentPlanError::Zone(failure)
-    }
-}
-
-impl From<PaymentPlanError> for CommandError {
-    fn from(failure: PaymentPlanError) -> Self {
-        match failure {
-            PaymentPlanError::Database(failure) => CommandError::Database(failure),
-            PaymentPlanError::Zone(failure) => failure.into(),
-            other => CommandError::PaymentPlan(other),
-        }
-    }
-}
+crate::commands::command_error_impl!(PaymentPlanError => PaymentPlan, zone: zone_wrap, into: [Zone]);
 
 struct Subject {
     chart_id: String,

@@ -1,7 +1,7 @@
 use axum::Json;
 use axum::extract::State;
+use axum::routing::get;
 use prakari::analytics::{self, ScorecardRequest};
-use prakari::commands::{CommandError, Reader};
 use prakari::dates::parse_date;
 use prakari::day_book::DayBookError;
 use prakari::local_time::ZoneError;
@@ -9,8 +9,17 @@ use prakari::reports::model::{PeriodName, ReportError};
 use serde::Deserialize;
 
 use super::ledger::money_failure;
-use super::{ApiError, AppState, Authenticated, Params};
+use super::{
+    ApiError, ApiRoutes, AppState, Authenticated, IdempotencyMapping, Params,
+    map_common_command_error,
+};
 use crate::payload::{MorningHuddlePayload, PracticeScorecardPayload};
+
+pub(super) fn routes() -> ApiRoutes {
+    ApiRoutes::new()
+        .query_route("/huddle", get(read_morning_huddle))
+        .query_route("/scorecard", get(read_practice_scorecard))
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -30,10 +39,9 @@ pub(super) struct ScorecardQuery {
 
 fn huddle_failure(failure: DayBookError) -> ApiError {
     match failure {
-        DayBookError::Command(
-            CommandError::SystemUser | CommandError::UnknownUser | CommandError::Deactivated,
-        ) => ApiError::Unauthenticated,
-        DayBookError::Command(CommandError::Forbidden { .. }) => ApiError::Forbidden,
+        DayBookError::Command(err) => {
+            map_common_command_error(err, IdempotencyMapping::Unexpected, ApiError::internal)
+        }
         DayBookError::Zone(ZoneError::UnknownOffice) => ApiError::NotFound,
         other => ApiError::internal(other),
     }
@@ -51,7 +59,7 @@ fn scorecard_failure(failure: ReportError) -> ApiError {
     }
 }
 
-pub(super) async fn read_morning_huddle(
+async fn read_morning_huddle(
     State(app): State<AppState>,
     caller: Authenticated,
     Params(query): Params<HuddleQuery>,
@@ -63,20 +71,16 @@ pub(super) async fn read_morning_huddle(
         .transpose()?;
     let office_id = query.office_id;
     let huddle = app
-        .store
-        .call(move |db| {
-            let reader = Reader {
-                user_id: &caller.user_id,
-            };
-            analytics::morning_huddle(db, &reader, &office_id, date)
+        .run_read(caller, move |db, reader| {
+            analytics::morning_huddle(db, reader, &office_id, date)
+                .map(Into::into)
+                .map_err(huddle_failure)
         })
-        .await
-        .map_err(ApiError::internal)?
-        .map_err(huddle_failure)?;
-    Ok(Json(huddle.into()))
+        .await?;
+    Ok(Json(huddle))
 }
 
-pub(super) async fn read_practice_scorecard(
+async fn read_practice_scorecard(
     State(app): State<AppState>,
     caller: Authenticated,
     Params(query): Params<ScorecardQuery>,
@@ -103,15 +107,11 @@ pub(super) async fn read_practice_scorecard(
         office_id: query.office_id,
     };
     let scorecard = app
-        .store
-        .call(move |db| {
-            let reader = Reader {
-                user_id: &caller.user_id,
-            };
-            analytics::practice_scorecard(db, &reader, &req)
+        .run_read(caller, move |db, reader| {
+            analytics::practice_scorecard(db, reader, &req)
+                .map(Into::into)
+                .map_err(scorecard_failure)
         })
-        .await
-        .map_err(ApiError::internal)?
-        .map_err(scorecard_failure)?;
-    Ok(Json(scorecard.into()))
+        .await?;
+    Ok(Json(scorecard))
 }

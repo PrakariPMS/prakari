@@ -1,35 +1,31 @@
 use axum::Json;
 use axum::extract::State;
-use axum::extract::rejection::JsonRejection;
-use prakari::commands::{CommandError, CommandRequest};
+use axum::routing::post;
+use prakari::commands::CommandError;
 use prakari::dates::{parse_date, parse_time_of_day};
 use prakari::hours::{self, DayHours, HoursChange, HoursError, HoursSubject, TimeRange};
-use prakari::local_time::ZoneError;
 
-use super::{ApiError, AppState, Authenticated, payload_hash};
+use super::{
+    ApiError, ApiRoutes, AppState, Authenticated, IdempotencyMapping, StrictJson,
+    map_common_command_error, refusal, require_idempotency_key, zone_failure,
+};
 use crate::payload::{HoursSetPayload, HoursSubjectRequest, SetHoursRequest};
 
-pub(super) async fn post_hours(
+pub(super) fn routes() -> ApiRoutes {
+    ApiRoutes::new().route("/hours", post(post_hours))
+}
+
+async fn post_hours(
     State(app): State<AppState>,
     caller: Authenticated,
-    body: Result<Json<SetHoursRequest>, JsonRejection>,
+    StrictJson(body): StrictJson<SetHoursRequest>,
 ) -> Result<Json<HoursSetPayload>, ApiError> {
-    let Json(body) = body.map_err(|_| ApiError::MalformedBody)?;
-    if body.idempotency_key.is_empty() {
-        return Err(ApiError::EmptyIdempotencyKey);
-    }
+    require_idempotency_key(&body.idempotency_key)?;
     let starts_on = parse_date(&body.starts_on).ok_or(ApiError::InvalidDate)?;
     let weeks = hours_weeks(&body)?;
-    let user_id = caller.user_id;
+    let key = body.idempotency_key.clone();
     let set = app
-        .store
-        .call(move |db| {
-            let request_hash = payload_hash(&body)?;
-            let request = CommandRequest {
-                user_id: &user_id,
-                idempotency_key: &body.idempotency_key,
-                request_hash: &request_hash,
-            };
+        .run_command(caller, key, AppState::hash(&body), move |db, request| {
             let subject = match &body.subject {
                 HoursSubjectRequest::Office {} => HoursSubject::Office,
                 HoursSubjectRequest::Provider { id } => HoursSubject::Provider(id),
@@ -41,14 +37,13 @@ pub(super) async fn post_hours(
                 starts_on,
                 weeks: &weeks,
             };
-            hours::set_hours(db, &request, &change)
+            hours::set_hours(db, request, &change)
                 .map(|stranded| HoursSetPayload {
                     stranded: stranded.into_iter().map(Into::into).collect(),
                 })
                 .map_err(hours_failure)
         })
-        .await
-        .map_err(ApiError::internal)??;
+        .await?;
     Ok(Json(set))
 }
 
@@ -81,28 +76,12 @@ fn hours_weeks(body: &SetHoursRequest) -> Result<Vec<Vec<DayHours>>, ApiError> {
 }
 
 pub(super) fn hours_failure(failure: CommandError) -> ApiError {
-    match failure {
-        CommandError::SystemUser | CommandError::UnknownUser | CommandError::Deactivated => {
-            ApiError::Unauthenticated
-        }
-        CommandError::Forbidden { .. } => ApiError::Forbidden,
-        CommandError::IdempotencyKeyReused { .. } => ApiError::Conflict("idempotency_key_reused"),
-        CommandError::OfflineClockSkewExceeded {
-            office_pc_id,
-            skew_ms,
-            limit_ms,
-        } => ApiError::offline_clock_skew_exceeded(office_pc_id, skew_ms, limit_ms),
+    map_common_command_error(failure, IdempotencyMapping::Conflict, |other| match other {
         CommandError::Hours(HoursError::UnreadableResult) => {
             ApiError::internal(CommandError::Hours(HoursError::UnreadableResult))
         }
-        CommandError::Hours(failure) => ApiError::Refused {
-            code: failure.code(),
-            message: failure.sentence().to_string(),
-            visit: None,
-        },
-        CommandError::Zone(ZoneError::UnknownOffice | ZoneError::UnknownPractice) => {
-            ApiError::NotFound
-        }
+        CommandError::Hours(failure) => refusal(failure.code(), failure.sentence()),
+        CommandError::Zone(error) => zone_failure(error),
         other => ApiError::internal(other),
-    }
+    })
 }

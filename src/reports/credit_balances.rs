@@ -5,9 +5,10 @@ use crate::db::Db;
 use crate::permissions::Permission;
 use crate::receipts;
 
+use super::common::office_in_scope;
 use super::model::{
-    Cell, Column, ColumnKind, DefaultPeriod, Definition, Report, ReportDef, ReportError,
-    ReportGroup, ReportRequest, Row,
+    Cell, Column, DefaultPeriod, Definition, Report, ReportDef, ReportError, ReportGroup,
+    ReportRequest, Row,
 };
 
 const NAME: &str = "credit_balances";
@@ -52,30 +53,14 @@ struct Listed {
     reason: String,
 }
 
-fn column(key: &str, label: &str, kind: ColumnKind, basis: Option<&str>, phi: bool) -> Column {
-    Column {
-        key: key.to_string(),
-        label: label.to_string(),
-        kind,
-        basis: basis.map(str::to_string),
-        phi,
-    }
-}
-
 fn columns() -> Vec<Column> {
     vec![
-        column("patient", "Patient", ColumnKind::Text, None, true),
-        column("received", "Received", ColumnKind::Date, None, false),
-        column("tender", "Tender", ColumnKind::Text, None, false),
-        column("paid", "Paid", ColumnKind::Money, Some(PAID_BASIS), false),
-        column(
-            "credit",
-            "Credit",
-            ColumnKind::Money,
-            Some(CREDIT_BASIS),
-            false,
-        ),
-        column("reason", "Reason", ColumnKind::Text, None, false),
+        Column::phi_text("patient", "Patient"),
+        Column::date("received", "Received"),
+        Column::text("tender", "Tender"),
+        Column::money("paid", "Paid", PAID_BASIS),
+        Column::money("credit", "Credit", CREDIT_BASIS),
+        Column::text("reason", "Reason"),
     ]
 }
 
@@ -156,10 +141,6 @@ fn reason_text(reasons: &[String]) -> String {
     }
 }
 
-fn in_scope(office_id: &str, held: &BTreeSet<String>, requested: Option<&str>) -> bool {
-    held.contains(office_id) && requested.is_none_or(|office| office == office_id)
-}
-
 fn listed(
     db: &Db,
     held: &BTreeSet<String>,
@@ -167,7 +148,7 @@ fn listed(
 ) -> Result<Vec<Listed>, ReportError> {
     let mut rows = Vec::new();
     for credit in credits(db)? {
-        if credit.credit_cents <= 0 || !in_scope(&credit.office_id, held, office_id) {
+        if credit.credit_cents <= 0 || !office_in_scope(&credit.office_id, held, office_id) {
             continue;
         }
         if !receipts::receipt_state(db, &credit.receipt_id)?.accepts_money_commands() {

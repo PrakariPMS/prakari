@@ -1,10 +1,10 @@
 use axum::Json;
-use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
+use axum::routing::{get, post};
 use prakari::clinical::ClinicalError;
 use prakari::clinical_corrections::UndoBlock;
-use prakari::commands::{CommandRequest, Reader};
+use prakari::commands::CommandRequest;
 use prakari::dates::parse_date;
 use prakari::perio::{self, SrpDecisionInput, SurfaceRecessionInput};
 use prakari::perio_comparison;
@@ -12,7 +12,7 @@ use prakari::sha256::sha256_hex;
 use serde::Deserialize;
 
 use super::chart_refusals::{chart_command_failure, clinical_command_failure};
-use super::{ApiError, AppState, Authenticated, Params, chart_read_failure};
+use super::{ApiError, ApiRoutes, AppState, Authenticated, Params, StrictJson, chart_read_failure};
 use crate::payload::PerioComparisonPayload;
 use crate::payload::{
     self, DecideSrpRecommendationRequest, PerioExamExportPayload, PerioExamPayload,
@@ -20,23 +20,49 @@ use crate::payload::{
     RecordPerioSurfaceRecessionResponse, SrpDecisionOutcomePayload,
 };
 
-pub(super) async fn read_current_perio(
+pub(super) fn routes() -> ApiRoutes {
+    ApiRoutes::new()
+        .route("/charts/{chart_id}/perio", get(read_current_perio))
+        .query_route("/charts/{chart_id}/perio/exams", get(read_perio_exams))
+        .route(
+            "/charts/{chart_id}/perio/exams/{exam_id}",
+            get(read_past_perio_exam),
+        )
+        .route(
+            "/charts/{chart_id}/perio/exams/{exam_id}/comparison",
+            get(read_perio_comparison),
+        )
+        .route(
+            "/charts/{chart_id}/perio/exams/{exam_id}/export",
+            get(export_perio_exam),
+        )
+        .route(
+            "/charts/{chart_id}/perio/exams/{exam_id}/versions",
+            get(read_perio_versions),
+        )
+        .route(
+            "/charts/{chart_id}/perio/exams/{exam_id}/srp-decisions",
+            post(post_srp_decision),
+        )
+        .route(
+            "/charts/{chart_id}/perio/surface-recession",
+            post(post_perio_surface_recession),
+        )
+        .route("/charts/{chart_id}/perio/print", post(record_perio_print))
+}
+
+async fn read_current_perio(
     State(app): State<AppState>,
     Path(chart_id): Path<String>,
     caller: Authenticated,
 ) -> Result<Json<Option<PerioExamPayload>>, ApiError> {
     let exam = app
-        .store
-        .call(move |db| {
-            let reader = Reader {
-                user_id: &caller.user_id,
-            };
+        .run_read(caller, move |db, reader| {
             let exam =
-                perio::current_perio_exam(db, &reader, &chart_id).map_err(chart_read_failure)?;
+                perio::current_perio_exam(db, reader, &chart_id).map_err(chart_read_failure)?;
             Ok(exam.map(perio_exam_payload))
         })
-        .await
-        .map_err(ApiError::internal)??;
+        .await?;
     Ok(Json(exam))
 }
 
@@ -46,7 +72,7 @@ pub(super) struct PerioExamsQuery {
     on: String,
 }
 
-pub(super) async fn read_perio_exams(
+async fn read_perio_exams(
     State(app): State<AppState>,
     Path(chart_id): Path<String>,
     caller: Authenticated,
@@ -54,12 +80,8 @@ pub(super) async fn read_perio_exams(
 ) -> Result<Json<Vec<PerioExamSummaryPayload>>, ApiError> {
     let on = parse_date(&query.on).ok_or(ApiError::InvalidDate)?;
     let exams = app
-        .store
-        .call(move |db| {
-            let reader = Reader {
-                user_id: &caller.user_id,
-            };
-            perio::list_perio_exams(db, &reader, &chart_id, on)
+        .run_read(caller, move |db, reader| {
+            perio::list_perio_exams(db, reader, &chart_id, on)
                 .map_err(chart_read_failure)
                 .map(|exams| {
                     exams
@@ -68,46 +90,36 @@ pub(super) async fn read_perio_exams(
                         .collect()
                 })
         })
-        .await
-        .map_err(ApiError::internal)??;
+        .await?;
     Ok(Json(exams))
 }
 
-pub(super) async fn read_past_perio_exam(
+async fn read_past_perio_exam(
     State(app): State<AppState>,
     Path((chart_id, exam_id)): Path<(String, String)>,
     caller: Authenticated,
 ) -> Result<Json<PerioExamPayload>, ApiError> {
     let exam = app
-        .store
-        .call(move |db| {
-            let reader = Reader {
-                user_id: &caller.user_id,
-            };
+        .run_read(caller, move |db, reader| {
             let exam =
-                perio::replay_perio_exam(db, &reader, &exam_id).map_err(chart_read_failure)?;
+                perio::replay_perio_exam(db, reader, &exam_id).map_err(chart_read_failure)?;
             match exam {
                 Some(read) if read.exam.chart_id == chart_id => Ok(Some(perio_exam_payload(read))),
                 _ => Ok(None),
             }
         })
-        .await
-        .map_err(ApiError::internal)??;
+        .await?;
     exam.map(Json).ok_or(ApiError::NotFound)
 }
 
-pub(super) async fn read_perio_comparison(
+async fn read_perio_comparison(
     State(app): State<AppState>,
     Path((chart_id, exam_id)): Path<(String, String)>,
     caller: Authenticated,
 ) -> Result<Json<PerioComparisonPayload>, ApiError> {
     let comparison = app
-        .store
-        .call(move |db| {
-            let reader = Reader {
-                user_id: &caller.user_id,
-            };
-            perio_comparison::compare_perio_exam(db, &reader, &exam_id)
+        .run_read(caller, move |db, reader| {
+            perio_comparison::compare_perio_exam(db, reader, &exam_id)
                 .map(|comparison| {
                     comparison
                         .filter(|comparison| comparison.chart_id == chart_id)
@@ -115,75 +127,58 @@ pub(super) async fn read_perio_comparison(
                 })
                 .map_err(chart_read_failure)
         })
-        .await
-        .map_err(ApiError::internal)??;
+        .await?;
     comparison.map(Json).ok_or(ApiError::NotFound)
 }
 
-pub(super) async fn read_perio_versions(
+async fn read_perio_versions(
     State(app): State<AppState>,
     Path((chart_id, exam_id)): Path<(String, String)>,
     caller: Authenticated,
 ) -> Result<Json<PerioExamVersionsPayload>, ApiError> {
     let versions = app
-        .store
-        .call(move |db| {
-            let reader = Reader {
-                user_id: &caller.user_id,
-            };
-            perio::perio_exam_versions(db, &reader, &chart_id, &exam_id)
+        .run_read(caller, move |db, reader| {
+            perio::perio_exam_versions(db, reader, &chart_id, &exam_id)
                 .map(|versions| versions.map(PerioExamVersionsPayload::from))
                 .map_err(chart_read_failure)
         })
-        .await
-        .map_err(ApiError::internal)??;
+        .await?;
     versions.map(Json).ok_or(ApiError::NotFound)
 }
 
-pub(super) async fn record_perio_print(
+async fn record_perio_print(
     State(app): State<AppState>,
     Path(chart_id): Path<String>,
     caller: Authenticated,
 ) -> Result<StatusCode, ApiError> {
-    app.store
-        .call(move |db| {
-            let reader = Reader {
-                user_id: &caller.user_id,
-            };
-            perio::print_perio_report(db, &reader, &chart_id).map_err(chart_read_failure)
-        })
-        .await
-        .map_err(ApiError::internal)??;
+    app.run_read(caller, move |db, reader| {
+        perio::print_perio_report(db, reader, &chart_id).map_err(chart_read_failure)
+    })
+    .await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
-pub(super) async fn export_perio_exam(
+async fn export_perio_exam(
     State(app): State<AppState>,
     Path((chart_id, exam_id)): Path<(String, String)>,
     caller: Authenticated,
 ) -> Result<Json<PerioExamExportPayload>, ApiError> {
     let exported = app
-        .store
-        .call(move |db| {
-            let reader = Reader {
-                user_id: &caller.user_id,
-            };
-            perio::export_perio_exam(db, &reader, &chart_id, &exam_id)
+        .run_read(caller, move |db, reader| {
+            perio::export_perio_exam(db, reader, &chart_id, &exam_id)
                 .map(|exam| exam.map(PerioExamExportPayload::from))
                 .map_err(chart_read_failure)
         })
-        .await
-        .map_err(ApiError::internal)??;
+        .await?;
     exported.map(Json).ok_or(ApiError::NotFound)
 }
 
-pub(super) async fn post_perio_surface_recession(
+async fn post_perio_surface_recession(
     State(app): State<AppState>,
     Path(chart_id): Path<String>,
     caller: Authenticated,
-    body: Result<Json<RecordPerioSurfaceRecessionRequest>, JsonRejection>,
+    StrictJson(body): StrictJson<RecordPerioSurfaceRecessionRequest>,
 ) -> Result<Json<RecordPerioSurfaceRecessionResponse>, ApiError> {
-    let Json(body) = body.map_err(|_| ApiError::MalformedBody)?;
     let exam_on = match body.exam_on.as_deref() {
         Some(text) => Some(parse_date(text).ok_or(ApiError::InvalidDate)?),
         None => None,
@@ -191,8 +186,7 @@ pub(super) async fn post_perio_surface_recession(
     let canonical = serde_json::to_string(&body).map_err(ApiError::internal)?;
     let request_hash = sha256_hex(format!("{canonical}\n{chart_id}").as_bytes());
     let exam_id = app
-        .store
-        .call(move |db| {
+        .run_call(move |db| {
             let request = CommandRequest {
                 idempotency_key: &body.idempotency_key,
                 request_hash: &request_hash,
@@ -212,23 +206,20 @@ pub(super) async fn post_perio_surface_recession(
             )
             .map_err(chart_command_failure)
         })
-        .await
-        .map_err(ApiError::internal)??;
+        .await?;
     Ok(Json(RecordPerioSurfaceRecessionResponse { exam_id }))
 }
 
-pub(super) async fn post_srp_decision(
+async fn post_srp_decision(
     State(app): State<AppState>,
     Path((chart_id, exam_id)): Path<(String, String)>,
     caller: Authenticated,
-    body: Result<Json<DecideSrpRecommendationRequest>, JsonRejection>,
+    StrictJson(body): StrictJson<DecideSrpRecommendationRequest>,
 ) -> Result<Json<SrpDecisionOutcomePayload>, ApiError> {
-    let Json(body) = body.map_err(|_| ApiError::MalformedBody)?;
     let canonical = serde_json::to_string(&body).map_err(ApiError::internal)?;
     let request_hash = sha256_hex(format!("{canonical}\n{chart_id}\n{exam_id}").as_bytes());
     let outcome = app
-        .store
-        .call(move |db| {
+        .run_call(move |db| {
             let request = CommandRequest {
                 idempotency_key: &body.idempotency_key,
                 request_hash: &request_hash,
@@ -248,8 +239,7 @@ pub(super) async fn post_srp_decision(
             .map(SrpDecisionOutcomePayload::from)
             .map_err(chart_command_failure)
         })
-        .await
-        .map_err(ApiError::internal)??;
+        .await?;
     Ok(Json(outcome))
 }
 

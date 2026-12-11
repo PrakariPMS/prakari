@@ -135,35 +135,11 @@ pub enum TaskError {
     Database(rusqlite::Error),
 }
 
-impl From<rusqlite::Error> for TaskError {
-    fn from(failure: rusqlite::Error) -> Self {
-        TaskError::Database(failure)
-    }
-}
-
-impl From<ZoneError> for TaskError {
-    fn from(failure: ZoneError) -> Self {
-        match failure {
-            ZoneError::Database(database) => TaskError::Database(database),
-            ZoneError::UnknownOffice => TaskError::UnknownOffice,
-            other => TaskError::Zone(other),
-        }
-    }
-}
+crate::commands::command_error_impl!(TaskError => Task, zone: zone_office, into: [Zone]);
 
 impl From<TaskRefusal> for TaskError {
     fn from(refusal: TaskRefusal) -> Self {
         TaskError::Lifecycle(refusal)
-    }
-}
-
-impl From<TaskError> for CommandError {
-    fn from(failure: TaskError) -> Self {
-        match failure {
-            TaskError::Database(database) => CommandError::Database(database),
-            TaskError::Zone(zone) => CommandError::Zone(zone),
-            other => CommandError::Task(other),
-        }
     }
 }
 

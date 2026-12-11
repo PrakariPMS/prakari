@@ -1,7 +1,7 @@
 use axum::Json;
-use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, State};
-use prakari::commands::{CommandError, CommandRequest, Reader};
+use axum::routing::{get, post};
+use prakari::commands::{CommandError, Reader};
 use prakari::dates::parse_date;
 use prakari::db::Db;
 use prakari::forms::FormError;
@@ -15,7 +15,8 @@ use serde::Deserialize;
 use super::booking::booking_refusal;
 use super::documents::document_refusal;
 use super::{
-    ApiError, AppState, Authenticated, Params, nonempty, payload_hash, refusal, zone_failure,
+    ApiError, ApiRoutes, AppState, Authenticated, ForbiddenMapping, IdempotencyMapping, Params,
+    StrictJson, map_command_error_with, nonempty, refusal, require_idempotency_key, zone_failure,
 };
 use crate::payload::{
     AcceptWebIntakeRequestBody, AcceptedWebIntakeRequestPayload, CreateOnlineBookingRequest,
@@ -23,6 +24,38 @@ use crate::payload::{
     OnlineBookingRulePayload, OnlineBookingSlotPayload, ReliabilityOverrideRequest,
     SetOnlineBookingRuleRequest, SubmitWebIntakeRequest, WebIntakeRequestPayload,
 };
+
+pub(super) fn routes() -> ApiRoutes {
+    ApiRoutes::new()
+        .query_route(
+            "/online-booking/rules",
+            get(read_online_booking_rules).post(post_online_booking_rule),
+        )
+        .query_route(
+            "/online-booking/openings",
+            get(read_online_booking_openings),
+        )
+        .query_route(
+            "/online-booking/intake-requests",
+            get(read_web_intake_requests).post(post_web_intake_request),
+        )
+        .query_route(
+            "/online-booking/intake-requests/{request_id}/openings",
+            get(read_web_intake_request_openings),
+        )
+        .route(
+            "/online-booking/intake-requests/{request_id}/accept",
+            post(post_accept_web_intake_request),
+        )
+        .route(
+            "/online-booking/intake-requests/{request_id}/decline",
+            post(post_decline_web_intake_request),
+        )
+        .route(
+            "/online-booking/appointments",
+            post(post_online_booking_appointment),
+        )
+}
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -55,7 +88,7 @@ pub(super) struct RequestOpeningsQuery {
     minutes: Option<i64>,
 }
 
-pub(super) async fn read_online_booking_rules(
+async fn read_online_booking_rules(
     State(app): State<AppState>,
     caller: Authenticated,
     Params(query): Params<OnlineIntakeOfficeQuery>,
@@ -63,39 +96,26 @@ pub(super) async fn read_online_booking_rules(
     if query.office_id.trim().is_empty() {
         return Err(ApiError::InvalidQuery);
     }
-    let user_id = caller.user_id;
     let rules = app
-        .store
-        .call(move |db| {
-            let reader = Reader { user_id: &user_id };
-            online_intake::list_online_booking_rules(db, &reader, &query.office_id)
+        .run_read(caller, move |db, reader| {
+            online_intake::list_online_booking_rules(db, reader, &query.office_id)
                 .map(|rows| rows.into_iter().map(Into::into).collect())
-                .map_err(|failure| online_intake_command_failure(db, &reader, failure))
+                .map_err(|failure| online_intake_command_failure(db, reader, failure))
         })
-        .await
-        .map_err(ApiError::internal)??;
+        .await?;
     Ok(Json(rules))
 }
 
-pub(super) async fn post_online_booking_rule(
+async fn post_online_booking_rule(
     State(app): State<AppState>,
     caller: Authenticated,
-    body: Result<Json<SetOnlineBookingRuleRequest>, JsonRejection>,
+    StrictJson(body): StrictJson<SetOnlineBookingRuleRequest>,
 ) -> Result<Json<OnlineBookingRulePayload>, ApiError> {
-    let Json(body) = body.map_err(|_| ApiError::MalformedBody)?;
-    if body.idempotency_key.is_empty() {
-        return Err(ApiError::EmptyIdempotencyKey);
-    }
-    let user_id = caller.user_id;
+    let key = body.idempotency_key.clone();
     let saved = app
-        .store
-        .call(move |db| {
-            let reader = Reader { user_id: &user_id };
-            let request_hash = payload_hash(&body)?;
-            let request = CommandRequest {
-                user_id: &user_id,
-                idempotency_key: &body.idempotency_key,
-                request_hash: &request_hash,
+        .run_command(caller, key, AppState::hash(&body), move |db, request| {
+            let reader = Reader {
+                user_id: request.user_id,
             };
             let input = OnlineBookingRuleInput {
                 office_id: &body.office_id,
@@ -106,16 +126,15 @@ pub(super) async fn post_online_booking_rule(
                 require_in_network: body.require_in_network,
                 require_pre_arrival_forms: body.require_pre_arrival_forms,
             };
-            online_intake::set_online_booking_rule(db, &request, &input)
+            online_intake::set_online_booking_rule(db, request, &input)
                 .map(OnlineBookingRulePayload::from)
                 .map_err(|failure| online_intake_command_failure(db, &reader, failure))
         })
-        .await
-        .map_err(ApiError::internal)??;
+        .await?;
     Ok(Json(saved))
 }
 
-pub(super) async fn read_online_booking_openings(
+async fn read_online_booking_openings(
     State(app): State<AppState>,
     caller: Authenticated,
     Params(query): Params<OnlineOpeningsQuery>,
@@ -125,11 +144,8 @@ pub(super) async fn read_online_booking_openings(
     }
     let from = parse_date(&query.from).ok_or(ApiError::InvalidQuery)?;
     let through = parse_date(&query.through).ok_or(ApiError::InvalidQuery)?;
-    let user_id = caller.user_id;
     let openings = app
-        .store
-        .call(move |db| {
-            let reader = Reader { user_id: &user_id };
+        .run_read(caller, move |db, reader| {
             let search = OnlineBookingOpeningsQuery {
                 office_id: &query.office_id,
                 from,
@@ -139,16 +155,15 @@ pub(super) async fn read_online_booking_openings(
                 insurance_plan_id: nonempty(query.insurance_plan_id.as_deref()),
                 minutes: query.minutes,
             };
-            online_intake::online_booking_openings(db, &reader, &search)
+            online_intake::online_booking_openings(db, reader, &search)
                 .map(OnlineBookingOpeningsPayload::from)
-                .map_err(|failure| online_intake_command_failure(db, &reader, failure))
+                .map_err(|failure| online_intake_command_failure(db, reader, failure))
         })
-        .await
-        .map_err(ApiError::internal)??;
+        .await?;
     Ok(Json(openings))
 }
 
-pub(super) async fn read_web_intake_requests(
+async fn read_web_intake_requests(
     State(app): State<AppState>,
     caller: Authenticated,
     Params(query): Params<OnlineIntakeOfficeQuery>,
@@ -156,40 +171,28 @@ pub(super) async fn read_web_intake_requests(
     if query.office_id.trim().is_empty() {
         return Err(ApiError::InvalidQuery);
     }
-    let user_id = caller.user_id;
     let rows = app
-        .store
-        .call(move |db| {
-            let reader = Reader { user_id: &user_id };
-            online_intake::list_web_intake_requests(db, &reader, &query.office_id)
+        .run_read(caller, move |db, reader| {
+            online_intake::list_web_intake_requests(db, reader, &query.office_id)
                 .map(|items| items.into_iter().map(Into::into).collect())
-                .map_err(|failure| online_intake_command_failure(db, &reader, failure))
+                .map_err(|failure| online_intake_command_failure(db, reader, failure))
         })
-        .await
-        .map_err(ApiError::internal)??;
+        .await?;
     Ok(Json(rows))
 }
 
-pub(super) async fn post_web_intake_request(
+async fn post_web_intake_request(
     State(app): State<AppState>,
     caller: Authenticated,
-    body: Result<Json<SubmitWebIntakeRequest>, JsonRejection>,
+    StrictJson(body): StrictJson<SubmitWebIntakeRequest>,
 ) -> Result<Json<WebIntakeRequestPayload>, ApiError> {
-    let Json(body) = body.map_err(|_| ApiError::MalformedBody)?;
-    if body.idempotency_key.is_empty() {
-        return Err(ApiError::EmptyIdempotencyKey);
-    }
+    require_idempotency_key(&body.idempotency_key)?;
     let birth_date = parse_date(&body.birth_date).ok_or(ApiError::InvalidDate)?;
-    let user_id = caller.user_id;
+    let key = body.idempotency_key.clone();
     let created = app
-        .store
-        .call(move |db| {
-            let reader = Reader { user_id: &user_id };
-            let request_hash = payload_hash(&body)?;
-            let request = CommandRequest {
-                user_id: &user_id,
-                idempotency_key: &body.idempotency_key,
-                request_hash: &request_hash,
+        .run_command(caller, key, AppState::hash(&body), move |db, request| {
+            let reader = Reader {
+                user_id: request.user_id,
             };
             let submission = WebIntakeSubmission {
                 office_id: &body.office_id,
@@ -209,16 +212,15 @@ pub(super) async fn post_web_intake_request(
                 card_back_base64: nonempty(body.card_back_base64.as_deref()),
                 pre_arrival_forms_completed: body.pre_arrival_forms_completed,
             };
-            online_intake::submit_web_intake_request(db, &request, &submission)
+            online_intake::submit_web_intake_request(db, request, &submission)
                 .map(WebIntakeRequestPayload::from)
                 .map_err(|failure| online_intake_command_failure(db, &reader, failure))
         })
-        .await
-        .map_err(ApiError::internal)??;
+        .await?;
     Ok(Json(created))
 }
 
-pub(super) async fn read_web_intake_request_openings(
+async fn read_web_intake_request_openings(
     State(app): State<AppState>,
     caller: Authenticated,
     Path(request_id): Path<String>,
@@ -226,109 +228,92 @@ pub(super) async fn read_web_intake_request_openings(
 ) -> Result<Json<Vec<OnlineBookingSlotPayload>>, ApiError> {
     let from = parse_date(&query.from).ok_or(ApiError::InvalidQuery)?;
     let through = parse_date(&query.through).ok_or(ApiError::InvalidQuery)?;
-    let user_id = caller.user_id;
     let slots = app
-        .store
-        .call(move |db| {
-            let reader = Reader { user_id: &user_id };
+        .run_read(caller, move |db, reader| {
             online_intake::web_intake_request_openings(
                 db,
-                &reader,
+                reader,
                 &request_id,
                 from,
                 through,
                 query.minutes,
             )
             .map(|items| items.into_iter().map(Into::into).collect())
-            .map_err(|failure| online_intake_command_failure(db, &reader, failure))
+            .map_err(|failure| online_intake_command_failure(db, reader, failure))
         })
-        .await
-        .map_err(ApiError::internal)??;
+        .await?;
     Ok(Json(slots))
 }
 
-pub(super) async fn post_accept_web_intake_request(
+async fn post_accept_web_intake_request(
     State(app): State<AppState>,
     caller: Authenticated,
     Path(request_id): Path<String>,
-    body: Result<Json<AcceptWebIntakeRequestBody>, JsonRejection>,
+    StrictJson(body): StrictJson<AcceptWebIntakeRequestBody>,
 ) -> Result<Json<AcceptedWebIntakeRequestPayload>, ApiError> {
-    let Json(body) = body.map_err(|_| ApiError::MalformedBody)?;
-    if body.idempotency_key.is_empty() {
-        return Err(ApiError::EmptyIdempotencyKey);
-    }
-    let user_id = caller.user_id;
+    let key = body.idempotency_key.clone();
     let accepted = app
-        .store
-        .call(move |db| {
-            let reader = Reader { user_id: &user_id };
-            let request_hash = payload_hash(&(&request_id, &body))?;
-            let request = CommandRequest {
-                user_id: &user_id,
-                idempotency_key: &body.idempotency_key,
-                request_hash: &request_hash,
-            };
-            let input = AcceptWebIntakeRequest {
-                request_id: &request_id,
-                starts_local: &body.starts_local,
-                minutes: body.minutes,
-                operatory_id: &body.operatory_id,
-                provider_id: nonempty(body.provider_id.as_deref()),
-                exam_dentist_id: nonempty(body.exam_dentist_id.as_deref()),
-                double_booking_override: nonempty(body.double_booking_override.as_deref()),
-                reliability_override: body
-                    .reliability_override
-                    .as_ref()
-                    .map(ReliabilityOverrideRequest::as_domain),
-            };
-            online_intake::accept_web_intake_request(db, &request, &input)
-                .map(AcceptedWebIntakeRequestPayload::from)
-                .map_err(|failure| online_intake_command_failure(db, &reader, failure))
-        })
-        .await
-        .map_err(ApiError::internal)??;
+        .run_command(
+            caller,
+            key,
+            AppState::hash(&(&request_id, &body)),
+            move |db, request| {
+                let reader = Reader {
+                    user_id: request.user_id,
+                };
+                let input = AcceptWebIntakeRequest {
+                    request_id: &request_id,
+                    starts_local: &body.starts_local,
+                    minutes: body.minutes,
+                    operatory_id: &body.operatory_id,
+                    provider_id: nonempty(body.provider_id.as_deref()),
+                    exam_dentist_id: nonempty(body.exam_dentist_id.as_deref()),
+                    double_booking_override: nonempty(body.double_booking_override.as_deref()),
+                    reliability_override: body
+                        .reliability_override
+                        .as_ref()
+                        .map(ReliabilityOverrideRequest::as_domain),
+                };
+                online_intake::accept_web_intake_request(db, request, &input)
+                    .map(AcceptedWebIntakeRequestPayload::from)
+                    .map_err(|failure| online_intake_command_failure(db, &reader, failure))
+            },
+        )
+        .await?;
     Ok(Json(accepted))
 }
 
-pub(super) async fn post_decline_web_intake_request(
+async fn post_decline_web_intake_request(
     State(app): State<AppState>,
     caller: Authenticated,
     Path(request_id): Path<String>,
-    body: Result<Json<DeclineWebIntakeRequestBody>, JsonRejection>,
+    StrictJson(body): StrictJson<DeclineWebIntakeRequestBody>,
 ) -> Result<Json<WebIntakeRequestPayload>, ApiError> {
-    let Json(body) = body.map_err(|_| ApiError::MalformedBody)?;
-    if body.idempotency_key.is_empty() {
-        return Err(ApiError::EmptyIdempotencyKey);
-    }
-    let user_id = caller.user_id;
+    let key = body.idempotency_key.clone();
     let declined = app
-        .store
-        .call(move |db| {
-            let reader = Reader { user_id: &user_id };
-            let request_hash = payload_hash(&(&request_id, &body))?;
-            let request = CommandRequest {
-                user_id: &user_id,
-                idempotency_key: &body.idempotency_key,
-                request_hash: &request_hash,
-            };
-            online_intake::decline_web_intake_request(db, &request, &request_id)
-                .map(WebIntakeRequestPayload::from)
-                .map_err(|failure| online_intake_command_failure(db, &reader, failure))
-        })
-        .await
-        .map_err(ApiError::internal)??;
+        .run_command(
+            caller,
+            key,
+            AppState::hash(&(&request_id, &body)),
+            move |db, request| {
+                let reader = Reader {
+                    user_id: request.user_id,
+                };
+                online_intake::decline_web_intake_request(db, request, &request_id)
+                    .map(WebIntakeRequestPayload::from)
+                    .map_err(|failure| online_intake_command_failure(db, &reader, failure))
+            },
+        )
+        .await?;
     Ok(Json(declined))
 }
 
-pub(super) async fn post_online_booking_appointment(
+async fn post_online_booking_appointment(
     State(app): State<AppState>,
     caller: Authenticated,
-    body: Result<Json<CreateOnlineBookingRequest>, JsonRejection>,
+    StrictJson(body): StrictJson<CreateOnlineBookingRequest>,
 ) -> Result<Json<CreatedOnlineBookingPayload>, ApiError> {
-    let Json(body) = body.map_err(|_| ApiError::MalformedBody)?;
-    if body.idempotency_key.is_empty() {
-        return Err(ApiError::EmptyIdempotencyKey);
-    }
+    require_idempotency_key(&body.idempotency_key)?;
     let birth_date = parse_date(&body.birth_date).ok_or(ApiError::InvalidDate)?;
     let mut parsed_dates = Vec::with_capacity(body.completed_forms.len());
     for item in &body.completed_forms {
@@ -340,16 +325,11 @@ pub(super) async fn post_online_booking_appointment(
         };
         parsed_dates.push(parsed);
     }
-    let user_id = caller.user_id;
+    let key = body.idempotency_key.clone();
     let created = app
-        .store
-        .call(move |db| {
-            let reader = Reader { user_id: &user_id };
-            let request_hash = payload_hash(&body)?;
-            let request = CommandRequest {
-                user_id: &user_id,
-                idempotency_key: &body.idempotency_key,
-                request_hash: &request_hash,
+        .run_command(caller, key, AppState::hash(&body), move |db, request| {
+            let reader = Reader {
+                user_id: request.user_id,
             };
             let attestations: Vec<OnlineFormAttestation<'_>> = body
                 .completed_forms
@@ -384,62 +364,31 @@ pub(super) async fn post_online_booking_appointment(
                 card_back_base64: nonempty(body.card_back_base64.as_deref()),
                 completed_forms: &attestations,
             };
-            online_intake::create_online_booking(db, &request, &input)
+            online_intake::create_online_booking(db, request, &input)
                 .map(CreatedOnlineBookingPayload::from)
                 .map_err(|failure| {
-                    strip_slot_override(online_intake_command_failure(db, &reader, failure))
+                    online_intake_command_failure(db, &reader, failure).without_slot_override()
                 })
         })
-        .await
-        .map_err(ApiError::internal)??;
+        .await?;
     Ok(Json(created))
 }
 
-fn strip_slot_override(error: ApiError) -> ApiError {
-    match error {
-        ApiError::SlotConflict {
-            conflicts,
-            message,
-            role,
-            other_office_id,
-            other_office_name,
-            travel_minutes,
-            travel_required,
-            ..
-        } => ApiError::SlotConflict {
-            conflicts,
-            message,
-            role,
-            override_allowed: false,
-            other_office_id,
-            other_office_name,
-            travel_minutes,
-            travel_required,
-        },
-        other => other,
-    }
-}
-
 fn online_intake_command_failure(db: &Db, reader: &Reader, failure: CommandError) -> ApiError {
-    match failure {
-        CommandError::SystemUser | CommandError::UnknownUser | CommandError::Deactivated => {
-            ApiError::Unauthenticated
-        }
-        CommandError::Forbidden { permission } => ApiError::Denied(permission.as_str()),
-        CommandError::IdempotencyKeyReused { .. } => ApiError::Conflict("idempotency_key_reused"),
-        CommandError::OfflineClockSkewExceeded {
-            office_pc_id,
-            skew_ms,
-            limit_ms,
-        } => ApiError::offline_clock_skew_exceeded(office_pc_id, skew_ms, limit_ms),
-        CommandError::Zone(zone) => zone_failure(zone),
-        CommandError::Booking(booking) => booking_refusal(db, reader, booking),
-        CommandError::Document(document) => document_refusal(document),
-        CommandError::Form(form) => form_refusal(form),
-        CommandError::Registration(registration) => registration_refusal(registration),
-        CommandError::OnlineIntake(inner) => online_intake_error(db, reader, inner),
-        other => ApiError::internal(other),
-    }
+    map_command_error_with(
+        failure,
+        ForbiddenMapping::PermissionName,
+        IdempotencyMapping::Conflict,
+        |other| match other {
+            CommandError::Zone(zone) => zone_failure(zone),
+            CommandError::Booking(booking) => booking_refusal(db, reader, booking),
+            CommandError::Document(document) => document_refusal(document),
+            CommandError::Form(form) => form_refusal(form),
+            CommandError::Registration(registration) => registration_refusal(registration),
+            CommandError::OnlineIntake(inner) => online_intake_error(db, reader, inner),
+            other => ApiError::internal(other),
+        },
+    )
 }
 
 fn form_refusal(failure: FormError) -> ApiError {

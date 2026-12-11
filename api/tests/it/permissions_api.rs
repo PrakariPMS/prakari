@@ -3,15 +3,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use api::app::{AppState, Mode, router};
 use api::store::Store;
 use axum::Router;
-use axum::body::{Body, to_bytes};
-use axum::http::{Method, Request, StatusCode, header};
+use axum::http::StatusCode;
 use chrono::{Duration, FixedOffset, TimeZone};
 use prakari::breakglass::{ReasonCode, WINDOW_HOURS, WINDOW_PERMISSIONS};
 use prakari::dates::instant_text;
 use prakari::db::{Clock, Db};
 use prakari::permissions::{Permission, ROLE_TEMPLATES};
 use serde_json::{Value, json};
-use tower::ServiceExt;
+
+use crate::common::{Reply, authed_post_json as post_json, get, send, sign_in};
 
 const PRACTICE: &str = "01JA0000000000000000000001";
 const BUILDING: &str = "01JA0000000000000000000002";
@@ -22,76 +22,9 @@ const CHART_ROLE: &str = "01JA0000000000000000000080";
 const STILL_VALID: &str = "9999-01-01T00:00:00.000Z";
 const OVERRIDE_REASON: &str = "covering a gap this week";
 
-struct Reply {
-    status: StatusCode,
-    set_cookie: Option<String>,
-    body: Vec<u8>,
-}
-
-impl Reply {
-    fn json(&self) -> Value {
-        serde_json::from_slice(&self.body).unwrap()
-    }
-
-    fn session_pair(&self) -> String {
-        self.set_cookie
-            .as_deref()
-            .unwrap()
-            .split(';')
-            .next()
-            .unwrap()
-            .to_string()
-    }
-}
-
 struct Office {
     app: Router,
     store: Store,
-}
-
-async fn send(app: &Router, request: Request<Body>) -> Reply {
-    let response = app.clone().oneshot(request).await.unwrap();
-    let status = response.status();
-    let set_cookie = response
-        .headers()
-        .get(header::SET_COOKIE)
-        .map(|value| value.to_str().unwrap().to_string());
-    let body = to_bytes(response.into_body(), usize::MAX)
-        .await
-        .unwrap()
-        .to_vec();
-    Reply {
-        status,
-        set_cookie,
-        body,
-    }
-}
-
-fn post_json(path: &str, cookie: &str, body: Value) -> Request<Body> {
-    Request::builder()
-        .method(Method::POST)
-        .uri(path)
-        .header(header::CONTENT_TYPE, "application/json")
-        .header(header::COOKIE, cookie)
-        .body(Body::from(serde_json::to_vec(&body).unwrap()))
-        .unwrap()
-}
-
-fn get(path: &str, cookie: Option<&str>) -> Request<Body> {
-    let mut builder = Request::builder().method(Method::GET).uri(path);
-    if let Some(cookie) = cookie {
-        builder = builder.header(header::COOKIE, cookie);
-    }
-    builder.body(Body::empty()).unwrap()
-}
-
-fn sign_in(user_id: &str) -> Request<Body> {
-    Request::builder()
-        .method(Method::POST)
-        .uri("/api/session")
-        .header(header::CONTENT_TYPE, "application/json")
-        .body(Body::from(format!(r#"{{"user_id":"{user_id}"}}"#)))
-        .unwrap()
 }
 
 fn permissions_path(office_id: &str) -> String {
@@ -149,9 +82,7 @@ async fn practice() -> Office {
 }
 
 async fn cookie(app: &Router) -> String {
-    let reply = send(app, sign_in(DESK)).await;
-    assert_eq!(reply.status, StatusCode::OK);
-    reply.session_pair()
+    sign_in(app, DESK).await
 }
 
 async fn assign_template(

@@ -9,9 +9,10 @@ use crate::db::Db;
 use crate::permissions::Permission;
 use crate::receipts;
 
+use super::common::office_in_scope;
 use super::model::{
-    Cell, Column, ColumnKind, DefaultPeriod, Definition, Period, Report, ReportDef, ReportError,
-    ReportGroup, ReportRequest, Row,
+    Cell, Column, DefaultPeriod, Definition, Period, Report, ReportDef, ReportError, ReportGroup,
+    ReportRequest, Row,
 };
 
 const NAME: &str = "unapplied_payments";
@@ -61,36 +62,16 @@ impl Payment {
     }
 }
 
-fn column(key: &str, label: &str, kind: ColumnKind, basis: Option<&str>) -> Column {
-    Column {
-        key: key.to_string(),
-        label: label.to_string(),
-        kind,
-        basis: basis.map(str::to_string),
-        phi: false,
-    }
-}
-
 fn columns() -> Vec<Column> {
     vec![
-        column("carrier", "Carrier", ColumnKind::Text, None),
-        column("received", "Received", ColumnKind::Date, None),
-        column("tender", "Tender", ColumnKind::Text, None),
-        column("amount", "Received", ColumnKind::Money, Some(AMOUNT_BASIS)),
-        column(
-            "matched",
-            "Matched to claims",
-            ColumnKind::Money,
-            Some(MATCHED_BASIS),
-        ),
-        column("claims", "Claims", ColumnKind::Count, None),
-        column(
-            "unapplied",
-            "Unapplied",
-            ColumnKind::Money,
-            Some(UNAPPLIED_BASIS),
-        ),
-        column("status", "Status", ColumnKind::Text, None),
+        Column::text("carrier", "Carrier"),
+        Column::date("received", "Received"),
+        Column::text("tender", "Tender"),
+        Column::money("amount", "Received", AMOUNT_BASIS),
+        Column::money("matched", "Matched to claims", MATCHED_BASIS),
+        Column::count("claims", "Claims", None),
+        Column::money("unapplied", "Unapplied", UNAPPLIED_BASIS),
+        Column::text("status", "Status"),
     ]
 }
 
@@ -187,10 +168,6 @@ fn unposted_reasons(db: &Db, receipt_id: &str) -> Result<Vec<String>, ReportErro
     Ok(reasons.collect::<rusqlite::Result<Vec<String>>>()?)
 }
 
-fn in_scope(office_id: &str, held: &BTreeSet<String>, requested: Option<&str>) -> bool {
-    held.contains(office_id) && requested.is_none_or(|office| office == office_id)
-}
-
 fn listed(
     db: &Db,
     held: &BTreeSet<String>,
@@ -199,7 +176,7 @@ fn listed(
 ) -> Result<Vec<Payment>, ReportError> {
     let mut rows = Vec::new();
     for payment in carrier_payments(db, period)? {
-        if !in_scope(&payment.office_id, held, office_id) {
+        if !office_in_scope(&payment.office_id, held, office_id) {
             continue;
         }
         if !receipts::receipt_state(db, &payment.receipt_id)?.accepts_money_commands() {

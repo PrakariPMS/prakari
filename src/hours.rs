@@ -118,11 +118,7 @@ impl HoursError {
     }
 }
 
-impl From<HoursError> for CommandError {
-    fn from(failure: HoursError) -> Self {
-        CommandError::Hours(failure)
-    }
-}
+crate::commands::command_error_impl!(direct: HoursError => Hours);
 
 pub fn set_hours(
     db: &Db,

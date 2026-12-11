@@ -4,7 +4,7 @@ use api::app::{AppState, Mode, router};
 use api::payload::{BasisKindPayload, BasisPayload};
 use api::store::Store;
 use axum::Router;
-use axum::body::{Body, to_bytes};
+use axum::body::Body;
 use axum::http::{Method, Request, StatusCode, header};
 use chrono::{Datelike, FixedOffset, NaiveDate, TimeZone};
 use prakari::charges;
@@ -15,7 +15,8 @@ use prakari::patients::{self, NewPatient, NewPerson, NewResponsibleParty};
 use prakari::schedule::{self, NewAppointment, ResourceSegment};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
-use tower::ServiceExt;
+
+use crate::common::{Reply, authed_get as get, send, sign_in as cookie};
 
 const FIXTURE: &str = include_str!("../../../tests/fixtures/usability_nine.json");
 const PRACTICE: &str = "01JA0000000000000000000001";
@@ -38,18 +39,6 @@ const SERVICE_DAY: &str = "2026-11-03";
 const CHARGE_SCHEDULE: &str = "01JA0000000000000000000150";
 const CHARGE_RECEIVABLE: &str = "01JA0000000000000000000111";
 const CHARGE_PRODUCTION: &str = "01JA0000000000000000000112";
-
-struct Reply {
-    status: StatusCode,
-    set_cookie: Option<String>,
-    body: Vec<u8>,
-}
-
-impl Reply {
-    fn json(&self) -> Value {
-        serde_json::from_slice(&self.body).unwrap()
-    }
-}
 
 struct Office {
     app: Router,
@@ -268,63 +257,8 @@ async fn office() -> Office {
     }
 }
 
-async fn send(app: &Router, request: Request<Body>) -> Reply {
-    let response = app.clone().oneshot(request).await.unwrap();
-    let status = response.status();
-    let set_cookie = response
-        .headers()
-        .get(header::SET_COOKIE)
-        .map(|value| value.to_str().unwrap().to_string());
-    let body = to_bytes(response.into_body(), usize::MAX)
-        .await
-        .unwrap()
-        .to_vec();
-    Reply {
-        status,
-        set_cookie,
-        body,
-    }
-}
-
-fn sign_in(user_id: &str) -> Request<Body> {
-    Request::builder()
-        .method(Method::POST)
-        .uri("/api/session")
-        .header(header::CONTENT_TYPE, "application/json")
-        .body(Body::from(json!({ "user_id": user_id }).to_string()))
-        .unwrap()
-}
-
-async fn cookie(app: &Router, user_id: &str) -> String {
-    let reply = send(app, sign_in(user_id)).await;
-    assert_eq!(reply.status, StatusCode::OK);
-    reply
-        .set_cookie
-        .as_deref()
-        .unwrap()
-        .split(';')
-        .next()
-        .unwrap()
-        .to_string()
-}
-
 fn post_json(path: &str, cookie: &str, body: &Value) -> Request<Body> {
-    Request::builder()
-        .method(Method::POST)
-        .uri(path)
-        .header(header::CONTENT_TYPE, "application/json")
-        .header(header::COOKIE, cookie)
-        .body(Body::from(body.to_string()))
-        .unwrap()
-}
-
-fn get(path: &str, cookie: &str) -> Request<Body> {
-    Request::builder()
-        .method(Method::GET)
-        .uri(path)
-        .header(header::COOKIE, cookie)
-        .body(Body::empty())
-        .unwrap()
+    crate::common::authed_post_json(path, cookie, body.clone())
 }
 
 fn commands_path(chart_id: &str) -> String {
@@ -3277,7 +3211,7 @@ fn the_exported_comparison_types_carry_every_payload_field() {
         "export type PerioDepthStatePayload = \"measured\" | \"under\" | \"carried\" | \"not_recorded\" | \"tooth_absent\" | \"tooth_differs\";",
         "export type PerioComparedExamPayload = { exam_id: string, exam_on: string, };",
         "export type PerioComparisonCountsPayload = { sites_eligible: number, compared: number, deeper: number, shallower: number, unchanged: number, };",
-        "export type PerioComparedSitePayload = { tooth: number, site: PerioSitePayload, depth_mm: number | null, depth_state: PerioDepthStatePayload, previous_depth_mm: number | null, previous_depth_state: PerioDepthStatePayload, change_mm: number | null, cal_mm: number | null, previous_cal_mm: number | null, cal_change_mm: number | null, };",
+        "export type PerioComparedSitePayload = { tooth: number, site: PerioSite, depth_mm: number | null, depth_state: PerioDepthStatePayload, previous_depth_mm: number | null, previous_depth_state: PerioDepthStatePayload, change_mm: number | null, cal_mm: number | null, previous_cal_mm: number | null, cal_change_mm: number | null, };",
         "export type PerioComparedToothPayload = { tooth: number, compared: number, mean_change_tenths: number | null, };",
         "export type PerioComparisonPayload = { exam_id: string, exam_on: string, previous: PerioComparedExamPayload | null, counts: PerioComparisonCountsPayload, sites: Array<PerioComparedSitePayload>, teeth: Array<PerioComparedToothPayload>, };",
     ] {

@@ -1,7 +1,10 @@
 use std::io::{ErrorKind, Write};
 use std::path::Path;
 
-use crate::common::TempPath;
+use crate::common::{
+    TempPath, authed_get as get, authed_post_empty as post_empty, authed_post_json as post_json,
+    delete, put_json as put_json_opt, send, sign_in_with_credentials as sign_in_cookie,
+};
 use std::process::{Command, Output, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -17,7 +20,7 @@ use api::startup;
 use api::store::Store;
 use api::test_peer::PeerOverride;
 use axum::Router;
-use axum::body::{Body, to_bytes};
+use axum::body::Body;
 use axum::http::{Method, Request, StatusCode, header};
 use chrono::DateTime;
 use prakari::commands::CommandRequest;
@@ -28,7 +31,6 @@ use prakari::migrations;
 use prakari::organization::{self, NewUser};
 use prakari::second_factor;
 use serde_json::{Value, json};
-use tower::ServiceExt;
 
 const PRACTICE: &str = "01JE0000000000000000000001";
 const BUILDING: &str = "01JE0000000000000000000002";
@@ -40,61 +42,12 @@ const OTHER_PASSWORD: &str = "a different long phrase";
 const WRONG_PASSWORD: &str = "tr0ub4dor-and-3";
 const SERVICE_DATE: &str = "2026-11-04";
 
-struct Reply {
-    status: StatusCode,
-    set_cookie: Option<String>,
-    body: Vec<u8>,
-}
-
-impl Reply {
-    fn json(&self) -> Value {
-        serde_json::from_slice(&self.body).unwrap()
-    }
-
-    fn session_pair(&self) -> String {
-        let cookie = self.set_cookie.as_deref().unwrap();
-        cookie.split(';').next().unwrap().to_string()
-    }
-}
-
-async fn send(app: &Router, request: Request<Body>) -> Reply {
-    let response = app.clone().oneshot(request).await.unwrap();
-    let status = response.status();
-    let set_cookie = response
-        .headers()
-        .get(header::SET_COOKIE)
-        .map(|value| value.to_str().unwrap().to_string());
-    let body = to_bytes(response.into_body(), usize::MAX)
-        .await
-        .unwrap()
-        .to_vec();
-    Reply {
-        status,
-        set_cookie,
-        body,
-    }
-}
-
 fn post_session(body: Value) -> Request<Body> {
-    Request::builder()
-        .method(Method::POST)
-        .uri("/api/session")
-        .header(header::CONTENT_TYPE, "application/json")
-        .body(Body::from(body.to_string()))
-        .unwrap()
+    crate::common::post_json("/api/session", None, body)
 }
 
 fn credentials(login: &str, password: &str) -> Request<Body> {
     post_session(json!({ "login": login, "password": password }))
-}
-
-fn get(path: &str, cookie: &str) -> Request<Body> {
-    Request::builder()
-        .method(Method::GET)
-        .uri(path)
-        .header(header::COOKIE, cookie)
-        .body(Body::empty())
-        .unwrap()
 }
 
 fn day_book_path() -> String {
@@ -564,22 +517,6 @@ fn give_owner_a_password(path: &Path) {
         PASSWORD,
     )
     .unwrap();
-}
-
-fn post_json(path: &str, cookie: &str, body: Value) -> Request<Body> {
-    Request::builder()
-        .method(Method::POST)
-        .uri(path)
-        .header(header::CONTENT_TYPE, "application/json")
-        .header(header::COOKIE, cookie)
-        .body(Body::from(body.to_string()))
-        .unwrap()
-}
-
-async fn sign_in_cookie(app: &Router, login: &str, password: &str) -> String {
-    let reply = send(app, credentials(login, password)).await;
-    assert_eq!(reply.status, StatusCode::OK);
-    reply.session_pair()
 }
 
 #[tokio::test]
@@ -1146,31 +1083,11 @@ async fn the_admin_cli_never_reads_a_password_for_deactivation() {
 }
 
 fn put_json(path: &str, cookie: &str, body: Value) -> Request<Body> {
-    Request::builder()
-        .method(Method::PUT)
-        .uri(path)
-        .header(header::CONTENT_TYPE, "application/json")
-        .header(header::COOKIE, cookie)
-        .body(Body::from(body.to_string()))
-        .unwrap()
-}
-
-fn post_empty(path: &str, cookie: &str) -> Request<Body> {
-    Request::builder()
-        .method(Method::POST)
-        .uri(path)
-        .header(header::COOKIE, cookie)
-        .body(Body::empty())
-        .unwrap()
+    put_json_opt(path, Some(cookie), body)
 }
 
 fn delete_req(path: &str, cookie: &str) -> Request<Body> {
-    Request::builder()
-        .method(Method::DELETE)
-        .uri(path)
-        .header(header::COOKIE, cookie)
-        .body(Body::empty())
-        .unwrap()
+    delete(path, Some(cookie))
 }
 
 #[tokio::test]

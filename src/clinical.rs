@@ -262,30 +262,7 @@ pub enum ClinicalError {
     Database(rusqlite::Error),
 }
 
-impl From<rusqlite::Error> for ClinicalError {
-    fn from(failure: rusqlite::Error) -> Self {
-        ClinicalError::Database(failure)
-    }
-}
-
-impl From<ZoneError> for ClinicalError {
-    fn from(failure: ZoneError) -> Self {
-        match failure {
-            ZoneError::Database(failure) => ClinicalError::Database(failure),
-            other => ClinicalError::Zone(other),
-        }
-    }
-}
-
-impl From<ClinicalError> for CommandError {
-    fn from(failure: ClinicalError) -> Self {
-        match failure {
-            ClinicalError::Database(failure) => CommandError::Database(failure),
-            ClinicalError::Zone(failure) => CommandError::from(failure),
-            other => CommandError::Clinical(other),
-        }
-    }
-}
+crate::commands::command_error_impl!(ClinicalError => Clinical, zone: zone, into: [Zone]);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TargetProjection {

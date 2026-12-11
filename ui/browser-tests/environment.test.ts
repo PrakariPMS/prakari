@@ -31,7 +31,7 @@ it('a real pointer click during keyboard-only mode fails the closing assertion n
   await guard(browser, 'a real pointer click during keyboard-only mode fails', async () => {
     await signIn(browser);
     await browser.startKeyboardOnly();
-    await browser.run(['click', '[data-testid="date-label"]']);
+    await browser.rawClick('[data-testid="date-label"]');
     await assert.rejects(
       browser.endKeyboardOnly(),
       /^Error: keyboard-only test saw 2 pointer events; first was pointerdown on span "[^"]*\d{4}"/,
@@ -61,7 +61,7 @@ it('a pointer click before a reload is still reported after it', async () => {
   await guard(browser, 'a pointer click before a reload is still reported', async () => {
     await signIn(browser);
     await browser.startKeyboardOnly();
-    await browser.run(['click', '[data-testid="date-label"]']);
+    await browser.rawClick('[data-testid="date-label"]');
     await browser.reload();
     await expect(browser.getByTestId('operatory-header')).toHaveCount(4);
     await assert.rejects(browser.endKeyboardOnly(), /saw 2 pointer events/);

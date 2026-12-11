@@ -1,8 +1,8 @@
 use axum::Json;
-use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
-use prakari::commands::{CommandError, CommandRequest, Reader};
+use axum::routing::{get, post};
+use prakari::commands::CommandError;
 use prakari::dates::{SqlDate, parse_date};
 use prakari::tasks::{
     self, NewStaffTask, TaskAssignment, TaskEntityKind, TaskError, TaskFilter, TaskPriority,
@@ -10,12 +10,27 @@ use prakari::tasks::{
 };
 use serde::Deserialize;
 
-use super::{ApiError, AppState, Authenticated, Params, payload_hash, refusal, zone_failure};
+use super::{
+    ApiError, ApiRoutes, AppState, Authenticated, ForbiddenMapping, IdempotencyMapping, Params,
+    StrictJson, map_command_error_with, refusal, require_idempotency_key, zone_failure,
+};
 use crate::payload::{
     AssignStaffTaskRequest, CancelStaffTaskRequest, CompleteStaffTaskRequest,
     CreateStaffTaskRequest, ReopenStaffTaskRequest, SnoozeStaffTaskRequest, StaffTaskDetailPayload,
     StaffTaskPayload, TaskStatePayload,
 };
+
+pub(super) fn routes() -> ApiRoutes {
+    ApiRoutes::new()
+        .query_route("/tasks", get(read_tasks).post(post_create_staff_task))
+        .route("/tasks/{task_id}", get(read_task))
+        .route("/tasks/{task_id}/assign", post(post_assign_staff_task))
+        .route("/tasks/{task_id}/snooze", post(post_snooze_staff_task))
+        .route("/tasks/{task_id}/reopen", post(post_reopen_staff_task))
+        .route("/tasks/{task_id}/complete", post(post_complete_staff_task))
+        .route("/tasks/{task_id}/cancel", post(post_cancel_staff_task))
+        .query_route("/patients/{patient_id}/tasks", get(read_patient_tasks))
+}
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -45,7 +60,7 @@ pub(super) struct PatientTasksQuery {
     status: Option<TaskStatePayload>,
 }
 
-pub(super) async fn read_tasks(
+async fn read_tasks(
     State(app): State<AppState>,
     caller: Authenticated,
     Params(query): Params<TasksQuery>,
@@ -69,11 +84,8 @@ pub(super) async fn read_tasks(
         Some(text) => Some(SqlDate(parse_date(text).ok_or(ApiError::InvalidDate)?)),
         None => None,
     };
-    let user_id = caller.user_id;
     let rows = app
-        .store
-        .call(move |db| {
-            let reader = Reader { user_id: &user_id };
+        .run_read(caller, move |db, reader| {
             let filter = TaskFilter {
                 mine: query.mine.unwrap_or(false),
                 unassigned: query.unassigned.unwrap_or(false),
@@ -84,63 +96,51 @@ pub(super) async fn read_tasks(
                 overdue_only: query.overdue_only.unwrap_or(false),
                 due_on_or_before,
             };
-            tasks::list_tasks(db, &reader, &filter)
+            tasks::list_tasks(db, reader, &filter)
                 .map(|items| items.into_iter().map(Into::into).collect())
                 .map_err(task_command_failure)
         })
-        .await
-        .map_err(ApiError::internal)??;
+        .await?;
     Ok(Json(rows))
 }
 
-pub(super) async fn read_patient_tasks(
+async fn read_patient_tasks(
     State(app): State<AppState>,
     caller: Authenticated,
     Path(patient_id): Path<String>,
     Params(query): Params<PatientTasksQuery>,
 ) -> Result<Json<Vec<StaffTaskPayload>>, ApiError> {
-    let user_id = caller.user_id;
     let rows = app
-        .store
-        .call(move |db| {
-            let reader = Reader { user_id: &user_id };
-            tasks::list_patient_tasks(db, &reader, &patient_id, query.status.map(Into::into))
+        .run_read(caller, move |db, reader| {
+            tasks::list_patient_tasks(db, reader, &patient_id, query.status.map(Into::into))
                 .map(|items| items.into_iter().map(Into::into).collect())
                 .map_err(task_command_failure)
         })
-        .await
-        .map_err(ApiError::internal)??;
+        .await?;
     Ok(Json(rows))
 }
 
-pub(super) async fn read_task(
+async fn read_task(
     State(app): State<AppState>,
     caller: Authenticated,
     Path(task_id): Path<String>,
 ) -> Result<Json<StaffTaskDetailPayload>, ApiError> {
-    let user_id = caller.user_id;
     let detail = app
-        .store
-        .call(move |db| {
-            let reader = Reader { user_id: &user_id };
-            tasks::get_task(db, &reader, &task_id)
+        .run_read(caller, move |db, reader| {
+            tasks::get_task(db, reader, &task_id)
                 .map(StaffTaskDetailPayload::from)
                 .map_err(task_command_failure)
         })
-        .await
-        .map_err(ApiError::internal)??;
+        .await?;
     Ok(Json(detail))
 }
 
-pub(super) async fn post_create_staff_task(
+async fn post_create_staff_task(
     State(app): State<AppState>,
     caller: Authenticated,
-    body: Result<Json<CreateStaffTaskRequest>, JsonRejection>,
+    StrictJson(body): StrictJson<CreateStaffTaskRequest>,
 ) -> Result<(StatusCode, Json<StaffTaskDetailPayload>), ApiError> {
-    let Json(body) = body.map_err(|_| ApiError::MalformedBody)?;
-    if body.idempotency_key.is_empty() {
-        return Err(ApiError::EmptyIdempotencyKey);
-    }
+    require_idempotency_key(&body.idempotency_key)?;
     let due_on = match body.due_on.as_deref() {
         Some(text) => Some(SqlDate(parse_date(text).ok_or(ApiError::InvalidDate)?)),
         None => None,
@@ -158,16 +158,9 @@ pub(super) async fn post_create_staff_task(
         .priority
         .map(Into::into)
         .unwrap_or(TaskPriority::Important);
-    let hash = payload_hash(&body)?;
-    let user_id = caller.user_id;
+    let key = body.idempotency_key.clone();
     let created = app
-        .store
-        .call(move |db| {
-            let request = CommandRequest {
-                user_id: &user_id,
-                idempotency_key: &body.idempotency_key,
-                request_hash: &hash,
-            };
+        .run_command(caller, key, AppState::hash(&body), move |db, request| {
             let input = NewStaffTask {
                 office_id: &body.office_id,
                 patient_id: body.patient_id.as_deref(),
@@ -180,181 +173,141 @@ pub(super) async fn post_create_staff_task(
                 assigned_role_id: body.assigned_role_id.as_deref(),
                 due_on,
             };
-            tasks::create_staff_task(db, &request, &input)
+            tasks::create_staff_task(db, request, &input)
                 .map(StaffTaskDetailPayload::from)
                 .map_err(task_command_failure)
         })
-        .await
-        .map_err(ApiError::internal)??;
+        .await?;
     Ok((StatusCode::CREATED, Json(created)))
 }
 
-pub(super) async fn post_assign_staff_task(
+async fn post_assign_staff_task(
     State(app): State<AppState>,
     caller: Authenticated,
     Path(task_id): Path<String>,
-    body: Result<Json<AssignStaffTaskRequest>, JsonRejection>,
+    StrictJson(body): StrictJson<AssignStaffTaskRequest>,
 ) -> Result<Json<StaffTaskDetailPayload>, ApiError> {
-    let Json(body) = body.map_err(|_| ApiError::MalformedBody)?;
-    if body.idempotency_key.is_empty() {
-        return Err(ApiError::EmptyIdempotencyKey);
-    }
-    let hash = payload_hash(&(&task_id, &body))?;
-    let user_id = caller.user_id;
+    let key = body.idempotency_key.clone();
     let updated = app
-        .store
-        .call(move |db| {
-            let request = CommandRequest {
-                user_id: &user_id,
-                idempotency_key: &body.idempotency_key,
-                request_hash: &hash,
-            };
-            let assignment = TaskAssignment {
-                assigned_user_id: body.assigned_user_id.as_deref(),
-                assigned_role_id: body.assigned_role_id.as_deref(),
-            };
-            tasks::assign_staff_task(db, &request, &task_id, &assignment)
-                .map(StaffTaskDetailPayload::from)
-                .map_err(task_command_failure)
-        })
-        .await
-        .map_err(ApiError::internal)??;
+        .run_command(
+            caller,
+            key,
+            AppState::hash(&(&task_id, &body)),
+            move |db, request| {
+                let assignment = TaskAssignment {
+                    assigned_user_id: body.assigned_user_id.as_deref(),
+                    assigned_role_id: body.assigned_role_id.as_deref(),
+                };
+                tasks::assign_staff_task(db, request, &task_id, &assignment)
+                    .map(StaffTaskDetailPayload::from)
+                    .map_err(task_command_failure)
+            },
+        )
+        .await?;
     Ok(Json(updated))
 }
 
-pub(super) async fn post_snooze_staff_task(
+async fn post_snooze_staff_task(
     State(app): State<AppState>,
     caller: Authenticated,
     Path(task_id): Path<String>,
-    body: Result<Json<SnoozeStaffTaskRequest>, JsonRejection>,
+    StrictJson(body): StrictJson<SnoozeStaffTaskRequest>,
 ) -> Result<Json<StaffTaskDetailPayload>, ApiError> {
-    let Json(body) = body.map_err(|_| ApiError::MalformedBody)?;
-    if body.idempotency_key.is_empty() {
-        return Err(ApiError::EmptyIdempotencyKey);
-    }
+    require_idempotency_key(&body.idempotency_key)?;
     let snoozed_until = SqlDate(parse_date(&body.snoozed_until).ok_or(ApiError::InvalidDate)?);
-    let hash = payload_hash(&(&task_id, &body))?;
-    let user_id = caller.user_id;
+    let key = body.idempotency_key.clone();
     let updated = app
-        .store
-        .call(move |db| {
-            let request = CommandRequest {
-                user_id: &user_id,
-                idempotency_key: &body.idempotency_key,
-                request_hash: &hash,
-            };
-            tasks::snooze_staff_task(db, &request, &task_id, snoozed_until, body.note.as_deref())
-                .map(StaffTaskDetailPayload::from)
-                .map_err(task_command_failure)
-        })
-        .await
-        .map_err(ApiError::internal)??;
+        .run_command(
+            caller,
+            key,
+            AppState::hash(&(&task_id, &body)),
+            move |db, request| {
+                tasks::snooze_staff_task(db, request, &task_id, snoozed_until, body.note.as_deref())
+                    .map(StaffTaskDetailPayload::from)
+                    .map_err(task_command_failure)
+            },
+        )
+        .await?;
     Ok(Json(updated))
 }
 
-pub(super) async fn post_reopen_staff_task(
+async fn post_reopen_staff_task(
     State(app): State<AppState>,
     caller: Authenticated,
     Path(task_id): Path<String>,
-    body: Result<Json<ReopenStaffTaskRequest>, JsonRejection>,
+    StrictJson(body): StrictJson<ReopenStaffTaskRequest>,
 ) -> Result<Json<StaffTaskDetailPayload>, ApiError> {
-    let Json(body) = body.map_err(|_| ApiError::MalformedBody)?;
-    if body.idempotency_key.is_empty() {
-        return Err(ApiError::EmptyIdempotencyKey);
-    }
-    let hash = payload_hash(&(&task_id, &body))?;
-    let user_id = caller.user_id;
+    let key = body.idempotency_key.clone();
     let updated = app
-        .store
-        .call(move |db| {
-            let request = CommandRequest {
-                user_id: &user_id,
-                idempotency_key: &body.idempotency_key,
-                request_hash: &hash,
-            };
-            tasks::reopen_staff_task(db, &request, &task_id, body.note.as_deref())
-                .map(StaffTaskDetailPayload::from)
-                .map_err(task_command_failure)
-        })
-        .await
-        .map_err(ApiError::internal)??;
+        .run_command(
+            caller,
+            key,
+            AppState::hash(&(&task_id, &body)),
+            move |db, request| {
+                tasks::reopen_staff_task(db, request, &task_id, body.note.as_deref())
+                    .map(StaffTaskDetailPayload::from)
+                    .map_err(task_command_failure)
+            },
+        )
+        .await?;
     Ok(Json(updated))
 }
 
-pub(super) async fn post_complete_staff_task(
+async fn post_complete_staff_task(
     State(app): State<AppState>,
     caller: Authenticated,
     Path(task_id): Path<String>,
-    body: Result<Json<CompleteStaffTaskRequest>, JsonRejection>,
+    StrictJson(body): StrictJson<CompleteStaffTaskRequest>,
 ) -> Result<Json<StaffTaskDetailPayload>, ApiError> {
-    let Json(body) = body.map_err(|_| ApiError::MalformedBody)?;
-    if body.idempotency_key.is_empty() {
-        return Err(ApiError::EmptyIdempotencyKey);
-    }
-    let hash = payload_hash(&(&task_id, &body))?;
-    let user_id = caller.user_id;
+    let key = body.idempotency_key.clone();
     let updated = app
-        .store
-        .call(move |db| {
-            let request = CommandRequest {
-                user_id: &user_id,
-                idempotency_key: &body.idempotency_key,
-                request_hash: &hash,
-            };
-            tasks::complete_staff_task(db, &request, &task_id, body.completion_note.as_deref())
-                .map(StaffTaskDetailPayload::from)
-                .map_err(task_command_failure)
-        })
-        .await
-        .map_err(ApiError::internal)??;
+        .run_command(
+            caller,
+            key,
+            AppState::hash(&(&task_id, &body)),
+            move |db, request| {
+                tasks::complete_staff_task(db, request, &task_id, body.completion_note.as_deref())
+                    .map(StaffTaskDetailPayload::from)
+                    .map_err(task_command_failure)
+            },
+        )
+        .await?;
     Ok(Json(updated))
 }
 
-pub(super) async fn post_cancel_staff_task(
+async fn post_cancel_staff_task(
     State(app): State<AppState>,
     caller: Authenticated,
     Path(task_id): Path<String>,
-    body: Result<Json<CancelStaffTaskRequest>, JsonRejection>,
+    StrictJson(body): StrictJson<CancelStaffTaskRequest>,
 ) -> Result<Json<StaffTaskDetailPayload>, ApiError> {
-    let Json(body) = body.map_err(|_| ApiError::MalformedBody)?;
-    if body.idempotency_key.is_empty() {
-        return Err(ApiError::EmptyIdempotencyKey);
-    }
-    let hash = payload_hash(&(&task_id, &body))?;
-    let user_id = caller.user_id;
+    let key = body.idempotency_key.clone();
     let updated = app
-        .store
-        .call(move |db| {
-            let request = CommandRequest {
-                user_id: &user_id,
-                idempotency_key: &body.idempotency_key,
-                request_hash: &hash,
-            };
-            tasks::cancel_staff_task(db, &request, &task_id, &body.reason)
-                .map(StaffTaskDetailPayload::from)
-                .map_err(task_command_failure)
-        })
-        .await
-        .map_err(ApiError::internal)??;
+        .run_command(
+            caller,
+            key,
+            AppState::hash(&(&task_id, &body)),
+            move |db, request| {
+                tasks::cancel_staff_task(db, request, &task_id, &body.reason)
+                    .map(StaffTaskDetailPayload::from)
+                    .map_err(task_command_failure)
+            },
+        )
+        .await?;
     Ok(Json(updated))
 }
 
 fn task_command_failure(failure: CommandError) -> ApiError {
-    match failure {
-        CommandError::SystemUser | CommandError::UnknownUser | CommandError::Deactivated => {
-            ApiError::Unauthenticated
-        }
-        CommandError::Forbidden { permission } => ApiError::Denied(permission.as_str()),
-        CommandError::IdempotencyKeyReused { .. } => ApiError::Conflict("idempotency_key_reused"),
-        CommandError::OfflineClockSkewExceeded {
-            office_pc_id,
-            skew_ms,
-            limit_ms,
-        } => ApiError::offline_clock_skew_exceeded(office_pc_id, skew_ms, limit_ms),
-        CommandError::Zone(zone) => zone_failure(zone),
-        CommandError::Task(error) => task_error_to_api(error),
-        other => ApiError::internal(format!("unexpected task error: {other:?}")),
-    }
+    map_command_error_with(
+        failure,
+        ForbiddenMapping::PermissionName,
+        IdempotencyMapping::Conflict,
+        |other| match other {
+            CommandError::Zone(zone) => zone_failure(zone),
+            CommandError::Task(error) => task_error_to_api(error),
+            other => ApiError::internal(format!("unexpected task error: {other:?}")),
+        },
+    )
 }
 
 fn task_error_to_api(error: TaskError) -> ApiError {

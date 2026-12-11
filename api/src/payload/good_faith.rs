@@ -1,5 +1,5 @@
 use prakari::dates::date_text;
-use prakari::good_faith::{CopyItem, GoodFaithCopy, GoodFaithRead, LineKind};
+use prakari::good_faith::{CopyItem, GoodFaithCopy, GoodFaithRead};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
@@ -9,21 +9,7 @@ pub struct GiveGoodFaithEstimateRequest {
     pub idempotency_key: String,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
-#[serde(rename_all = "snake_case")]
-pub enum GoodFaithLineKindPayload {
-    Visit,
-    Separate,
-}
-
-impl From<LineKind> for GoodFaithLineKindPayload {
-    fn from(kind: LineKind) -> Self {
-        match kind {
-            LineKind::Visit => GoodFaithLineKindPayload::Visit,
-            LineKind::Separate => GoodFaithLineKindPayload::Separate,
-        }
-    }
-}
+pub use prakari::good_faith::LineKind as GoodFaithLineKindPayload;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
 #[serde(rename_all = "snake_case")]
@@ -44,7 +30,7 @@ pub struct GoodFaithItemPayload {
 impl From<CopyItem> for GoodFaithItemPayload {
     fn from(item: CopyItem) -> Self {
         GoodFaithItemPayload {
-            kind: item.kind.into(),
+            kind: item.kind,
             plan_item_id: item.plan_item_id,
             code: item.code,
             description: item.description,

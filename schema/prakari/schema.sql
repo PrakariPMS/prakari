@@ -553,7 +553,7 @@ CREATE TABLE person (
   mobile_phone  TEXT CHECK (mobile_phone IS NULL OR mobile_phone GLOB '[0-9]*'),
   email         TEXT CHECK (email IS NULL OR email <> ''),
   preferred_name  TEXT CHECK (preferred_name IS NULL OR trim(preferred_name) <> ''),
-  sex           TEXT CHECK (sex IS NULL OR sex IN ('female', 'male', 'other', 'F', 'M', 'X', 'U')),
+  sex           TEXT CHECK (sex IS NULL OR sex IN ('female', 'male', 'other')),
   deceased_on   TEXT CHECK (deceased_on IS NULL
                             OR (length(deceased_on) = 10
                                 AND substr(deceased_on, 5, 1) = '-'
@@ -956,8 +956,6 @@ CREATE TABLE appointment (
   source                   TEXT CHECK (source IS NULL OR source <> '')
 ) STRICT, WITHOUT ROWID;
 CREATE INDEX appointment_chart ON appointment (chart_id);
-CREATE INDEX appointment_office ON appointment (office_id);
-CREATE INDEX appointment_office_status ON appointment (office_id, status);
 CREATE INDEX appointment_office_status_starts
   ON appointment (office_id, status, starts_local, id);
 CREATE INDEX appointment_asap_status_starts
@@ -1140,7 +1138,6 @@ CREATE TABLE appointment_event (
       AND undoes_event_id IS NULL
     END)
 ) STRICT, WITHOUT ROWID;
-CREATE INDEX appointment_event_appointment ON appointment_event (appointment_id);
 CREATE INDEX appointment_event_appointment_type_position
   ON appointment_event (appointment_id, type, position);
 CREATE INDEX appointment_event_type_occurred
@@ -1276,14 +1273,6 @@ CREATE INDEX fee_provider ON fee (provider_id) WHERE provider_id IS NOT NULL;
 CREATE UNIQUE INDEX fee_one_per_scope_and_date
   ON fee (fee_schedule_id, procedure_code_id, COALESCE(office_id, ''), COALESCE(provider_id, ''), effective_from);
 
-CREATE TABLE adjustment_type (
-  id            TEXT PRIMARY KEY,
-  practice_id   TEXT NOT NULL REFERENCES practice (id),
-  name          TEXT NOT NULL,
-  account_role  TEXT NOT NULL CHECK (account_role <> ''),
-  UNIQUE (practice_id, name)
-) STRICT, WITHOUT ROWID;
-
 CREATE TABLE chart_event (
   id              TEXT PRIMARY KEY,
   chart_id        TEXT NOT NULL REFERENCES chart (id),
@@ -1308,7 +1297,6 @@ CREATE TABLE chart_event (
   UNIQUE (stream_type, stream_id, stream_seq),
   CHECK ((stream_seq = 1) = (prev_hash IS NULL))
 ) STRICT, WITHOUT ROWID;
-CREATE INDEX chart_event_chart ON chart_event (chart_id);
 CREATE INDEX chart_event_chart_stream_type
   ON chart_event (chart_id, stream_type, type, stream_id, position);
 CREATE INDEX chart_event_user ON chart_event (user_id);
@@ -1445,7 +1433,6 @@ CREATE TABLE journal_entry (
   line_count   INTEGER NOT NULL CHECK (line_count >= 2),
   command_id   TEXT NOT NULL REFERENCES command (id)
 ) STRICT, WITHOUT ROWID;
-CREATE INDEX journal_entry_practice ON journal_entry (practice_id);
 CREATE INDEX journal_entry_practice_occurred ON journal_entry (practice_id, occurred_on, id);
 CREATE INDEX journal_entry_command ON journal_entry (command_id);
 
@@ -2351,8 +2338,6 @@ CREATE TABLE benefit_accumulator_adjustment (
   command_id          TEXT NOT NULL REFERENCES command (id),
   position            INTEGER NOT NULL UNIQUE CHECK (position >= 1)
 ) STRICT, WITHOUT ROWID;
-CREATE INDEX benefit_accumulator_adjustment_coverage
-  ON benefit_accumulator_adjustment (coverage_id);
 CREATE INDEX benefit_accumulator_adjustment_recorded_by
   ON benefit_accumulator_adjustment (recorded_by);
 CREATE INDEX benefit_accumulator_adjustment_command
@@ -3552,7 +3537,6 @@ CREATE TABLE office_heartbeat (
   command_id        TEXT NOT NULL REFERENCES command (id),
   CHECK (exceeds_limit = (abs(skew_ms) > limit_ms))
 ) STRICT, WITHOUT ROWID;
-CREATE INDEX office_heartbeat_office ON office_heartbeat (office_id);
 CREATE INDEX office_heartbeat_pc_recorded ON office_heartbeat (office_id, office_pc_id, recorded_at, position);
 CREATE INDEX office_heartbeat_command ON office_heartbeat (command_id);
 
@@ -3660,7 +3644,6 @@ CREATE TABLE staff_task (
   CHECK (status = 'completed' OR completion_note IS NULL)
 ) STRICT, WITHOUT ROWID;
 CREATE INDEX staff_task_practice ON staff_task (practice_id);
-CREATE INDEX staff_task_office ON staff_task (office_id);
 CREATE INDEX staff_task_patient ON staff_task (patient_id) WHERE patient_id IS NOT NULL;
 CREATE INDEX staff_task_assigned_user ON staff_task (assigned_user_id) WHERE assigned_user_id IS NOT NULL;
 CREATE INDEX staff_task_assigned_role ON staff_task (assigned_role_id) WHERE assigned_role_id IS NOT NULL;
@@ -4077,7 +4060,6 @@ CREATE TABLE workflow_in_app_alert (
 CREATE INDEX workflow_in_app_alert_rule ON workflow_in_app_alert (rule_id);
 CREATE INDEX workflow_in_app_alert_run ON workflow_in_app_alert (run_id);
 CREATE INDEX workflow_in_app_alert_office ON workflow_in_app_alert (office_id);
-CREATE INDEX workflow_in_app_alert_patient ON workflow_in_app_alert (patient_id);
 CREATE INDEX workflow_in_app_alert_appointment ON workflow_in_app_alert (appointment_id) WHERE appointment_id IS NOT NULL;
 CREATE INDEX workflow_in_app_alert_acknowledged_by ON workflow_in_app_alert (acknowledged_by) WHERE acknowledged_by IS NOT NULL;
 CREATE INDEX workflow_in_app_alert_command ON workflow_in_app_alert (command_id) WHERE command_id IS NOT NULL;

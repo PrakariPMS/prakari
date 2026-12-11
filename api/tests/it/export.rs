@@ -808,7 +808,6 @@ fn export_parses_its_flags_and_needs_no_password_or_admin_channel() {
     );
     assert!(!command.is_write());
     assert!(!command.needs_password());
-    assert_eq!(admin::parse(command.to_arguments()).unwrap(), command);
     let without_share =
         admin::parse(words(&["export", "--db", "a.sqlite", "--to", "out"])).unwrap();
     assert_eq!(
@@ -2519,32 +2518,18 @@ fn signed_consents_and_their_form_files_arrive_intact_in_the_export() {
 }
 
 async fn sign_in_cookie(app: &axum::Router, user_id: &str) -> String {
-    use axum::body::Body;
     use axum::extract::ConnectInfo;
-    use axum::http::{Method, Request, StatusCode, header};
+    use axum::http::StatusCode;
     use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-    use tower::ServiceExt;
 
-    let mut req = Request::builder()
-        .method(Method::POST)
-        .uri("/api/session")
-        .header(header::CONTENT_TYPE, "application/json")
-        .body(Body::from(
-            serde_json::json!({ "user_id": user_id }).to_string(),
-        ))
-        .unwrap();
+    let mut req = crate::common::sign_in_request(user_id);
     req.extensions_mut().insert(ConnectInfo(SocketAddr::new(
         IpAddr::V4(Ipv4Addr::LOCALHOST),
         41234,
     )));
-    let res = app.clone().oneshot(req).await.unwrap();
-    assert_eq!(res.status(), StatusCode::OK);
-    res.headers()
-        .get_all(header::SET_COOKIE)
-        .iter()
-        .filter_map(|v| v.to_str().ok())
-        .find_map(|raw| raw.split(';').next().map(str::to_string))
-        .unwrap()
+    let reply = crate::common::send(app, req).await;
+    assert_eq!(reply.status, StatusCode::OK);
+    reply.session_pair()
 }
 
 async fn post_export_api(
@@ -2552,29 +2537,16 @@ async fn post_export_api(
     cookie: Option<&str>,
     body: serde_json::Value,
 ) -> (axum::http::StatusCode, serde_json::Value) {
-    use axum::body::{Body, to_bytes};
     use axum::extract::ConnectInfo;
-    use axum::http::{Method, Request, header};
     use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-    use tower::ServiceExt;
 
-    let mut builder = Request::builder()
-        .method(Method::POST)
-        .uri("/api/practice/export")
-        .header(header::CONTENT_TYPE, "application/json");
-    if let Some(c) = cookie {
-        builder = builder.header(header::COOKIE, c);
-    }
-    let mut req = builder.body(Body::from(body.to_string())).unwrap();
+    let mut req = crate::common::post_json("/api/practice/export", cookie, body);
     req.extensions_mut().insert(ConnectInfo(SocketAddr::new(
         IpAddr::V4(Ipv4Addr::LOCALHOST),
         41234,
     )));
-    let res = app.clone().oneshot(req).await.unwrap();
-    let status = res.status();
-    let bytes = to_bytes(res.into_body(), usize::MAX).await.unwrap();
-    let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-    (status, json)
+    let reply = crate::common::send(app, req).await;
+    (reply.status, reply.json())
 }
 
 const OWNER_USER_ID: &str = "01JD0000000000000000000013";

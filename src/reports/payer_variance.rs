@@ -5,9 +5,10 @@ use crate::commands::Reader;
 use crate::db::Db;
 use crate::permissions::Permission;
 
+use super::common::office_in_scope;
 use super::model::{
-    Cell, Column, ColumnKind, DefaultPeriod, Definition, Report, ReportDef, ReportError,
-    ReportGroup, ReportRequest, Row,
+    Cell, Column, DefaultPeriod, Definition, Report, ReportDef, ReportError, ReportGroup,
+    ReportRequest, Row,
 };
 
 const NAME: &str = "payer_variance";
@@ -107,10 +108,7 @@ fn underpaid(lines: Vec<Line>, held: &BTreeSet<String>, office_id: Option<&str>)
     }
     let mut variances: Vec<Variance> = claims
         .into_iter()
-        .filter(|claim| {
-            held.contains(&claim[0].office_id)
-                && office_id.is_none_or(|office_id| claim[0].office_id == office_id)
-        })
+        .filter(|claim| office_in_scope(&claim[0].office_id, held, office_id))
         .filter_map(|claim| {
             let expected_cents: i64 = claim
                 .iter()
@@ -140,24 +138,6 @@ fn underpaid(lines: Vec<Line>, held: &BTreeSet<String>, office_id: Option<&str>)
             .then_with(|| left.claim_id.cmp(&right.claim_id))
     });
     variances
-}
-
-fn column(key: &str, label: &str, kind: ColumnKind, basis: Option<&str>, phi: bool) -> Column {
-    Column {
-        key: key.to_string(),
-        label: label.to_string(),
-        kind,
-        basis: basis.map(str::to_string),
-        phi,
-    }
-}
-
-fn text_column(key: &str, label: &str, phi: bool) -> Column {
-    column(key, label, ColumnKind::Text, None, phi)
-}
-
-fn money_column(key: &str, label: &str, basis: &str) -> Column {
-    column(key, label, ColumnKind::Money, Some(basis), false)
 }
 
 fn row(variance: Variance) -> Row {
@@ -223,15 +203,15 @@ fn run(
         office_id: request.office_id.clone(),
         filters: Vec::new(),
         columns: vec![
-            text_column("patient", "Patient", true),
-            text_column("claim", "Claim", false),
-            text_column("carrier", "Carrier", false),
-            text_column("plan", "Plan", false),
-            text_column("schedule", "Allowed schedule", false),
-            text_column("codes", "Codes", false),
-            money_column("expected", "Expected", EXPECTED_BASIS),
-            money_column("paid", "Paid", PAID_BASIS),
-            money_column("short", "Short", SHORT_BASIS),
+            Column::phi_text("patient", "Patient"),
+            Column::text("claim", "Claim"),
+            Column::text("carrier", "Carrier"),
+            Column::text("plan", "Plan"),
+            Column::text("schedule", "Allowed schedule"),
+            Column::text("codes", "Codes"),
+            Column::money("expected", "Expected", EXPECTED_BASIS),
+            Column::money("paid", "Paid", PAID_BASIS),
+            Column::money("short", "Short", SHORT_BASIS),
         ],
         rows,
         totals: None,

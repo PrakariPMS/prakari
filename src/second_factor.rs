@@ -37,20 +37,7 @@ pub enum SecondFactorError {
     Database(rusqlite::Error),
 }
 
-impl From<rusqlite::Error> for SecondFactorError {
-    fn from(failure: rusqlite::Error) -> Self {
-        SecondFactorError::Database(failure)
-    }
-}
-
-impl From<SecondFactorError> for CommandError {
-    fn from(failure: SecondFactorError) -> Self {
-        match failure {
-            SecondFactorError::Database(failure) => CommandError::Database(failure),
-            other => CommandError::SecondFactor(other),
-        }
-    }
-}
+crate::commands::command_error_impl!(SecondFactorError => SecondFactor);
 
 pub mod office_network {
     use std::fmt;

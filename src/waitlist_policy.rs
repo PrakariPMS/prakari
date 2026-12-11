@@ -411,20 +411,12 @@ pub enum WaitlistPolicyError {
     Database(rusqlite::Error),
 }
 
-impl From<rusqlite::Error> for WaitlistPolicyError {
-    fn from(failure: rusqlite::Error) -> Self {
-        WaitlistPolicyError::Database(failure)
-    }
-}
-
-impl From<ZoneError> for WaitlistPolicyError {
-    fn from(failure: ZoneError) -> Self {
-        match failure {
-            ZoneError::Database(inner) => WaitlistPolicyError::Database(inner),
-            other => WaitlistPolicyError::Zone(other),
-        }
-    }
-}
+crate::commands::command_error_impl!(
+    WaitlistPolicyError => WaitlistPolicy,
+    zone: zone,
+    into: [Zone, Journal, Receipt],
+    boxed_into: [Booking]
+);
 
 impl From<JournalError> for WaitlistPolicyError {
     fn from(failure: JournalError) -> Self {
@@ -452,19 +444,6 @@ impl From<BookingError> for WaitlistPolicyError {
         match failure {
             BookingError::Database(inner) => WaitlistPolicyError::Database(inner),
             other => WaitlistPolicyError::Booking(Box::new(other)),
-        }
-    }
-}
-
-impl From<WaitlistPolicyError> for CommandError {
-    fn from(failure: WaitlistPolicyError) -> Self {
-        match failure {
-            WaitlistPolicyError::Database(inner) => CommandError::Database(inner),
-            WaitlistPolicyError::Zone(inner) => CommandError::from(inner),
-            WaitlistPolicyError::Journal(inner) => inner.into(),
-            WaitlistPolicyError::Receipt(inner) => inner.into(),
-            WaitlistPolicyError::Booking(inner) => (*inner).into(),
-            other => CommandError::WaitlistPolicy(other),
         }
     }
 }

@@ -2,8 +2,7 @@ use std::fs;
 
 use api::app::{AppState, Mode, router};
 use api::startup;
-use axum::Router;
-use axum::body::{Body, to_bytes};
+use axum::body::Body;
 use axum::http::{Method, Request, StatusCode, header};
 use chrono::Duration;
 use prakari::dates::date_text;
@@ -12,78 +11,17 @@ use prakari::demo::{
     EVERY_WEEKDAY,
 };
 use serde_json::{Value, json};
-use tower::ServiceExt;
 
-use crate::common::unique_temp_dir;
-
-struct Reply {
-    status: StatusCode,
-    headers: axum::http::HeaderMap,
-    body: Vec<u8>,
-}
-
-impl Reply {
-    fn json(&self) -> Value {
-        serde_json::from_slice(&self.body).unwrap()
-    }
-}
-
-async fn send(app: &Router, request: Request<Body>) -> Reply {
-    let response = app.clone().oneshot(request).await.unwrap();
-    let status = response.status();
-    let headers = response.headers().clone();
-    let body = to_bytes(response.into_body(), usize::MAX)
-        .await
-        .unwrap()
-        .to_vec();
-    Reply {
-        status,
-        headers,
-        body,
-    }
-}
-
-async fn sign_in_demo(app: &Router, user_id: &str) -> String {
-    let reply = send(
-        app,
-        Request::builder()
-            .method(Method::POST)
-            .uri("/api/session")
-            .header(header::CONTENT_TYPE, "application/json")
-            .body(Body::from(json!({ "user_id": user_id }).to_string()))
-            .unwrap(),
-    )
-    .await;
-    assert_eq!(reply.status, StatusCode::OK, "sign in failed for {user_id}");
-    reply
-        .headers
-        .get(header::SET_COOKIE)
-        .unwrap()
-        .to_str()
-        .unwrap()
-        .split(';')
-        .next()
-        .unwrap()
-        .to_string()
-}
+use crate::common::{request_with_headers, send, sign_in as sign_in_demo, unique_temp_dir};
 
 fn post_json(uri: &str, auth_header: Option<(&str, &str)>, body: Value) -> Request<Body> {
-    let mut builder = Request::builder()
-        .method(Method::POST)
-        .uri(uri)
-        .header(header::CONTENT_TYPE, "application/json");
-    if let Some((name, value)) = auth_header {
-        builder = builder.header(name, value);
-    }
-    builder.body(Body::from(body.to_string())).unwrap()
+    let headers: Vec<(&str, &str)> = auth_header.into_iter().collect();
+    request_with_headers(Method::POST, uri, &headers, Some(body))
 }
 
 fn get_with(uri: &str, auth_header: Option<(&str, &str)>) -> Request<Body> {
-    let mut builder = Request::builder().method(Method::GET).uri(uri);
-    if let Some((name, value)) = auth_header {
-        builder = builder.header(name, value);
-    }
-    builder.body(Body::empty()).unwrap()
+    let headers: Vec<(&str, &str)> = auth_header.into_iter().collect();
+    request_with_headers(Method::GET, uri, &headers, None)
 }
 
 fn encode_base64(input: &[u8]) -> String {

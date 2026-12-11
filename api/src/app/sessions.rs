@@ -1,88 +1,72 @@
 use axum::Json;
-use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, State};
-use prakari::commands::{CommandError, CommandRequest, Reader};
+use axum::routing::{get, post};
+use prakari::commands::CommandError;
 use prakari::dates::instant_text;
 use prakari::sessions::{self, ActiveSession, SessionAction, SessionError, SystemEndReason};
 
-use super::{ApiError, AppState, Authenticated, payload_hash, refusal};
+use super::{
+    ApiError, ApiRoutes, AppState, Authenticated, IdempotencyMapping, StrictJson,
+    map_common_command_error, refusal,
+};
 use crate::payload::{
     ActiveSessionPayload, EndSessionRequest, SessionActionPayload, SessionEndedPayload,
 };
 
-pub(super) async fn read_sessions(
+pub(super) fn routes() -> ApiRoutes {
+    ApiRoutes::new()
+        .route("/sessions", get(read_sessions))
+        .route("/sessions/{session_id}/end", post(post_end_session))
+}
+
+async fn read_sessions(
     State(app): State<AppState>,
     caller: Authenticated,
 ) -> Result<Json<Vec<ActiveSessionPayload>>, ApiError> {
     let expired = app.sessions.sweep_expired();
-    let user_id = caller.user_id;
-    let current_session_id = caller.session_id;
+    let current_session_id = caller.session_id.clone();
     let sessions = app
-        .store
-        .call(move |db| {
+        .run_read(caller, move |db, reader| {
             for session_id in &expired {
                 sessions::end_session_system(db, session_id, SystemEndReason::Idle)
                     .map_err(ApiError::internal)?;
             }
-            sessions::list_active_sessions(
-                db,
-                &Reader { user_id: &user_id },
-                Some(&current_session_id),
-            )
-            .map(|rows| rows.into_iter().map(ActiveSessionPayload::from).collect())
-            .map_err(session_failure)
+            sessions::list_active_sessions(db, reader, Some(&current_session_id))
+                .map(|rows| rows.into_iter().map(ActiveSessionPayload::from).collect())
+                .map_err(session_failure)
         })
-        .await
-        .map_err(ApiError::internal)??;
+        .await?;
     Ok(Json(sessions))
 }
 
-pub(super) async fn post_end_session(
+async fn post_end_session(
     State(app): State<AppState>,
     caller: Authenticated,
     Path(session_id): Path<String>,
-    body: Result<Json<EndSessionRequest>, JsonRejection>,
+    StrictJson(body): StrictJson<EndSessionRequest>,
 ) -> Result<Json<SessionEndedPayload>, ApiError> {
-    let Json(body) = body.map_err(|_| ApiError::MalformedBody)?;
-    if body.idempotency_key.is_empty() {
-        return Err(ApiError::EmptyIdempotencyKey);
-    }
-    let actor = caller.user_id;
-    let caller_session_id = caller.session_id;
-    let target = session_id.clone();
+    let caller_session_id = caller.session_id.clone();
+    let key = body.idempotency_key.clone();
     let ended = app
-        .store
-        .call(move |db| {
-            let request_hash = payload_hash(&(&target, &body.idempotency_key))?;
-            let request = CommandRequest {
-                user_id: &actor,
-                idempotency_key: &body.idempotency_key,
-                request_hash: &request_hash,
-            };
-            sessions::end_session(db, &request, &target, Some(&caller_session_id))
-                .map_err(session_failure)
-        })
-        .await
-        .map_err(ApiError::internal)??;
+        .run_command(
+            caller,
+            key,
+            AppState::hash(&(&session_id, &body.idempotency_key)),
+            move |db, request| {
+                sessions::end_session(db, request, &session_id, Some(&caller_session_id))
+                    .map_err(session_failure)
+            },
+        )
+        .await?;
     app.sessions.close_session(&ended);
     Ok(Json(SessionEndedPayload { id: ended }))
 }
 
 fn session_failure(failure: CommandError) -> ApiError {
-    match failure {
-        CommandError::SystemUser | CommandError::UnknownUser | CommandError::Deactivated => {
-            ApiError::Unauthenticated
-        }
-        CommandError::Forbidden { .. } => ApiError::Forbidden,
-        CommandError::IdempotencyKeyReused { .. } => ApiError::Conflict("idempotency_key_reused"),
-        CommandError::OfflineClockSkewExceeded {
-            office_pc_id,
-            skew_ms,
-            limit_ms,
-        } => ApiError::offline_clock_skew_exceeded(office_pc_id, skew_ms, limit_ms),
+    map_common_command_error(failure, IdempotencyMapping::Conflict, |other| match other {
         CommandError::Session(error) => session_error(error),
         other => ApiError::internal(other),
-    }
+    })
 }
 
 fn session_error(error: SessionError) -> ApiError {

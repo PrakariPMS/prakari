@@ -12,8 +12,8 @@ use crate::permissions::Permission;
 use crate::tasks::{is_actionable, priority_rank};
 
 use super::model::{
-    Cell, Column, ColumnKind, DefaultPeriod, Definition, Report, ReportDef, ReportError,
-    ReportGroup, ReportRequest, Row,
+    Cell, Column, DefaultPeriod, Definition, Report, ReportDef, ReportError, ReportGroup,
+    ReportRequest, Row,
 };
 
 const NAME: &str = "overdue_tasks";
@@ -49,24 +49,14 @@ struct LoadedOverdueCandidate {
     created_at: String,
 }
 
-fn column(key: &str, label: &str, kind: ColumnKind, phi: bool) -> Column {
-    Column {
-        key: key.to_string(),
-        label: label.to_string(),
-        kind,
-        basis: None,
-        phi,
-    }
-}
-
 fn columns() -> Vec<Column> {
     vec![
-        column("title", "Task", ColumnKind::Text, false),
-        column("patient", "Patient", ColumnKind::Text, true),
-        column("priority", "Priority", ColumnKind::Text, false),
-        column("assignee", "Assignee", ColumnKind::Text, false),
-        column("due_on", "Due", ColumnKind::Date, false),
-        column("days_overdue", "Days overdue", ColumnKind::Count, false),
+        Column::text("title", "Task"),
+        Column::phi_text("patient", "Patient"),
+        Column::text("priority", "Priority"),
+        Column::text("assignee", "Assignee"),
+        Column::date("due_on", "Due"),
+        Column::count("days_overdue", "Days overdue", None),
     ]
 }
 

@@ -2,12 +2,12 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::OnceLock;
 
 use axum::Json;
-use axum::extract::rejection::JsonRejection;
 use axum::extract::{ConnectInfo, State};
 use axum::http::{Extensions, HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post, put};
 use prakari::breakglass::{self};
-use prakari::commands::{self, CommandError, CommandRequest, Reader};
+use prakari::commands::{self, CommandError, CommandRequest};
 use prakari::credentials::{
     self, CommitPasswordChangeOutcome, CommitSignInOutcome, CredentialError, SignInCheck,
     SignInSnapshot,
@@ -27,8 +27,8 @@ use tokio::sync::Semaphore;
 
 use super::breakglass::breakglass_failure;
 use super::{
-    ApiError, AppState, Authenticated, Mode, Params, payload_hash, refusal, session_token,
-    zone_failure,
+    ApiError, ApiRoutes, AppState, Authenticated, IdempotencyMapping, Mode, Params, StrictJson,
+    map_common_command_error, refusal, require_idempotency_key, session_token, zone_failure,
 };
 use crate::payload::{
     self, CredentialsRequest, EnrollSecondFactorRequest, IdleLockPayload, OfficePayload,
@@ -37,6 +37,26 @@ use crate::payload::{
     SessionPayload, SessionRequest, SetIdleLockRequest, SignInRequest, UnlockRequest,
 };
 use crate::session::{self, SessionLookup};
+
+pub(super) fn routes() -> ApiRoutes {
+    ApiRoutes::new()
+        .route(
+            "/session",
+            get(read_session)
+                .post(create_session)
+                .delete(delete_session),
+        )
+        .route("/session/lock", post(lock_session))
+        .route("/session/unlock", post(unlock_session))
+        .route("/session/second-factor", post(verify_session_second_factor))
+        .route("/me/second-factor/start", post(start_second_factor))
+        .route("/me/second-factor", post(post_enroll_second_factor))
+        .route("/practice/idle-lock", put(put_idle_lock))
+        .route("/password", post(change_own_password))
+        .route("/users/password", post(reset_password))
+        .route("/offices", get(list_offices))
+        .query_route("/permissions", get(read_permissions))
+}
 
 const SECOND_FACTOR_ISSUER: &str = "Prakari";
 const SECOND_FACTOR_REQUIRED_MESSAGE: &str = "Signing in from outside the office needs a second factor. Set one up on an office computer: Setup, Second factor.";
@@ -98,13 +118,12 @@ fn open_session_token(db: &Db, user_id: &str) -> Result<String, ApiError> {
     Ok(format!("{first}{second}"))
 }
 
-pub(super) async fn create_session(
+async fn create_session(
     State(app): State<AppState>,
     extensions: Extensions,
     headers: HeaderMap,
-    body: Result<Json<SessionRequest>, JsonRejection>,
+    StrictJson(request): StrictJson<SessionRequest>,
 ) -> Result<Response, ApiError> {
-    let Json(request) = body.map_err(|_| ApiError::MalformedBody)?;
     let ip = peer_ip(&app, &extensions);
     let device = device_from_headers(&headers);
     match (app.mode, request) {
@@ -184,16 +203,13 @@ async fn session_response(
     ([(header::SET_COOKIE, cookie)], Json(payload)).into_response()
 }
 
-pub(super) async fn read_session(
+async fn read_session(
     State(app): State<AppState>,
     caller: Authenticated,
 ) -> Result<Json<SessionPayload>, ApiError> {
-    let user_id = caller.user_id;
     let payload = app
-        .store
-        .call(move |db| session_payload(db, &user_id))
-        .await
-        .map_err(ApiError::internal)??;
+        .run_call(move |db| session_payload(db, &caller.user_id))
+        .await?;
     Ok(Json(payload))
 }
 
@@ -395,12 +411,11 @@ async fn credentials_session(
     }
 }
 
-pub(super) async fn verify_session_second_factor(
+async fn verify_session_second_factor(
     State(app): State<AppState>,
     extensions: Extensions,
-    body: Result<Json<SecondFactorVerifyRequest>, JsonRejection>,
+    StrictJson(request): StrictJson<SecondFactorVerifyRequest>,
 ) -> Result<Response, ApiError> {
-    let Json(request) = body.map_err(|_| ApiError::MalformedBody)?;
     if app.mode != Mode::Database {
         return Err(ApiError::SignInDisabled);
     }
@@ -456,7 +471,7 @@ pub(super) async fn verify_session_second_factor(
     }
 }
 
-pub(super) async fn start_second_factor(
+async fn start_second_factor(
     State(app): State<AppState>,
     caller: Authenticated,
     extensions: Extensions,
@@ -470,8 +485,7 @@ pub(super) async fn start_second_factor(
     }
     let user_id = caller.user_id;
     let setup = app
-        .store
-        .call(move |db| -> Result<SecondFactorSetupPayload, ApiError> {
+        .run_call(move |db| {
             let secret = second_factor::generate_secret().map_err(ApiError::internal)?;
             let account =
                 match users::login_for_user_id(db, &user_id).map_err(ApiError::internal)? {
@@ -488,24 +502,14 @@ pub(super) async fn start_second_factor(
                 otpauth_uri,
             })
         })
-        .await
-        .map_err(ApiError::internal)??;
+        .await?;
     app.enrollments
         .store(caller.session_id, setup.secret.clone());
     Ok(Json(setup))
 }
 
 fn enroll_second_factor_failure(failure: CommandError) -> ApiError {
-    match failure {
-        CommandError::SystemUser | CommandError::UnknownUser | CommandError::Deactivated => {
-            ApiError::Unauthenticated
-        }
-        CommandError::IdempotencyKeyReused { .. } => ApiError::Conflict("idempotency_key_reused"),
-        CommandError::OfflineClockSkewExceeded {
-            office_pc_id,
-            skew_ms,
-            limit_ms,
-        } => ApiError::offline_clock_skew_exceeded(office_pc_id, skew_ms, limit_ms),
+    map_common_command_error(failure, IdempotencyMapping::Conflict, |other| match other {
         CommandError::SecondFactor(SecondFactorError::CodeMismatch) => refusal(
             "second_factor_code_mismatch",
             SECOND_FACTOR_CODE_MISMATCH_MESSAGE,
@@ -515,19 +519,16 @@ fn enroll_second_factor_failure(failure: CommandError) -> ApiError {
             SECOND_FACTOR_SETUP_EXPIRED_MESSAGE,
         ),
         other => ApiError::internal(other),
-    }
+    })
 }
 
-pub(super) async fn post_enroll_second_factor(
+async fn post_enroll_second_factor(
     State(app): State<AppState>,
     caller: Authenticated,
     extensions: Extensions,
-    body: Result<Json<EnrollSecondFactorRequest>, JsonRejection>,
+    StrictJson(body): StrictJson<EnrollSecondFactorRequest>,
 ) -> Result<Json<SecondFactorEnrolledPayload>, ApiError> {
-    let Json(body) = body.map_err(|_| ApiError::MalformedBody)?;
-    if body.idempotency_key.is_empty() {
-        return Err(ApiError::EmptyIdempotencyKey);
-    }
+    require_idempotency_key(&body.idempotency_key)?;
     let ip = peer_ip(&app, &extensions);
     if !office_network::contains(&app.office_networks, ip) {
         return Err(refusal(
@@ -535,27 +536,20 @@ pub(super) async fn post_enroll_second_factor(
             SECOND_FACTOR_OFFICE_ONLY_MESSAGE,
         ));
     }
-    let pending_secret = app.enrollments.get(&caller.session_id);
-    let user_id = caller.user_id;
+    let session_id = caller.session_id.clone();
+    let pending_secret = app.enrollments.get(&session_id);
+    let key = body.idempotency_key.clone();
     let enrolled = app
-        .store
-        .call(move |db| {
-            let request_hash = payload_hash(&body)?;
-            let request = CommandRequest {
-                user_id: &user_id,
-                idempotency_key: &body.idempotency_key,
-                request_hash: &request_hash,
-            };
-            second_factor::enroll_second_factor(db, &request, pending_secret.as_deref(), &body.code)
+        .run_command(caller, key, AppState::hash(&body), move |db, request| {
+            second_factor::enroll_second_factor(db, request, pending_secret.as_deref(), &body.code)
                 .map_err(enroll_second_factor_failure)
         })
-        .await
-        .map_err(ApiError::internal)??;
-    app.enrollments.remove(&caller.session_id);
+        .await?;
+    app.enrollments.remove(&session_id);
     Ok(Json(SecondFactorEnrolledPayload { user_id: enrolled }))
 }
 
-pub(super) async fn delete_session(State(app): State<AppState>, headers: HeaderMap) -> Response {
+async fn delete_session(State(app): State<AppState>, headers: HeaderMap) -> Response {
     if let Some(token) = session_token(&headers)
         && let Some(session_id) = app.sessions.close(token)
     {
@@ -590,7 +584,7 @@ async fn resolve_lookup(app: &AppState, lookup: SessionLookup) -> Result<String,
     }
 }
 
-pub(super) async fn lock_session(
+async fn lock_session(
     State(app): State<AppState>,
     headers: HeaderMap,
 ) -> Result<StatusCode, ApiError> {
@@ -612,12 +606,11 @@ pub(super) async fn lock_session(
     }
 }
 
-pub(super) async fn unlock_session(
+async fn unlock_session(
     State(app): State<AppState>,
     headers: HeaderMap,
-    body: Result<Json<UnlockRequest>, JsonRejection>,
+    StrictJson(request): StrictJson<UnlockRequest>,
 ) -> Result<Json<SessionPayload>, ApiError> {
-    let Json(request) = body.map_err(|_| ApiError::MalformedBody)?;
     let token = session_token(&headers)
         .ok_or(ApiError::Unauthenticated)?
         .to_string();
@@ -676,97 +669,69 @@ pub(super) async fn unlock_session(
 }
 
 fn idle_lock_failure(failure: CommandError) -> ApiError {
-    match failure {
-        CommandError::SystemUser | CommandError::UnknownUser | CommandError::Deactivated => {
-            ApiError::Unauthenticated
-        }
-        CommandError::Forbidden { .. } => ApiError::Forbidden,
-        CommandError::IdempotencyKeyReused { .. } => ApiError::Conflict("idempotency_key_reused"),
-        CommandError::OfflineClockSkewExceeded {
-            office_pc_id,
-            skew_ms,
-            limit_ms,
-        } => ApiError::offline_clock_skew_exceeded(office_pc_id, skew_ms, limit_ms),
+    map_common_command_error(failure, IdempotencyMapping::Conflict, |other| match other {
         CommandError::Setup(failure) => refusal(failure.code(), failure.sentence()),
         CommandError::Zone(failure) => zone_failure(failure),
         other => ApiError::internal(other),
-    }
+    })
 }
 
-pub(super) async fn put_idle_lock(
+async fn put_idle_lock(
     State(app): State<AppState>,
     caller: Authenticated,
-    body: Result<Json<SetIdleLockRequest>, JsonRejection>,
+    StrictJson(body): StrictJson<SetIdleLockRequest>,
 ) -> Result<Json<IdleLockPayload>, ApiError> {
-    let Json(body) = body.map_err(|_| ApiError::MalformedBody)?;
-    if body.idempotency_key.is_empty() {
-        return Err(ApiError::EmptyIdempotencyKey);
-    }
-    let user_id = caller.user_id;
     let minutes = body.minutes;
-    app.store
-        .call(move |db| {
-            let request_hash = payload_hash(&body)?;
-            let request = CommandRequest {
-                user_id: &user_id,
-                idempotency_key: &body.idempotency_key,
-                request_hash: &request_hash,
-            };
-            organization::set_idle_lock_minutes(db, &request, minutes)
-                .map(|_| ())
-                .map_err(idle_lock_failure)
-        })
-        .await
-        .map_err(ApiError::internal)??;
+    let key = body.idempotency_key.clone();
+    app.run_command(caller, key, AppState::hash(&body), move |db, request| {
+        organization::set_idle_lock_minutes(db, request, minutes)
+            .map(|_| ())
+            .map_err(idle_lock_failure)
+    })
+    .await?;
     Ok(Json(IdleLockPayload {
         idle_lock_minutes: minutes,
     }))
 }
 
-pub(super) async fn list_offices(
+async fn list_offices(
     State(app): State<AppState>,
     _caller: Authenticated,
 ) -> Result<Json<Vec<OfficePayload>>, ApiError> {
     let offices = app
-        .store
-        .call(organization::list_offices)
-        .await
-        .map_err(ApiError::internal)?
-        .map_err(ApiError::internal)?;
+        .run_call(|db| organization::list_offices(db).map_err(ApiError::internal))
+        .await?;
     Ok(Json(offices.into_iter().map(Into::into).collect()))
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct PermissionsQuery {
+struct PermissionsQuery {
     office_id: String,
 }
 
-pub(super) async fn read_permissions(
+async fn read_permissions(
     State(app): State<AppState>,
     caller: Authenticated,
     Params(query): Params<PermissionsQuery>,
 ) -> Result<Json<PermissionsPayload>, ApiError> {
     let office_id = query.office_id;
-    let user_id = caller.user_id;
     let permissions = app
-        .store
-        .call(move |db| -> Result<_, ApiError> {
-            let permissions = permissions::office_permissions(db, &user_id, &office_id)
+        .run_read(caller, move |db, reader| {
+            let permissions = permissions::office_permissions(db, reader.user_id, &office_id)
                 .map_err(ApiError::internal)?;
             let Some(permissions) = permissions else {
                 return Ok(None);
             };
             let can_break_glass =
-                breakglass::can_open_breakglass(db, &user_id).map_err(ApiError::internal)?;
+                breakglass::can_open_breakglass(db, reader.user_id).map_err(ApiError::internal)?;
             let patients = if can_break_glass {
-                breakglass::open_window_patients(db, &Reader { user_id: &user_id })
-                    .map_err(breakglass_failure)?
+                breakglass::open_window_patients(db, reader).map_err(breakglass_failure)?
             } else {
                 Vec::new()
             };
-            let review_counts =
-                breakglass::pending_review_counts(db, &user_id).map_err(ApiError::internal)?;
+            let review_counts = breakglass::pending_review_counts(db, reader.user_id)
+                .map_err(ApiError::internal)?;
             Ok(Some(payload::permissions_payload(
                 permissions,
                 patients,
@@ -774,8 +739,7 @@ pub(super) async fn read_permissions(
                 review_counts,
             )))
         })
-        .await
-        .map_err(ApiError::internal)??;
+        .await?;
     match permissions {
         Some(permissions) => Ok(Json(permissions)),
         None => Err(ApiError::NotFound),
@@ -783,22 +747,19 @@ pub(super) async fn read_permissions(
 }
 
 fn reset_failure(failure: CommandError) -> ApiError {
-    match failure {
-        CommandError::SystemUser | CommandError::UnknownUser | CommandError::Deactivated => {
-            ApiError::Unauthenticated
-        }
-        CommandError::Forbidden { .. } => ApiError::Forbidden,
-        CommandError::OfflineClockSkewExceeded {
-            office_pc_id,
-            skew_ms,
-            limit_ms,
-        } => ApiError::offline_clock_skew_exceeded(office_pc_id, skew_ms, limit_ms),
-        CommandError::Credential(CredentialError::PasswordTooShort) => ApiError::PasswordTooShort,
-        CommandError::Credential(
-            CredentialError::UnknownUser | CredentialError::UserHasNoLogin,
-        ) => ApiError::NotFound,
-        other => ApiError::internal(other),
-    }
+    map_common_command_error(
+        failure,
+        IdempotencyMapping::Unexpected,
+        |other| match other {
+            CommandError::Credential(CredentialError::PasswordTooShort) => {
+                ApiError::PasswordTooShort
+            }
+            CommandError::Credential(
+                CredentialError::UnknownUser | CredentialError::UserHasNoLogin,
+            ) => ApiError::NotFound,
+            other => ApiError::internal(other),
+        },
+    )
 }
 
 const UNRESOLVED_TARGET: &str = "";
@@ -819,12 +780,11 @@ fn set_password_with_hash_as(
     credentials::set_password_with_hash(db, &request, user_id, password_hash)
 }
 
-pub(super) async fn reset_password(
+async fn reset_password(
     State(app): State<AppState>,
     caller: Authenticated,
-    body: Result<Json<PasswordResetRequest>, JsonRejection>,
+    StrictJson(request): StrictJson<PasswordResetRequest>,
 ) -> Result<StatusCode, ApiError> {
-    let Json(request) = body.map_err(|_| ApiError::MalformedBody)?;
     let actor_id = caller.user_id.clone();
     let login_check = request.login.clone();
     let should_hash = if request.password.chars().count() >= credentials::MIN_PASSWORD_LENGTH {
@@ -901,12 +861,11 @@ fn change_failure(failure: CredentialError) -> ApiError {
     }
 }
 
-pub(super) async fn change_own_password(
+async fn change_own_password(
     State(app): State<AppState>,
     caller: Authenticated,
-    body: Result<Json<PasswordChangeRequest>, JsonRejection>,
+    StrictJson(request): StrictJson<PasswordChangeRequest>,
 ) -> Result<Response, ApiError> {
-    let Json(request) = body.map_err(|_| ApiError::MalformedBody)?;
     if request.new_password.chars().count() < credentials::MIN_PASSWORD_LENGTH {
         return Err(ApiError::PasswordTooShort);
     }

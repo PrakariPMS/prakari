@@ -9,7 +9,7 @@ use super::model::{
     Cell, Column, DefaultPeriod, Definition, Report, ReportDef, ReportError, ReportGroup,
     ReportRequest, Row,
 };
-use super::unconfirmed::{Contact, call_of, column, phone_cell, visit_text};
+use super::unconfirmed::{Contact, call_of, phone_cell, visit_text};
 
 const NAME: &str = "schedule_calls";
 
@@ -29,12 +29,12 @@ pub(super) const DEF: ReportDef = ReportDef {
 
 fn columns() -> Vec<Column> {
     vec![
-        column("patient", "Patient", true),
-        column("call", "Call", true),
-        column("phone", "Phone", true),
-        column("visit", "Visit", false),
-        column("was", "Was", false),
-        column("why", "Why", false),
+        Column::phi_text("patient", "Patient"),
+        Column::phi_text("call", "Call"),
+        Column::phi_text("phone", "Phone"),
+        Column::text("visit", "Visit"),
+        Column::text("was", "Was"),
+        Column::text("why", "Why"),
     ]
 }
 

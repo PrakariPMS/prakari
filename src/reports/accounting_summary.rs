@@ -9,10 +9,10 @@ use crate::journal::{self, EntryState};
 use crate::local_time;
 use crate::permissions::Permission;
 
-use super::ar_aging::in_scope;
+use super::common::{group_by_applied_filters, office_in_scope};
 use super::model::{
-    AppliedFilter, Cell, Column, ColumnKind, DefaultPeriod, Definition, Filter, GroupByOption,
-    Period, Report, ReportDef, ReportError, ReportGroup, ReportRequest, Row,
+    Cell, Column, DefaultPeriod, Definition, Filter, GroupByOption, Period, Report, ReportDef,
+    ReportError, ReportGroup, ReportRequest, Row,
 };
 
 pub(super) const NAME: &str = "accounting_summary";
@@ -155,7 +155,7 @@ fn scoped_offices(
         .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(offices
         .into_iter()
-        .filter(|(id, _)| in_scope(id, held, requested_office_id))
+        .filter(|(id, _)| office_in_scope(id, held, requested_office_id))
         .collect())
 }
 
@@ -200,7 +200,7 @@ fn activity_lines(
         .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(rows
         .into_iter()
-        .filter(|line| in_scope(&line.office_id, held, requested_office_id))
+        .filter(|line| office_in_scope(&line.office_id, held, requested_office_id))
         .collect())
 }
 
@@ -242,7 +242,7 @@ fn run(
         generated_at: db.now_utc(),
         period: Some(period),
         office_id: request.office_id.clone(),
-        filters: applied_filters(request),
+        filters: group_by_applied_filters(&DEF, request),
         columns,
         rows,
         totals,
@@ -354,47 +354,27 @@ fn build_by_office(
 
 fn consolidated_columns() -> Vec<Column> {
     vec![
-        text_col("account", "Account"),
-        text_col("role", "Role"),
-        text_col("basis", "Basis"),
-        text_col("period_status", "Period status"),
-        money_col("debits", "Debits", "sum of standing debit lines"),
-        money_col("credits", "Credits", "sum of standing credit lines"),
-        money_col("net_activity", "Net activity", "debits minus credits"),
+        Column::text("account", "Account"),
+        Column::text("role", "Role"),
+        Column::text("basis", "Basis"),
+        Column::text("period_status", "Period status"),
+        Column::money("debits", "Debits", "sum of standing debit lines"),
+        Column::money("credits", "Credits", "sum of standing credit lines"),
+        Column::money("net_activity", "Net activity", "debits minus credits"),
     ]
 }
 
 fn office_columns() -> Vec<Column> {
     vec![
-        text_col("office", "Location"),
-        text_col("account", "Account"),
-        text_col("role", "Role"),
-        text_col("basis", "Basis"),
-        text_col("period_status", "Period status"),
-        money_col("debits", "Debits", "sum of standing debit lines"),
-        money_col("credits", "Credits", "sum of standing credit lines"),
-        money_col("net_activity", "Net activity", "debits minus credits"),
+        Column::text("office", "Location"),
+        Column::text("account", "Account"),
+        Column::text("role", "Role"),
+        Column::text("basis", "Basis"),
+        Column::text("period_status", "Period status"),
+        Column::money("debits", "Debits", "sum of standing debit lines"),
+        Column::money("credits", "Credits", "sum of standing credit lines"),
+        Column::money("net_activity", "Net activity", "debits minus credits"),
     ]
-}
-
-fn text_col(key: &str, label: &str) -> Column {
-    Column {
-        key: key.to_string(),
-        label: label.to_string(),
-        kind: ColumnKind::Text,
-        basis: None,
-        phi: false,
-    }
-}
-
-fn money_col(key: &str, label: &str, basis: &str) -> Column {
-    Column {
-        key: key.to_string(),
-        label: label.to_string(),
-        kind: ColumnKind::Money,
-        basis: Some(basis.to_string()),
-        phi: false,
-    }
 }
 
 fn totals_row(grouping: Grouping, total_debits: i64, total_credits: i64) -> Vec<Cell> {
@@ -420,23 +400,6 @@ fn totals_row(grouping: Grouping, total_debits: i64, total_credits: i64) -> Vec<
             Cell::Number(net),
         ],
     }
-}
-
-fn applied_filters(request: &ReportRequest) -> Vec<AppliedFilter> {
-    request
-        .group_by
-        .iter()
-        .map(|value| AppliedFilter {
-            name: Filter::GroupBy.name().to_string(),
-            value: value.clone(),
-            label: DEF
-                .group_by
-                .iter()
-                .find(|option| option.value == value)
-                .map(|option| option.label.to_string())
-                .unwrap_or_else(|| format!("By {value}")),
-        })
-        .collect()
 }
 
 fn definitions() -> Vec<Definition> {

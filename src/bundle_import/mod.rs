@@ -1,3 +1,4 @@
+mod batch;
 pub mod clinical;
 pub mod clinical_records;
 pub mod core_entities;
@@ -81,450 +82,303 @@ pub fn import_bundle(
     }
 }
 
+struct BatchRunner<'a> {
+    db: &'a Db,
+    actor: &'a str,
+    org: &'a BundleOrganization,
+    summary: Summary,
+    exceptions: Vec<ImportException>,
+}
+
+impl<'a> BatchRunner<'a> {
+    fn request_parts(&self, key: String, ids: &[&str]) -> (String, String) {
+        let hash = sha256_hex(format!("{key}:{}", ids.join(",")).as_bytes());
+        (key, hash)
+    }
+
+    fn record_batch(&mut self, batch_summary: Summary, batch_exceptions: Vec<ImportException>) {
+        self.summary.merge(batch_summary);
+        self.exceptions.extend(batch_exceptions);
+    }
+}
+
+macro_rules! run_chunked {
+    ($runner:expr, $rows:expr, $prefix:literal, $field:ident, $importer:ident) => {
+        for (index, chunk) in $rows.chunks(ROWS_PER_COMMAND).enumerate() {
+            let mut ids = Vec::with_capacity(chunk.len());
+            for row in chunk {
+                ids.push(row.$field.as_str());
+            }
+            let (key, hash) = $runner.request_parts(format!("{}-{index}", $prefix), &ids);
+            let request = CommandRequest {
+                user_id: $runner.actor,
+                idempotency_key: &key,
+                request_hash: &hash,
+            };
+            let mut batch_exceptions = Vec::new();
+            let batch_summary = $importer(
+                $runner.db,
+                &request,
+                $runner.org,
+                chunk,
+                &mut batch_exceptions,
+            )?;
+            $runner.record_batch(batch_summary, batch_exceptions);
+        }
+    };
+    ($runner:expr, $rows:expr, $prefix:literal, @str, $importer:ident) => {
+        for (index, chunk) in $rows.chunks(ROWS_PER_COMMAND).enumerate() {
+            let mut ids = Vec::with_capacity(chunk.len());
+            for row in chunk {
+                ids.push(row.as_str());
+            }
+            let (key, hash) = $runner.request_parts(format!("{}-{index}", $prefix), &ids);
+            let request = CommandRequest {
+                user_id: $runner.actor,
+                idempotency_key: &key,
+                request_hash: &hash,
+            };
+            let mut batch_exceptions = Vec::new();
+            let batch_summary = $importer(
+                $runner.db,
+                &request,
+                $runner.org,
+                chunk,
+                &mut batch_exceptions,
+            )?;
+            $runner.record_batch(batch_summary, batch_exceptions);
+        }
+    };
+}
+
+fn import_explicit_responsible_parties(
+    db: &Db,
+    request: &CommandRequest,
+    organization: &BundleOrganization,
+    rows: &[ResponsiblePartyRow],
+    exceptions: &mut Vec<ImportException>,
+) -> Result<Summary, CommandError> {
+    import_bundle_responsible_parties(db, request, organization, rows, &[], exceptions)
+}
+
+fn import_default_responsible_parties(
+    db: &Db,
+    request: &CommandRequest,
+    organization: &BundleOrganization,
+    patient_ids: &[String],
+    exceptions: &mut Vec<ImportException>,
+) -> Result<Summary, CommandError> {
+    import_bundle_responsible_parties(db, request, organization, &[], patient_ids, exceptions)
+}
+
 fn populate(
     db: &Db,
     bundle: &ValidatedBundle,
 ) -> Result<(Summary, Vec<ImportException>), BundleError> {
     let actor = install_bundle(db, &bundle.manifest.source_system, &bundle.practice)?;
     let organization = BundleOrganization::load(db, &bundle.manifest.source_system)?;
-    let mut summary = Summary::default();
-    let mut exceptions = bundle.exceptions.clone();
-    summary.add(keys::OFFICES, count_rows(db, "office")?);
+    let mut runner = BatchRunner {
+        db,
+        actor: &actor,
+        org: &organization,
+        summary: Summary::default(),
+        exceptions: bundle.exceptions.clone(),
+    };
+    runner.summary.add(keys::OFFICES, count_rows(db, "office")?);
 
-    for (index, chunk) in bundle.procedure_codes.chunks(ROWS_PER_COMMAND).enumerate() {
-        let mut batch_exceptions = Vec::new();
-        let ids: Vec<&str> = chunk.iter().map(|row| row.code.as_str()).collect();
-        summary.merge(run_batch(
-            &actor,
-            &format!("bundle-procedure-codes-{index}"),
-            &ids,
-            |request| {
-                import_bundle_procedure_codes(
-                    db,
-                    request,
-                    &organization,
-                    chunk,
-                    &mut batch_exceptions,
-                )
-            },
-        )?);
-        exceptions.extend(batch_exceptions);
-    }
-
-    for (index, chunk) in bundle.providers.chunks(ROWS_PER_COMMAND).enumerate() {
-        let mut batch_exceptions = Vec::new();
-        let ids: Vec<&str> = chunk.iter().map(|row| row.source_id.as_str()).collect();
-        summary.merge(run_batch(
-            &actor,
-            &format!("bundle-providers-{index}"),
-            &ids,
-            |request| {
-                import_bundle_providers(db, request, &organization, chunk, &mut batch_exceptions)
-            },
-        )?);
-        exceptions.extend(batch_exceptions);
-    }
-
-    for (index, chunk) in bundle.operatories.chunks(ROWS_PER_COMMAND).enumerate() {
-        let mut batch_exceptions = Vec::new();
-        let ids: Vec<&str> = chunk.iter().map(|row| row.source_id.as_str()).collect();
-        summary.merge(run_batch(
-            &actor,
-            &format!("bundle-operatories-{index}"),
-            &ids,
-            |request| {
-                import_bundle_operatories(db, request, &organization, chunk, &mut batch_exceptions)
-            },
-        )?);
-        exceptions.extend(batch_exceptions);
-    }
-
-    for (index, chunk) in bundle.patients.chunks(ROWS_PER_COMMAND).enumerate() {
-        let mut batch_exceptions = Vec::new();
-        let ids: Vec<&str> = chunk.iter().map(|row| row.source_id.as_str()).collect();
-        summary.merge(run_batch(
-            &actor,
-            &format!("bundle-patients-{index}"),
-            &ids,
-            |request| {
-                import_bundle_patients(db, request, &organization, chunk, &mut batch_exceptions)
-            },
-        )?);
-        exceptions.extend(batch_exceptions);
-    }
-
-    for (index, chunk) in bundle
-        .responsible_parties
-        .chunks(ROWS_PER_COMMAND)
-        .enumerate()
-    {
-        let mut batch_exceptions = Vec::new();
-        let ids: Vec<&str> = chunk
-            .iter()
-            .map(|row| row.patient_source_id.as_str())
-            .collect();
-        summary.merge(run_batch(
-            &actor,
-            &format!("bundle-responsible-parties-{index}"),
-            &ids,
-            |request| {
-                import_bundle_responsible_parties(
-                    db,
-                    request,
-                    &organization,
-                    chunk,
-                    &[],
-                    &mut batch_exceptions,
-                )
-            },
-        )?);
-        exceptions.extend(batch_exceptions);
-    }
+    run_chunked!(
+        runner,
+        bundle.procedure_codes,
+        "bundle-procedure-codes",
+        code,
+        import_bundle_procedure_codes
+    );
+    run_chunked!(
+        runner,
+        bundle.providers,
+        "bundle-providers",
+        source_id,
+        import_bundle_providers
+    );
+    run_chunked!(
+        runner,
+        bundle.operatories,
+        "bundle-operatories",
+        source_id,
+        import_bundle_operatories
+    );
+    run_chunked!(
+        runner,
+        bundle.patients,
+        "bundle-patients",
+        source_id,
+        import_bundle_patients
+    );
+    run_chunked!(
+        runner,
+        bundle.responsible_parties,
+        "bundle-responsible-parties",
+        patient_source_id,
+        import_explicit_responsible_parties
+    );
 
     let all_patient_ids: Vec<String> = bundle
         .patients
         .iter()
         .map(|row| row.source_id.clone())
         .collect();
-    for (index, chunk) in all_patient_ids.chunks(ROWS_PER_COMMAND).enumerate() {
-        let mut batch_exceptions = Vec::new();
-        let ids: Vec<&str> = chunk.iter().map(String::as_str).collect();
-        summary.merge(run_batch(
-            &actor,
-            &format!("bundle-responsible-parties-default-{index}"),
-            &ids,
-            |request| {
-                import_bundle_responsible_parties(
-                    db,
-                    request,
-                    &organization,
-                    &[],
-                    chunk,
-                    &mut batch_exceptions,
-                )
-            },
-        )?);
-        exceptions.extend(batch_exceptions);
-    }
+    run_chunked!(
+        runner,
+        all_patient_ids,
+        "bundle-responsible-parties-default",
+        @str,
+        import_default_responsible_parties
+    );
 
-    for (index, chunk) in bundle
-        .insurance_carriers
-        .chunks(ROWS_PER_COMMAND)
-        .enumerate()
-    {
-        let mut batch_exceptions = Vec::new();
-        let ids: Vec<&str> = chunk.iter().map(|row| row.source_id.as_str()).collect();
-        summary.merge(run_batch(
-            &actor,
-            &format!("bundle-insurance-carriers-{index}"),
-            &ids,
-            |request| {
-                import_bundle_insurance_carriers(
-                    db,
-                    request,
-                    &organization,
-                    chunk,
-                    &mut batch_exceptions,
-                )
-            },
-        )?);
-        exceptions.extend(batch_exceptions);
-    }
-
-    for (index, chunk) in bundle.insurance_plans.chunks(ROWS_PER_COMMAND).enumerate() {
-        let mut batch_exceptions = Vec::new();
-        let ids: Vec<&str> = chunk.iter().map(|row| row.source_id.as_str()).collect();
-        summary.merge(run_batch(
-            &actor,
-            &format!("bundle-insurance-plans-{index}"),
-            &ids,
-            |request| {
-                import_bundle_insurance_plans(
-                    db,
-                    request,
-                    &organization,
-                    chunk,
-                    &mut batch_exceptions,
-                )
-            },
-        )?);
-        exceptions.extend(batch_exceptions);
-    }
-
-    for (index, chunk) in bundle
-        .patient_coverages
-        .chunks(ROWS_PER_COMMAND)
-        .enumerate()
-    {
-        let mut batch_exceptions = Vec::new();
-        let ids: Vec<&str> = chunk.iter().map(|row| row.source_id.as_str()).collect();
-        summary.merge(run_batch(
-            &actor,
-            &format!("bundle-patient-coverages-{index}"),
-            &ids,
-            |request| {
-                import_bundle_patient_coverages(
-                    db,
-                    request,
-                    &organization,
-                    chunk,
-                    &mut batch_exceptions,
-                )
-            },
-        )?);
-        exceptions.extend(batch_exceptions);
-    }
-
-    for (index, chunk) in bundle
-        .appointment_types
-        .chunks(ROWS_PER_COMMAND)
-        .enumerate()
-    {
-        let mut batch_exceptions = Vec::new();
-        let ids: Vec<&str> = chunk.iter().map(|row| row.source_id.as_str()).collect();
-        summary.merge(run_batch(
-            &actor,
-            &format!("bundle-appointment-types-{index}"),
-            &ids,
-            |request| {
-                import_bundle_appointment_types(
-                    db,
-                    request,
-                    &organization,
-                    chunk,
-                    &mut batch_exceptions,
-                )
-            },
-        )?);
-        exceptions.extend(batch_exceptions);
-    }
-
-    for (index, chunk) in bundle
-        .availability_rules
-        .chunks(ROWS_PER_COMMAND)
-        .enumerate()
-    {
-        let mut batch_exceptions = Vec::new();
-        let ids: Vec<&str> = chunk
-            .iter()
-            .map(|row| row.office_source_id.as_str())
-            .collect();
-        summary.merge(run_batch(
-            &actor,
-            &format!("bundle-availability-{index}"),
-            &ids,
-            |request| {
-                import_bundle_availability(db, request, &organization, chunk, &mut batch_exceptions)
-            },
-        )?);
-        exceptions.extend(batch_exceptions);
-    }
-
-    for (index, chunk) in bundle.appointments.chunks(ROWS_PER_COMMAND).enumerate() {
-        let mut batch_exceptions = Vec::new();
-        let ids: Vec<&str> = chunk.iter().map(|row| row.source_id.as_str()).collect();
-        summary.merge(run_batch(
-            &actor,
-            &format!("bundle-appointments-{index}"),
-            &ids,
-            |request| {
-                import_bundle_appointments(db, request, &organization, chunk, &mut batch_exceptions)
-            },
-        )?);
-        exceptions.extend(batch_exceptions);
-    }
-
-    for (index, chunk) in bundle
-        .completed_procedures
-        .chunks(ROWS_PER_COMMAND)
-        .enumerate()
-    {
-        let mut batch_exceptions = Vec::new();
-        let ids: Vec<&str> = chunk.iter().map(|row| row.source_id.as_str()).collect();
-        summary.merge(run_batch(
-            &actor,
-            &format!("bundle-procedures-{index}"),
-            &ids,
-            |request| {
-                import_bundle_procedures(db, request, &organization, chunk, &mut batch_exceptions)
-            },
-        )?);
-        exceptions.extend(batch_exceptions);
-    }
-
-    for (index, chunk) in bundle.plans.chunks(ROWS_PER_COMMAND).enumerate() {
-        let mut batch_exceptions = Vec::new();
-        let ids: Vec<&str> = chunk.iter().map(|row| row.source_id.as_str()).collect();
-        summary.merge(run_batch(
-            &actor,
-            &format!("bundle-treatment-plans-{index}"),
-            &ids,
-            |request| {
-                import_bundle_treatment_plans(
-                    db,
-                    request,
-                    &organization,
-                    chunk,
-                    &mut batch_exceptions,
-                )
-            },
-        )?);
-        exceptions.extend(batch_exceptions);
-    }
-
-    for (index, chunk) in bundle.clinical_notes.chunks(ROWS_PER_COMMAND).enumerate() {
-        let mut batch_exceptions = Vec::new();
-        let ids: Vec<&str> = chunk.iter().map(|row| row.source_id.as_str()).collect();
-        summary.merge(run_batch(
-            &actor,
-            &format!("bundle-clinical-notes-{index}"),
-            &ids,
-            |request| {
-                import_bundle_clinical_notes(
-                    db,
-                    request,
-                    &organization,
-                    chunk,
-                    &mut batch_exceptions,
-                )
-            },
-        )?);
-        exceptions.extend(batch_exceptions);
-    }
-
-    for (index, chunk) in bundle.perio_exams.chunks(ROWS_PER_COMMAND).enumerate() {
-        let mut batch_exceptions = Vec::new();
-        let ids: Vec<&str> = chunk.iter().map(|row| row.source_id.as_str()).collect();
-        summary.merge(run_batch(
-            &actor,
-            &format!("bundle-perio-exams-{index}"),
-            &ids,
-            |request| {
-                import_bundle_perio_exams(db, request, &organization, chunk, &mut batch_exceptions)
-            },
-        )?);
-        exceptions.extend(batch_exceptions);
-    }
-
-    for (index, chunk) in bundle.documents.chunks(ROWS_PER_COMMAND).enumerate() {
-        let mut batch_exceptions = Vec::new();
-        let ids: Vec<&str> = chunk.iter().map(|row| row.source_id.as_str()).collect();
-        summary.merge(run_batch(
-            &actor,
-            &format!("bundle-documents-{index}"),
-            &ids,
-            |request| {
-                import_bundle_documents(db, request, &organization, chunk, &mut batch_exceptions)
-            },
-        )?);
-        exceptions.extend(batch_exceptions);
-    }
+    run_chunked!(
+        runner,
+        bundle.insurance_carriers,
+        "bundle-insurance-carriers",
+        source_id,
+        import_bundle_insurance_carriers
+    );
+    run_chunked!(
+        runner,
+        bundle.insurance_plans,
+        "bundle-insurance-plans",
+        source_id,
+        import_bundle_insurance_plans
+    );
+    run_chunked!(
+        runner,
+        bundle.patient_coverages,
+        "bundle-patient-coverages",
+        source_id,
+        import_bundle_patient_coverages
+    );
+    run_chunked!(
+        runner,
+        bundle.appointment_types,
+        "bundle-appointment-types",
+        source_id,
+        import_bundle_appointment_types
+    );
+    run_chunked!(
+        runner,
+        bundle.availability_rules,
+        "bundle-availability",
+        office_source_id,
+        import_bundle_availability
+    );
+    run_chunked!(
+        runner,
+        bundle.appointments,
+        "bundle-appointments",
+        source_id,
+        import_bundle_appointments
+    );
+    run_chunked!(
+        runner,
+        bundle.completed_procedures,
+        "bundle-procedures",
+        source_id,
+        import_bundle_procedures
+    );
+    run_chunked!(
+        runner,
+        bundle.plans,
+        "bundle-treatment-plans",
+        source_id,
+        import_bundle_treatment_plans
+    );
+    run_chunked!(
+        runner,
+        bundle.clinical_notes,
+        "bundle-clinical-notes",
+        source_id,
+        import_bundle_clinical_notes
+    );
+    run_chunked!(
+        runner,
+        bundle.perio_exams,
+        "bundle-perio-exams",
+        source_id,
+        import_bundle_perio_exams
+    );
+    run_chunked!(
+        runner,
+        bundle.documents,
+        "bundle-documents",
+        source_id,
+        import_bundle_documents
+    );
 
     let mut balance_exceptions = Vec::new();
-    summary.merge(clinical::import_opening_balances(
+    let balance_summary = clinical::import_opening_balances(
         db,
         &actor,
         &organization,
         bundle.manifest.cutoff_on.as_deref(),
         &bundle.opening_balances,
         &mut balance_exceptions,
-    )?);
-    exceptions.extend(balance_exceptions);
+    )?;
+    runner.record_batch(balance_summary, balance_exceptions);
 
     let mut historical_line_exceptions = Vec::new();
-    summary.merge(clinical::import_historical_ledger_lines(
+    let historical_line_summary = clinical::import_historical_ledger_lines(
         db,
         &actor,
         &organization,
         bundle.manifest.cutoff_on.as_deref(),
         &bundle.historical_ledger_lines,
         &mut historical_line_exceptions,
+    )?;
+    runner.record_batch(historical_line_summary, historical_line_exceptions);
+
+    run_chunked!(
+        runner,
+        bundle.historical_claims,
+        "bundle-claims",
+        source_id,
+        import_bundle_claims
+    );
+    run_chunked!(
+        runner,
+        bundle.recall_types,
+        "bundle-recall-types",
+        source_id,
+        import_bundle_recall_types
+    );
+    run_chunked!(
+        runner,
+        bundle.patient_recalls,
+        "bundle-patient-recalls",
+        source_id,
+        import_bundle_patient_recalls
+    );
+
+    let (term_key, term_hash) = runner.request_parts("bundle-terminations".to_string(), &[]);
+    let term_request = CommandRequest {
+        user_id: runner.actor,
+        idempotency_key: &term_key,
+        request_hash: &term_hash,
+    };
+    runner.summary.merge(import_bundle_terminations(
+        db,
+        &term_request,
+        &organization,
+        &bundle.providers,
+        &bundle.operatories,
     )?);
-    exceptions.extend(historical_line_exceptions);
 
-    for (index, chunk) in bundle
-        .historical_claims
-        .chunks(ROWS_PER_COMMAND)
-        .enumerate()
-    {
-        let mut batch_exceptions = Vec::new();
-        let ids: Vec<&str> = chunk.iter().map(|row| row.source_id.as_str()).collect();
-        summary.merge(run_batch(
-            &actor,
-            &format!("bundle-claims-{index}"),
-            &ids,
-            |request| {
-                import_bundle_claims(db, request, &organization, chunk, &mut batch_exceptions)
-            },
-        )?);
-        exceptions.extend(batch_exceptions);
-    }
-
-    for (index, chunk) in bundle.recall_types.chunks(ROWS_PER_COMMAND).enumerate() {
-        let mut batch_exceptions = Vec::new();
-        let ids: Vec<&str> = chunk.iter().map(|row| row.source_id.as_str()).collect();
-        summary.merge(run_batch(
-            &actor,
-            &format!("bundle-recall-types-{index}"),
-            &ids,
-            |request| {
-                import_bundle_recall_types(db, request, &organization, chunk, &mut batch_exceptions)
-            },
-        )?);
-        exceptions.extend(batch_exceptions);
-    }
-
-    for (index, chunk) in bundle.patient_recalls.chunks(ROWS_PER_COMMAND).enumerate() {
-        let mut batch_exceptions = Vec::new();
-        let ids: Vec<&str> = chunk.iter().map(|row| row.source_id.as_str()).collect();
-        summary.merge(run_batch(
-            &actor,
-            &format!("bundle-patient-recalls-{index}"),
-            &ids,
-            |request| {
-                import_bundle_patient_recalls(
-                    db,
-                    request,
-                    &organization,
-                    chunk,
-                    &mut batch_exceptions,
-                )
-            },
-        )?);
-        exceptions.extend(batch_exceptions);
-    }
-
-    summary.merge(run_batch(&actor, "bundle-terminations", &[], |request| {
-        import_bundle_terminations(
-            db,
-            request,
-            &organization,
-            &bundle.providers,
-            &bundle.operatories,
-        )
-    })?);
-
-    summary.add(keys::EXCEPTIONS, exceptions.len() as i64);
-    summary.add(
+    runner
+        .summary
+        .add(keys::EXCEPTIONS, runner.exceptions.len() as i64);
+    runner.summary.add(
         keys::EXTERNAL_IDENTIFIERS,
         count_rows(db, "external_identifier")?,
     );
-    Ok((summary, exceptions))
-}
-
-fn run_batch(
-    actor: &str,
-    key: &str,
-    ids: &[&str],
-    run: impl FnOnce(&CommandRequest) -> Result<Summary, CommandError>,
-) -> Result<Summary, BundleError> {
-    let hash = sha256_hex(format!("{key}:{}", ids.join(",")).as_bytes());
-    let request = CommandRequest {
-        user_id: actor,
-        idempotency_key: key,
-        request_hash: &hash,
-    };
-    Ok(run(&request)?)
+    Ok((runner.summary, runner.exceptions))
 }
 
 fn count_rows(db: &Db, table: &str) -> rusqlite::Result<i64> {

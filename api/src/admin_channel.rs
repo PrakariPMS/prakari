@@ -186,10 +186,10 @@ fn sessions_to_close(
     }
 }
 
-pub fn send(command: &Command, password: &str) -> Result<String, AdminError> {
-    let (port, token) = read_token_file(command.database())?;
+pub fn send(database: &Path, arguments: &[String], password: &str) -> Result<String, AdminError> {
+    let (port, token) = read_token_file(database)?;
     let body = serde_json::json!({
-        "arguments": command.to_arguments(),
+        "arguments": arguments,
         "password": password,
     })
     .to_string();

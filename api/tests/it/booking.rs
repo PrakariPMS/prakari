@@ -2,8 +2,7 @@ use api::app::{AppState, Mode, router};
 use api::startup;
 use api::store::Store;
 use axum::Router;
-use axum::body::{Body, to_bytes};
-use axum::http::{Method, Request, StatusCode, header};
+use axum::http::StatusCode;
 use chrono::NaiveDate;
 use prakari::clinical::AnatomicalTargetInput;
 use prakari::commands::CommandRequest;
@@ -12,7 +11,8 @@ use prakari::lab_cases;
 use prakari::plans::{self, PlanTarget, PlanVersion, PlannedItem};
 use prakari::predeterminations::{self, NewPredetermination};
 use serde_json::{Value, json};
-use tower::ServiceExt;
+
+use crate::common::{Reply, authed_post_empty as post, get, post_json, send, sign_in};
 
 const TECHNICIAN: &str = "01JD0000000000000000009997";
 const HYGIENE_TYPE: &str = "01JD0000000000000000000051";
@@ -35,74 +35,10 @@ const OPEN_DAY: &str = "2027-01-04";
 const NEXT_OPEN_DAY: &str = "2027-01-05";
 const VISIT_MINUTES: i64 = 60;
 
-struct Reply {
-    status: StatusCode,
-    set_cookie: Option<String>,
-    body: Vec<u8>,
-}
-
-impl Reply {
-    fn json(&self) -> Value {
-        serde_json::from_slice(&self.body).unwrap()
-    }
-
-    fn session_pair(&self) -> String {
-        let cookie = self.set_cookie.as_deref().unwrap();
-        cookie.split(';').next().unwrap().to_string()
-    }
-}
-
-async fn send(app: &Router, request: Request<Body>) -> Reply {
-    let response = app.clone().oneshot(request).await.unwrap();
-    let status = response.status();
-    let set_cookie = response
-        .headers()
-        .get(header::SET_COOKIE)
-        .map(|value| value.to_str().unwrap().to_string());
-    let body = to_bytes(response.into_body(), usize::MAX)
-        .await
-        .unwrap()
-        .to_vec();
-    Reply {
-        status,
-        set_cookie,
-        body,
-    }
-}
-
-fn get(path: &str, cookie: Option<&str>) -> Request<Body> {
-    let mut builder = Request::builder().method(Method::GET).uri(path);
-    if let Some(cookie) = cookie {
-        builder = builder.header(header::COOKIE, cookie);
-    }
-    builder.body(Body::empty()).unwrap()
-}
-
-fn post_json(path: &str, cookie: Option<&str>, body: Value) -> Request<Body> {
-    let mut builder = Request::builder()
-        .method(Method::POST)
-        .uri(path)
-        .header(header::CONTENT_TYPE, "application/json");
-    if let Some(cookie) = cookie {
-        builder = builder.header(header::COOKIE, cookie);
-    }
-    builder.body(Body::from(body.to_string())).unwrap()
-}
-
-fn sign_in_request(user_id: &str) -> Request<Body> {
-    post_json("/api/session", None, json!({ "user_id": user_id }))
-}
-
 fn demo_app() -> (Router, Store) {
     let store = startup::every_day_demo_store().unwrap();
     let app = router(AppState::new(store.clone(), Mode::Demo), None);
     (app, store)
-}
-
-async fn sign_in(app: &Router, user_id: &str) -> String {
-    let reply = send(app, sign_in_request(user_id)).await;
-    assert_eq!(reply.status, StatusCode::OK);
-    reply.session_pair()
 }
 
 async fn prepare_booking_catalog(store: &Store) {
@@ -197,15 +133,6 @@ fn openings_query(patient_id: &str, minutes: i64, provider: &str, exam_dentist: 
          &patient_id={patient_id}&minutes={minutes}&from={OPEN_DAY}&through={OPEN_DAY}\
          &provider={provider}&exam_dentist={exam_dentist}"
     )
-}
-
-fn post(path: &str, cookie: &str) -> Request<Body> {
-    Request::builder()
-        .method(Method::POST)
-        .uri(path)
-        .header(header::COOKIE, cookie)
-        .body(Body::empty())
-        .unwrap()
 }
 
 fn assert_refusal(reply: &Reply, code: &str, message: &str) {

@@ -283,11 +283,7 @@ pub enum DemoError {
     Database(rusqlite::Error),
 }
 
-impl From<rusqlite::Error> for DemoError {
-    fn from(failure: rusqlite::Error) -> Self {
-        DemoError::Database(failure)
-    }
-}
+crate::commands::command_error_impl!(db: DemoError);
 
 impl From<CommandError> for DemoError {
     fn from(failure: CommandError) -> Self {

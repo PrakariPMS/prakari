@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { StaffTaskPayload, TaskPriorityPayload } from './api/types';
+  import OverlayCard from './OverlayCard.svelte';
   import { TASK_TABS, type TaskTab, type TasksCardState } from './tasksCardState';
   import { displayName } from './time';
 
@@ -57,18 +58,19 @@
   }
 </script>
 
-<div class="layer" data-testid="tasks-card" data-phase={state.phase} role="dialog" aria-label="Staff tasks">
-  <button class="scrim" type="button" aria-label="Close" onclick={onclose}></button>
-  <div class="panel">
-    <div class="head">
-      <div>
-        <h2>Staff tasks · {officeName}</h2>
-        <p class="muted" data-testid="tasks-summary">
-          {state.tasks.length} {state.tasks.length === 1 ? 'task' : 'tasks'}
-        </p>
-      </div>
-      <button class="close" type="button" aria-label="Close" onclick={onclose}>×</button>
-    </div>
+<OverlayCard
+  testid="tasks-card"
+  ariaLabel="Staff tasks"
+  width="1040px"
+  phase={state.phase}
+  {onclose}
+>
+  {#snippet heading()}
+    <h2>Staff tasks · {officeName}</h2>
+    <p class="muted" data-testid="tasks-summary">
+      {state.tasks.length} {state.tasks.length === 1 ? 'task' : 'tasks'}
+    </p>
+  {/snippet}
 
     <div class="tabs" role="tablist" aria-label="Task views" data-testid="tasks-tabs">
       {#each TASK_TABS as tab (tab.id)}
@@ -261,67 +263,9 @@
         <kbd>1</kbd>–<kbd>6</kbd> View · <kbd>j</kbd>/<kbd>k</kbd> Row · <kbd>o</kbd> Patient · <kbd>c</kbd> Complete · <kbd>r</kbd> Reassign · <kbd>s</kbd> Snooze · <kbd>p</kbd> Reopen · <kbd>x</kbd> Cancel · <kbd>Esc</kbd> Close
       </p>
     </div>
-  </div>
-</div>
+</OverlayCard>
 
 <style>
-  .layer {
-    position: fixed;
-    inset: 0;
-    z-index: 40;
-    display: flex;
-    justify-content: center;
-    align-items: flex-start;
-    padding: 8vh 16px 16px;
-  }
-
-  .scrim {
-    position: absolute;
-    inset: 0;
-    border: 0;
-    padding: 0;
-    background: color-mix(in srgb, var(--ink) 35%, transparent);
-    cursor: default;
-  }
-
-  .panel {
-    position: relative;
-    z-index: 1;
-    width: min(1040px, 100%);
-    max-height: calc(100vh - 12vh - 16px);
-    overflow: auto;
-    padding: 0 16px 16px;
-    background: var(--surface);
-    border: 1px solid var(--hairline);
-    border-radius: var(--radius-panel);
-    box-shadow: var(--shadow);
-    font-size: var(--text-base);
-  }
-
-  .head {
-    display: flex;
-    align-items: flex-start;
-    justify-content: space-between;
-    padding: 16px 0 8px;
-  }
-
-  h2 {
-    margin: 0;
-    font-size: var(--text-lg);
-    font-weight: 650;
-  }
-
-  .close {
-    width: 32px;
-    height: 32px;
-    border: 0;
-    border-radius: 8px;
-    background: transparent;
-    color: var(--secondary);
-    font-size: var(--text-xl);
-    line-height: 1;
-  }
-
   .tabs {
     display: flex;
     flex-wrap: wrap;
@@ -349,26 +293,9 @@
     color: var(--danger);
   }
 
-  table {
-    width: 100%;
-    border-collapse: collapse;
-  }
-
   th,
   td {
-    padding: 6px 8px;
-    text-align: left;
-    border-bottom: 1px solid var(--hairline);
     vertical-align: top;
-  }
-
-  th {
-    color: var(--secondary);
-    font-weight: 600;
-  }
-
-  tr.highlighted td {
-    background: var(--hairline);
   }
 
   .task-title {
@@ -455,9 +382,5 @@
 
   .keys {
     margin: 0;
-  }
-
-  .muted {
-    color: var(--secondary);
   }
 </style>

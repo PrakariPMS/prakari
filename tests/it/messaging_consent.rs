@@ -14,7 +14,7 @@ use prakari::messaging::{
 };
 use prakari::outreach::{self, ContactOutcome, ContactPurpose, OutreachReason};
 use prakari::patients::{
-    self, ContactKind, ContactUse, NewContactPoint, NewPerson, PersonError, PersonSex,
+    self, ContactKind, ContactUse, NewContactPoint, NewPerson, PersonDetails, PersonError, Sex,
 };
 use prakari::permissions::Permission;
 use prakari::plans::{self, ExpectedFigures, PlanTarget, PlanVersion, PlannedItem};
@@ -37,7 +37,7 @@ fn command_row(books: &Books, id: &str) {
     execute(
         &books.db,
         "INSERT INTO command (id, user_id, operation, idempotency_key, request_hash, result, received_at) \
-         VALUES (?1, ?2, 'set_person_sex', ?1, 'hash', '', ?3)",
+         VALUES (?1, ?2, 'set_person_details', ?1, 'hash', '', ?3)",
         rusqlite::params![id, PRAKARI_ACTOR, STAMP],
     );
 }
@@ -245,7 +245,7 @@ fn person_contact_point_and_messaging_consent_schema_checks_indexes_and_immutabi
         assert_eq!(index_columns(&books, index), expected, "{index}");
     }
 
-    for valid_sex in ["F", "M", "X", "U", "female", "male", "other"] {
+    for valid_sex in ["female", "male", "other"] {
         books
             .db
             .conn()
@@ -255,7 +255,7 @@ fn person_contact_point_and_messaging_consent_schema_checks_indexes_and_immutabi
             )
             .unwrap();
     }
-    for bad_sex in ["Z", "unknown", ""] {
+    for bad_sex in ["F", "M", "X", "U", "Z", "unknown", ""] {
         let failure = books
             .db
             .conn()
@@ -498,7 +498,7 @@ fn person_contact_point_and_messaging_consent_schema_checks_indexes_and_immutabi
 }
 
 #[test]
-fn set_person_sex_and_record_person_deceased_validate_audit_and_replay() {
+fn set_person_details_sex_and_record_person_deceased_validate_audit_and_replay() {
     let books = books();
     let guarantor_id = patients::create_person(
         &books.db,
@@ -514,18 +514,26 @@ fn set_person_sex_and_record_person_deceased_validate_audit_and_replay() {
     .unwrap();
 
     for (idx, (sex, code)) in [
-        (PersonSex::Female, "F"),
-        (PersonSex::Male, "M"),
-        (PersonSex::Other, "X"),
-        (PersonSex::Unknown, "U"),
+        (Sex::Female, "female"),
+        (Sex::Male, "male"),
+        (Sex::Other, "other"),
     ]
     .into_iter()
     .enumerate()
     {
         let key = format!("sex-{idx}");
-        let result =
-            patients::set_person_sex(&books.db, &request(&key, &key), &books.person_id, Some(sex))
-                .unwrap();
+        let result = patients::set_person_details(
+            &books.db,
+            &request(&key, &key),
+            &PersonDetails {
+                patient_id: &books.patient_id,
+                preferred_name: None,
+                sex: Some(sex),
+                language: None,
+                interpreter_needed: false,
+            },
+        )
+        .unwrap();
         assert_eq!(result, books.person_id);
         let stored: Option<String> = books
             .db
@@ -539,34 +547,49 @@ fn set_person_sex_and_record_person_deceased_validate_audit_and_replay() {
         assert_eq!(stored.as_deref(), Some(code));
     }
 
-    let before_replay_audits = audit_count_for(&books, "set_person_sex", "success");
-    let replayed = patients::set_person_sex(
+    let before_replay_audits = audit_count_for(&books, "set_person_details", "success");
+    let replayed = patients::set_person_details(
         &books.db,
         &request("sex-0", "sex-0"),
-        &books.person_id,
-        Some(PersonSex::Female),
+        &PersonDetails {
+            patient_id: &books.patient_id,
+            preferred_name: None,
+            sex: Some(Sex::Female),
+            language: None,
+            interpreter_needed: false,
+        },
     )
     .unwrap();
     assert_eq!(replayed, books.person_id);
     assert_eq!(
-        audit_count_for(&books, "set_person_sex", "success"),
+        audit_count_for(&books, "set_person_details", "success"),
         before_replay_audits
     );
     assert!(matches!(
-        patients::set_person_sex(
+        patients::set_person_details(
             &books.db,
             &request("sex-0", "different-hash"),
-            &books.person_id,
-            Some(PersonSex::Male),
+            &PersonDetails {
+                patient_id: &books.patient_id,
+                preferred_name: None,
+                sex: Some(Sex::Male),
+                language: None,
+                interpreter_needed: false,
+            },
         ),
         Err(CommandError::IdempotencyKeyReused { .. })
     ));
 
-    patients::set_person_sex(
+    patients::set_person_details(
         &books.db,
         &request("sex-clear", "sex-clear"),
-        &books.person_id,
-        None,
+        &PersonDetails {
+            patient_id: &books.patient_id,
+            preferred_name: None,
+            sex: None,
+            language: None,
+            interpreter_needed: false,
+        },
     )
     .unwrap();
     let cleared: Option<String> = books
@@ -579,17 +602,14 @@ fn set_person_sex_and_record_person_deceased_validate_audit_and_replay() {
         )
         .unwrap();
     assert_eq!(cleared, None);
-
-    patients::set_person_sex(
-        &books.db,
-        &request("sex-guarantor", "sex-guarantor"),
-        &guarantor_id,
-        Some(PersonSex::Female),
-    )
-    .unwrap();
     assert_eq!(
         last_audit_outcome(&books, PRAKARI_ACTOR),
-        ("set_person_sex".into(), "success".into(), None, None)
+        (
+            "set_person_details".into(),
+            "success".into(),
+            None,
+            Some(books.patient_id.clone())
+        )
     );
 
     assert!(matches!(
@@ -657,15 +677,6 @@ fn set_person_sex_and_record_person_deceased_validate_audit_and_replay() {
         "UPDATE person SET record_state = 'entered_in_error' WHERE id = ?1",
         [&guarantor_id],
     );
-    assert!(matches!(
-        patients::set_person_sex(
-            &books.db,
-            &request("sex-inactive", "sex-inactive"),
-            &guarantor_id,
-            Some(PersonSex::Male),
-        ),
-        Err(CommandError::Person(PersonError::PersonNotActive))
-    ));
     assert!(matches!(
         patients::record_person_deceased(
             &books.db,
@@ -1593,21 +1604,32 @@ fn person_contact_and_consent_commands_and_reads_enforce_permissions_without_exi
     )
     .unwrap();
 
-    for (tag, id, expected_patient) in [
+    for (tag, id, patient_target, expected_patient) in [
         (
             "real",
             books.person_id.as_str(),
+            books.patient_id.as_str(),
             Some(books.patient_id.clone()),
         ),
-        ("unknown", "01JA0000000000000000009999", None),
-        ("malformed", "not-a-ulid", None),
+        (
+            "unknown",
+            "01JA0000000000000000009999",
+            "01JA0000000000000000009999",
+            None,
+        ),
+        ("malformed", "not-a-ulid", "not-a-ulid", None),
     ] {
         assert!(matches!(
-            patients::set_person_sex(
+            patients::set_person_details(
                 &books.db,
                 &as_user(VIEW_ONLY, &format!("deny-sex-{tag}")),
-                id,
-                Some(PersonSex::Female),
+                &PersonDetails {
+                    patient_id: patient_target,
+                    preferred_name: None,
+                    sex: Some(Sex::Female),
+                    language: None,
+                    interpreter_needed: false,
+                },
             ),
             Err(CommandError::Forbidden {
                 permission: Permission::PatientEdit
@@ -1616,7 +1638,7 @@ fn person_contact_and_consent_commands_and_reads_enforce_permissions_without_exi
         assert_eq!(
             last_audit_outcome(&books, VIEW_ONLY),
             (
-                "set_person_sex".into(),
+                "set_person_details".into(),
                 "denied".into(),
                 Some("patient.edit".into()),
                 expected_patient.clone()

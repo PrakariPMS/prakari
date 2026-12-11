@@ -606,6 +606,118 @@ fn cases() -> Vec<QueryCase> {
                 allowed_partial_scans: &[],
             },
         },
+        // --- Composite-index prefix pins (replacing dropped redundant single/prefix indexes) ---
+        QueryCase {
+            name: "prefix_appointment_office",
+            source: "schema/prakari/schema.sql",
+            sql: "SELECT id, chart_id FROM appointment WHERE office_id = ?1".to_string(),
+            params: || vec![text("o1")],
+            expectation: Expectation::Indexed {
+                required_substrings: &[
+                    "SEARCH appointment USING INDEX appointment_office_status_starts (office_id=?)",
+                ],
+                allowed_partial_scans: &[],
+            },
+        },
+        QueryCase {
+            name: "prefix_appointment_office_status",
+            source: "schema/prakari/schema.sql",
+            sql: "SELECT id, chart_id FROM appointment WHERE office_id = ?1 AND status = ?2"
+                .to_string(),
+            params: || vec![text("o1"), text("scheduled")],
+            expectation: Expectation::Indexed {
+                required_substrings: &[
+                    "SEARCH appointment USING INDEX appointment_office_status_starts (office_id=? AND status=?)",
+                ],
+                allowed_partial_scans: &[],
+            },
+        },
+        QueryCase {
+            name: "prefix_appointment_event_appointment",
+            source: "schema/prakari/schema.sql",
+            sql: "SELECT id, occurred_at FROM appointment_event WHERE appointment_id = ?1"
+                .to_string(),
+            params: || vec![text("a1")],
+            expectation: Expectation::Indexed {
+                required_substrings: &[
+                    "SEARCH appointment_event USING INDEX appointment_event_appointment_type_position (appointment_id=?)",
+                ],
+                allowed_partial_scans: &[],
+            },
+        },
+        QueryCase {
+            name: "prefix_chart_event_chart",
+            source: "schema/prakari/schema.sql",
+            sql: "SELECT id, recorded_at FROM chart_event WHERE chart_id = ?1".to_string(),
+            params: || vec![text("c1")],
+            expectation: Expectation::Indexed {
+                required_substrings: &[
+                    "SEARCH chart_event USING INDEX chart_event_chart_stream_type (chart_id=?)",
+                ],
+                allowed_partial_scans: &[],
+            },
+        },
+        QueryCase {
+            name: "prefix_journal_entry_practice",
+            source: "schema/prakari/schema.sql",
+            sql: "SELECT id, state FROM journal_entry WHERE practice_id = ?1".to_string(),
+            params: || vec![text("p1")],
+            expectation: Expectation::Indexed {
+                required_substrings: &[
+                    "SEARCH journal_entry USING INDEX journal_entry_practice_occurred (practice_id=?)",
+                ],
+                allowed_partial_scans: &[],
+            },
+        },
+        QueryCase {
+            name: "prefix_benefit_accumulator_adjustment_coverage",
+            source: "schema/prakari/schema.sql",
+            sql: "SELECT id, used_cents FROM benefit_accumulator_adjustment WHERE coverage_id = ?1"
+                .to_string(),
+            params: || vec![text("cov1")],
+            expectation: Expectation::Indexed {
+                required_substrings: &[
+                    "SEARCH benefit_accumulator_adjustment USING INDEX benefit_accumulator_adjustment_lookup (coverage_id=?)",
+                ],
+                allowed_partial_scans: &[],
+            },
+        },
+        QueryCase {
+            name: "prefix_office_heartbeat_office",
+            source: "schema/prakari/schema.sql",
+            sql: "SELECT id, skew_ms FROM office_heartbeat WHERE office_id = ?1".to_string(),
+            params: || vec![text("o1")],
+            expectation: Expectation::Indexed {
+                required_substrings: &[
+                    "SEARCH office_heartbeat USING INDEX office_heartbeat_pc_recorded (office_id=?)",
+                ],
+                allowed_partial_scans: &[],
+            },
+        },
+        QueryCase {
+            name: "prefix_staff_task_office",
+            source: "schema/prakari/schema.sql",
+            sql: "SELECT id, title FROM staff_task WHERE office_id = ?1".to_string(),
+            params: || vec![text("o1")],
+            expectation: Expectation::Indexed {
+                required_substrings: &[
+                    "SEARCH staff_task USING INDEX staff_task_office_status_due (office_id=?)",
+                ],
+                allowed_partial_scans: &[],
+            },
+        },
+        QueryCase {
+            name: "prefix_workflow_in_app_alert_patient",
+            source: "schema/prakari/schema.sql",
+            sql: "SELECT id, title FROM workflow_in_app_alert WHERE patient_id = ?1".to_string(),
+            params: || vec![text("pat1")],
+            expectation: Expectation::Indexed {
+                required_substrings: &[
+                    "SEARCH workflow_in_app_alert USING INDEX workflow_in_app_alert_active (patient_id=?)",
+                ],
+                allowed_partial_scans: &[],
+            },
+        },
     ]
 }
 

@@ -11,6 +11,7 @@
     estimateTotals,
     hasUnconfirmedCoverage,
   } from './menu/estimate';
+  import OverlayCard from './OverlayCard.svelte';
   import PatientIdentityBanner from './PatientIdentityBanner.svelte';
 
   type Props = {
@@ -33,13 +34,16 @@
   const basisNotes = $derived(estimateBasisNotes(estimate.lines));
 </script>
 
-<div class="layer" data-testid="estimate-card" data-print-host role="dialog" aria-label="Treatment estimate">
-  <button class="scrim" type="button" aria-label="Close" onclick={onclose}></button>
-  <div class="panel">
-    <div class="head">
-      <h2 data-testid="estimate-title">Treatment estimate</h2>
-      <button class="close" type="button" aria-label="Close" onclick={onclose}>×</button>
-    </div>
+<OverlayCard
+  testid="estimate-card"
+  ariaLabel="Treatment estimate"
+  title="Treatment estimate"
+  titleTestid="estimate-title"
+  headAlign="center"
+  printable
+  printHost
+  {onclose}
+>
     <p class="patient" data-testid="estimate-patient">{patientHeader}</p>
     <PatientIdentityBanner {name} {birthDate} {chartNumber} />
     {#if coverages.length > 0}
@@ -111,67 +115,9 @@
     {/if}
     <p class="disclaimer muted" data-testid="estimate-disclaimer">{ESTIMATE_DISCLAIMER}</p>
     <p class="keys muted"><kbd>c</kbd> Correct annual max · <kbd>p</kbd> Print · <kbd>?</kbd> Keys · <kbd>Esc</kbd> Close</p>
-  </div>
-</div>
+</OverlayCard>
 
 <style>
-  .layer {
-    position: fixed;
-    inset: 0;
-    z-index: 40;
-    display: flex;
-    justify-content: center;
-    align-items: flex-start;
-    padding: 8vh 16px 16px;
-  }
-
-  .scrim {
-    position: absolute;
-    inset: 0;
-    border: 0;
-    padding: 0;
-    background: color-mix(in srgb, var(--ink) 35%, transparent);
-    cursor: default;
-  }
-
-  .panel {
-    position: relative;
-    z-index: 1;
-    width: min(880px, 100%);
-    max-height: calc(100vh - 12vh - 16px);
-    overflow: auto;
-    padding: 0 16px 16px;
-    background: var(--surface);
-    border: 1px solid var(--hairline);
-    border-radius: var(--radius-panel);
-    box-shadow: var(--shadow);
-    font-size: var(--text-base);
-  }
-
-  .head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    padding: 16px 0 8px;
-  }
-
-  h2 {
-    margin: 0;
-    font-size: var(--text-lg);
-    font-weight: 650;
-  }
-
-  .close {
-    width: 32px;
-    height: 32px;
-    border: 0;
-    border-radius: 8px;
-    background: transparent;
-    color: var(--secondary);
-    font-size: var(--text-xl);
-    line-height: 1;
-  }
-
   p {
     margin: 0 0 4px;
   }
@@ -215,26 +161,16 @@
     margin-top: 12px;
   }
 
-  .muted {
-    color: var(--secondary);
-  }
-
   table {
-    width: 100%;
     margin-top: 12px;
-    border-collapse: collapse;
   }
 
   th,
   td {
     padding: 4px 8px;
-    text-align: left;
-    border-bottom: 1px solid var(--hairline);
   }
 
   th {
-    color: var(--secondary);
-    font-weight: 600;
     vertical-align: bottom;
   }
 
@@ -252,27 +188,5 @@
 
   .total {
     font-weight: 650;
-  }
-
-  @media print {
-    .layer {
-      position: static;
-      padding: 0;
-    }
-
-    .scrim,
-    .close,
-    .keys {
-      display: none;
-    }
-
-    .panel {
-      width: 100%;
-      max-height: none;
-      overflow: visible;
-      border: 0;
-      box-shadow: none;
-      padding: 0;
-    }
   }
 </style>

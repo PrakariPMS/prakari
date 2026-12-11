@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { PatientMergePreviewPayload, PatientMergeSidePayload } from './api/types';
+  import OverlayCard from './OverlayCard.svelte';
   import { formatCents } from './menu/ledger';
   import { NOT_SET, contactLabel, valueOrDash } from './menu/patientCard';
   import { displayName } from './time';
@@ -42,18 +43,23 @@
   }
 </script>
 
-<div class="layer" data-testid="patient-merge-card" role="dialog" aria-label="Merge duplicate patient">
-  <button class="scrim" type="button" aria-label="Close" disabled={busy} onclick={handleClose}></button>
-  <div class="panel">
-    <div class="head">
-      <div>
-        <h2>Merge duplicate patient</h2>
-        <p class="subtitle">
-          Merging marks the source record as merged and carries future visits, charts, billing balances, recall, and external IDs into the surviving record. This cannot be undone.
-        </p>
-      </div>
-      <button class="close" type="button" aria-label="Close" disabled={busy} onclick={handleClose}>×</button>
-    </div>
+<OverlayCard
+  testid="patient-merge-card"
+  ariaLabel="Merge duplicate patient"
+  width="920px"
+  zIndex={42}
+  layerPadding="6vh 16px 16px"
+  panelPadding="0 16px 16px"
+  panelMaxHeight="calc(100vh - 10vh - 16px)"
+  closeDisabled={busy}
+  onclose={handleClose}
+>
+  {#snippet heading()}
+    <h2>Merge duplicate patient</h2>
+    <p class="subtitle">
+      Merging marks the source record as merged and carries future visits, charts, billing balances, recall, and external IDs into the surviving record. This cannot be undone.
+    </p>
+  {/snippet}
 
     <div class="toolbar">
       <button
@@ -180,75 +186,13 @@
         </button>
       </div>
     </form>
-  </div>
-</div>
+</OverlayCard>
 
 <style>
-  .layer {
-    position: fixed;
-    inset: 0;
-    z-index: 42;
-    display: flex;
-    justify-content: center;
-    align-items: flex-start;
-    padding: 6vh 16px 16px;
-  }
-
-  .scrim {
-    position: absolute;
-    inset: 0;
-    border: 0;
-    padding: 0;
-    background: color-mix(in srgb, var(--ink) 35%, transparent);
-    cursor: default;
-  }
-
-  .panel {
-    position: relative;
-    z-index: 1;
-    width: min(920px, 100%);
-    max-height: calc(100vh - 10vh - 16px);
-    overflow: auto;
-    padding: 16px;
-    background: var(--surface);
-    border: 1px solid var(--hairline);
-    border-radius: var(--radius-panel);
-    box-shadow: var(--shadow);
-    font-size: var(--text-base);
-    color: var(--ink);
-  }
-
-  .head {
-    display: flex;
-    align-items: flex-start;
-    justify-content: space-between;
-    gap: 12px;
-    padding-bottom: 12px;
-  }
-
-  h2 {
-    margin: 0;
-    font-size: var(--text-lg);
-    font-weight: 650;
-  }
-
   .subtitle {
     margin: 4px 0 0;
     color: var(--secondary);
     line-height: 1.4;
-  }
-
-  .close {
-    width: 32px;
-    height: 32px;
-    flex-shrink: 0;
-    border: 0;
-    border-radius: 8px;
-    background: transparent;
-    color: var(--secondary);
-    font-size: var(--text-xl);
-    line-height: 1;
-    cursor: pointer;
   }
 
   .toolbar {

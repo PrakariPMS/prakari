@@ -1264,3 +1264,188 @@ fn drills_tie_to_parent_rows_audit_shown_patients_and_reject_invalid_tokens() {
         ));
     }
 }
+
+#[test]
+fn reversing_a_receipt_after_unapplying_an_allocation_keeps_production_collections_exact() {
+    let books = pc_books();
+    insert_prakari_chicago_office(&books.db);
+    add_provider(&books, DR_RAO, "Dr. Rao");
+    add_code(&books, "01JA0000000000000000000R01", "D2740", 33_333);
+    add_code(&books, "01JA0000000000000000000R02", "D2750", 44_445);
+
+    let (proc_north, _) = charge_proc(
+        &books,
+        "unapply-rev-north",
+        &books.chart_id,
+        "01JA0000000000000000000R01",
+        NORTH,
+        DR_GRACE,
+        "2026-11-15",
+    );
+    let (proc_south, _) = charge_proc(
+        &books,
+        "unapply-rev-south",
+        &books.chart_id,
+        "01JA0000000000000000000R02",
+        SOUTH,
+        DR_RAO,
+        "2026-11-15",
+    );
+
+    // 1. Receipt with unevenly dividing allocations across both offices/providers,
+    //    one receipt-time allocation unapplied, then the whole receipt reversed.
+    //    journal::reverse_entry_today reverses both the post_receipt entry and the
+    //    paired unapply_allocation entry; net collections impact must be exactly $0.00.
+    let rcpt_voided = receipts::post_receipt(
+        &books.db,
+        &request("pc-unapply-rev-rcpt", "pc-unapply-rev-rcpt"),
+        &NewReceipt {
+            office_id: NORTH,
+            payer_person_id: &books.person_id,
+            amount_cents: 31_111,
+            method: "card",
+            source: None,
+            allocations: &[
+                NewAllocation {
+                    procedure_id: &proc_north,
+                    amount_cents: 11_111,
+                },
+                NewAllocation {
+                    procedure_id: &proc_south,
+                    amount_cents: 19_999,
+                },
+            ],
+        },
+    )
+    .unwrap();
+    let alloc_north: String = books
+        .db
+        .conn()
+        .query_row(
+            "SELECT id FROM allocation WHERE receipt_id = ?1 AND procedure_id = ?2",
+            [&rcpt_voided, &proc_north],
+            |row| row.get(0),
+        )
+        .unwrap();
+    receipts::unapply_allocation(
+        &books.db,
+        &request("pc-unapply-rev-unapply", "pc-unapply-rev-unapply"),
+        &alloc_north,
+        "Unapply before reversing receipt",
+    )
+    .unwrap();
+    let rcpt_voided_entry: String = books
+        .db
+        .conn()
+        .query_row(
+            "SELECT je.id FROM journal_entry je \
+             JOIN receipt r ON r.command_id = je.command_id \
+             WHERE r.id = ?1",
+            [&rcpt_voided],
+            |row| row.get(0),
+        )
+        .unwrap();
+    journal::reverse_entry_today(
+        &books.db,
+        &request("pc-unapply-rev-reverse", "pc-unapply-rev-reverse"),
+        &rcpt_voided_entry,
+    )
+    .unwrap();
+
+    // 2. Standing payment with unevenly dividing allocations across both offices/providers.
+    receipts::post_receipt(
+        &books.db,
+        &request("pc-unapply-rev-standing", "pc-unapply-rev-standing"),
+        &NewReceipt {
+            office_id: NORTH,
+            payer_person_id: &books.person_id,
+            amount_cents: 22_223,
+            method: "cash",
+            source: None,
+            allocations: &[
+                NewAllocation {
+                    procedure_id: &proc_north,
+                    amount_cents: 7_407,
+                },
+                NewAllocation {
+                    procedure_id: &proc_south,
+                    amount_cents: 14_816,
+                },
+            ],
+        },
+    )
+    .unwrap();
+
+    let req = ReportRequest {
+        from: Some(date("2026-11-01")),
+        to: Some(date("2026-11-30")),
+        group_by: Some("office_provider".to_string()),
+        ..Default::default()
+    };
+    let pc = run_pc(&books, &req);
+
+    // Totals: gross=77_778, wo=0, disc=0, net_prod=77_778, pat_rec=22_223, ins=0, ref=0,
+    //         net_coll=22_223, cash=22_223, rate=round(22_223*10000/77_778)=2857.
+    assert_eq!(
+        metric_slice(pc.totals.as_ref().unwrap(), 2),
+        (
+            [77_778, 0, 0, 77_778, 22_223, 0, 0, 22_223, 22_223],
+            &Cell::Number(2857),
+        )
+    );
+
+    // Per office_provider rows must match exact standing allocations (no -11_111 drift on NORTH).
+    let north_row = pc
+        .rows
+        .iter()
+        .find(|row| row.key == format!("{NORTH}:{DR_GRACE}"))
+        .unwrap();
+    // NORTH: gross=33_333, net_coll=7_407, rate=round(7_407*10000/33_333)=2222.
+    assert_eq!(
+        metric_slice(&north_row.cells, 2),
+        (
+            [33_333, 0, 0, 33_333, 7_407, 0, 0, 7_407, 7_407],
+            &Cell::Number(2222),
+        )
+    );
+
+    let south_row = pc
+        .rows
+        .iter()
+        .find(|row| row.key == format!("{SOUTH}:{DR_RAO}"))
+        .unwrap();
+    // SOUTH: gross=44_445, net_coll=14_816, rate=round(14_816*10000/44_445)=3334.
+    assert_eq!(
+        metric_slice(&south_row.cells, 2),
+        (
+            [44_445, 0, 0, 44_445, 14_816, 0, 0, 14_816, 14_816],
+            &Cell::Number(3334),
+        )
+    );
+
+    // Exact penny reconciliation with provider_collections.
+    let prov = catalog::run_report(&books.db, &READER, "provider_collections", &req).unwrap();
+    assert_eq!(prov.totals.as_ref().unwrap()[2], Cell::Number(22_223));
+    let prov_north = prov
+        .rows
+        .iter()
+        .find(|row| row.key == format!("{NORTH}:{DR_GRACE}"))
+        .unwrap();
+    assert_eq!(prov_north.cells[2], Cell::Number(7_407));
+    let prov_south = prov
+        .rows
+        .iter()
+        .find(|row| row.key == format!("{SOUTH}:{DR_RAO}"))
+        .unwrap();
+    assert_eq!(prov_south.cells[2], Cell::Number(14_816));
+
+    // Drill-down on NORTH:DR_GRACE must tie out to the summary row.
+    let drill = run_pc(
+        &books,
+        &ReportRequest {
+            drill: north_row.drill.clone(),
+            ..req
+        },
+    );
+    assert_eq!(&drill.totals.as_ref().unwrap()[6..], &north_row.cells[2..]);
+}

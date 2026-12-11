@@ -2,14 +2,16 @@ use api::app::{AppState, Mode, router};
 use api::startup;
 use api::store::Store;
 use axum::Router;
-use axum::body::{Body, to_bytes};
-use axum::http::{Method, Request, StatusCode, header};
+use axum::http::StatusCode;
 use chrono::{Months, NaiveDate};
 use prakari::dates::{date_text, parse_date};
 use prakari::demo::{DEMO_BUILDING_ID, DEMO_OFFICE_ID, DEMO_PRACTICE_ID, DEMO_USER_ID};
 use prakari::local_time;
 use serde_json::{Value, json};
-use tower::ServiceExt;
+
+use crate::common::{
+    authed_post_empty as post, authed_post_json as post_json, get, send, sign_in as cookie_for,
+};
 
 const TECHNICIAN: &str = "01JD0000000000000000009997";
 const SECOND_OFFICE: &str = "01JD00000000000000000000B1";
@@ -18,80 +20,6 @@ const HEALTHY_ADULT: &str = "Odette Brandvold";
 const PERIO_PATIENT: &str = "Perrin Kessler";
 const LOW_RISK_ADULT: &str = "Lowell Ahern";
 const BOOKED_PATIENT: &str = "Tobias Marchetti";
-
-struct Reply {
-    status: StatusCode,
-    set_cookie: Option<String>,
-    body: Vec<u8>,
-}
-
-impl Reply {
-    fn json(&self) -> Value {
-        serde_json::from_slice(&self.body).unwrap()
-    }
-}
-
-async fn send(app: &Router, request: Request<Body>) -> Reply {
-    let response = app.clone().oneshot(request).await.unwrap();
-    let status = response.status();
-    let set_cookie = response
-        .headers()
-        .get(header::SET_COOKIE)
-        .map(|value| value.to_str().unwrap().to_string());
-    let body = to_bytes(response.into_body(), usize::MAX)
-        .await
-        .unwrap()
-        .to_vec();
-    Reply {
-        status,
-        set_cookie,
-        body,
-    }
-}
-
-fn request(method: Method, path: &str, cookie: Option<&str>) -> Request<Body> {
-    let mut builder = Request::builder().method(method).uri(path);
-    if let Some(cookie) = cookie {
-        builder = builder.header(header::COOKIE, cookie);
-    }
-    builder.body(Body::empty()).unwrap()
-}
-
-fn get(path: &str, cookie: Option<&str>) -> Request<Body> {
-    request(Method::GET, path, cookie)
-}
-
-fn post(path: &str, cookie: &str) -> Request<Body> {
-    request(Method::POST, path, Some(cookie))
-}
-
-fn post_json(path: &str, cookie: &str, body: Value) -> Request<Body> {
-    Request::builder()
-        .method(Method::POST)
-        .uri(path)
-        .header(header::CONTENT_TYPE, "application/json")
-        .header(header::COOKIE, cookie)
-        .body(Body::from(body.to_string()))
-        .unwrap()
-}
-
-async fn cookie_for(app: &Router, user_id: &str) -> String {
-    let sign_in = Request::builder()
-        .method(Method::POST)
-        .uri("/api/session")
-        .header(header::CONTENT_TYPE, "application/json")
-        .body(Body::from(json!({ "user_id": user_id }).to_string()))
-        .unwrap();
-    let reply = send(app, sign_in).await;
-    assert_eq!(reply.status, StatusCode::OK);
-    reply
-        .set_cookie
-        .unwrap()
-        .split(';')
-        .next()
-        .unwrap()
-        .to_string()
-}
 
 async fn demo() -> (Router, Store, String) {
     let store = startup::every_day_demo_store().unwrap();

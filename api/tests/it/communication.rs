@@ -2,86 +2,31 @@ use api::app::{AppState, Mode, router};
 use api::startup;
 use api::store::Store;
 use axum::Router;
-use axum::body::{Body, to_bytes};
-use axum::http::{Method, Request, StatusCode, header};
+use axum::http::StatusCode;
 use prakari::demo::DEMO_USER_ID;
 use serde_json::{Value, json};
-use tower::ServiceExt;
 
-struct Reply {
-    status: StatusCode,
-    body: Vec<u8>,
-}
-
-impl Reply {
-    fn json(&self) -> Value {
-        serde_json::from_slice(&self.body).unwrap()
-    }
-}
+use crate::common::{Reply, send_get, send_post_json, sign_in};
 
 struct Desk {
     app: Router,
     cookie: String,
 }
 
-async fn send(app: &Router, request: Request<Body>) -> (Reply, Option<String>) {
-    let response = app.clone().oneshot(request).await.unwrap();
-    let status = response.status();
-    let set_cookie = response.headers().get(header::SET_COOKIE).map(|value| {
-        value
-            .to_str()
-            .unwrap()
-            .split(';')
-            .next()
-            .unwrap()
-            .to_string()
-    });
-    let body = to_bytes(response.into_body(), usize::MAX)
-        .await
-        .unwrap()
-        .to_vec();
-    (Reply { status, body }, set_cookie)
-}
-
 async fn desk() -> Desk {
     let store: Store = startup::every_day_demo_store().unwrap();
     let app = router(AppState::new(store, Mode::Demo), None);
-    let sign_in = Request::builder()
-        .method(Method::POST)
-        .uri("/api/session")
-        .header(header::CONTENT_TYPE, "application/json")
-        .body(Body::from(
-            serde_json::to_vec(&json!({ "user_id": DEMO_USER_ID })).unwrap(),
-        ))
-        .unwrap();
-    let (reply, cookie) = send(&app, sign_in).await;
-    assert_eq!(reply.status, StatusCode::OK);
-    Desk {
-        app,
-        cookie: cookie.unwrap(),
-    }
+    let cookie = sign_in(&app, DEMO_USER_ID).await;
+    Desk { app, cookie }
 }
 
 impl Desk {
     async fn get(&self, path: &str) -> Reply {
-        let request = Request::builder()
-            .method(Method::GET)
-            .uri(path)
-            .header(header::COOKIE, &self.cookie)
-            .body(Body::empty())
-            .unwrap();
-        send(&self.app, request).await.0
+        send_get(&self.app, path, Some(&self.cookie)).await
     }
 
     async fn post(&self, path: &str, body: Value) -> Reply {
-        let request = Request::builder()
-            .method(Method::POST)
-            .uri(path)
-            .header(header::COOKIE, &self.cookie)
-            .header(header::CONTENT_TYPE, "application/json")
-            .body(Body::from(serde_json::to_vec(&body).unwrap()))
-            .unwrap();
-        send(&self.app, request).await.0
+        send_post_json(&self.app, path, Some(&self.cookie), body).await
     }
 }
 

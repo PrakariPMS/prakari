@@ -5,8 +5,7 @@ use api::admin;
 use api::app::{AppState, Mode, router};
 use api::export;
 use api::store::Store;
-use axum::Router;
-use axum::body::{Body, to_bytes};
+use axum::body::Body;
 use axum::http::{Method, Request, StatusCode, header};
 use chrono::NaiveDate;
 use prakari::backup;
@@ -14,61 +13,9 @@ use prakari::db::{Clock, Db};
 use prakari::demo::{self, DEMO_BILLING_USER_ID, DEMO_OFFICE_ID, DEMO_USER_ID, EVERY_WEEKDAY};
 use prakari::documents::{DocumentKind, NewDocument, register_document};
 use prakari::sha256::sha256_hex;
-use serde_json::{Value, json};
-use tower::ServiceExt;
+use serde_json::json;
 
-use crate::common::unique_temp_dir;
-
-struct Reply {
-    status: StatusCode,
-    headers: axum::http::HeaderMap,
-    body: Vec<u8>,
-}
-
-impl Reply {
-    fn json(&self) -> Value {
-        serde_json::from_slice(&self.body).unwrap()
-    }
-}
-
-async fn send(app: &Router, request: Request<Body>) -> Reply {
-    let response = app.clone().oneshot(request).await.unwrap();
-    let status = response.status();
-    let headers = response.headers().clone();
-    let body = to_bytes(response.into_body(), usize::MAX)
-        .await
-        .unwrap()
-        .to_vec();
-    Reply {
-        status,
-        headers,
-        body,
-    }
-}
-
-async fn sign_in_demo(app: &Router, user_id: &str) -> String {
-    let reply = send(
-        app,
-        Request::builder()
-            .method(Method::POST)
-            .uri("/api/session")
-            .header(header::CONTENT_TYPE, "application/json")
-            .body(Body::from(json!({ "user_id": user_id }).to_string()))
-            .unwrap(),
-    )
-    .await;
-    assert_eq!(reply.status, StatusCode::OK);
-    reply
-        .headers
-        .get(header::SET_COOKIE)
-        .unwrap()
-        .to_str()
-        .unwrap()
-        .split(';')
-        .next()
-        .unwrap()
-        .to_string()
-}
+use crate::common::{send, sign_in as sign_in_demo, unique_temp_dir};
 
 fn copy_dir_recursive(src: &Path, dst: &Path) {
     fs::create_dir_all(dst).unwrap();

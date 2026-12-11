@@ -1,8 +1,8 @@
 use axum::Json;
-use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
-use prakari::commands::{CommandError, CommandRequest, Reader};
+use axum::routing::{get, post};
+use prakari::commands::CommandError;
 use prakari::communication::{self, CommunicationPreferenceInput};
 use prakari::dates::{date_text, parse_date};
 use prakari::local_time::ZoneError;
@@ -21,7 +21,8 @@ use serde::Deserialize;
 use super::booking::booking_failure;
 use super::documents::document_refusal;
 use super::{
-    ApiError, AppState, Authenticated, OfficeQuery, Params, payload_hash, refusal, zone_failure,
+    ApiError, ApiRoutes, AppState, Authenticated, IdempotencyMapping, OfficeQuery, Params,
+    StrictJson, map_common_command_error, refusal, require_idempotency_key, zone_failure,
 };
 use crate::payload::{
     CampaignRecipientPayload, CommunicationChannelPayload, CommunicationPreferencePayload,
@@ -47,9 +48,71 @@ use crate::payload::{
     TreatmentFollowUpOwnerSetPayload,
 };
 
+pub(super) fn routes() -> ApiRoutes {
+    ApiRoutes::new()
+        .query_route("/people", get(search_people).post(post_person))
+        .query_route("/persons", get(search_persons))
+        .route("/staff", get(read_staff))
+        .route(
+            "/referral-sources",
+            get(read_referral_sources).post(post_referral_source),
+        )
+        .route("/patients", post(post_patient))
+        .route("/patients/merge/preview", post(post_patient_merge_preview))
+        .route("/patients/merge", post(post_patient_merge))
+        .route("/patients/{patient_id}", get(read_patient))
+        .route("/patients/{patient_id}/details", post(post_person_details))
+        .route(
+            "/patients/{patient_id}/provider-of-record",
+            post(post_provider_of_record),
+        )
+        .route(
+            "/patients/{patient_id}/treatment-follow-up-owner",
+            post(post_treatment_follow_up_owner),
+        )
+        .route("/patients/{patient_id}/recall-plan", post(post_recall_plan))
+        .route(
+            "/patients/{patient_id}/outreach-stop",
+            post(post_outreach_stop),
+        )
+        .route(
+            "/patients/{patient_id}/communication-preference",
+            post(post_communication_preference),
+        )
+        .route(
+            "/patients/{patient_id}/marketing-consent",
+            post(post_marketing_consent),
+        )
+        .route(
+            "/patients/{patient_id}/marketing-messages",
+            post(post_marketing_message),
+        )
+        .query_route(
+            "/outreach/campaign-recipients",
+            get(read_campaign_recipients),
+        )
+        .route(
+            "/appointments/{appointment_id}/reminder-target",
+            get(read_reminder_target),
+        )
+        .route(
+            "/patients/{patient_id}/recall-contacts",
+            post(post_recall_contact),
+        )
+        .route(
+            "/patients/{patient_id}/referral",
+            post(post_patient_referral),
+        )
+        .query_route("/providers", get(list_office_providers))
+        .route(
+            "/patients/{patient_id}/registration",
+            get(read_registration),
+        )
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct PeopleSearchQuery {
+struct PeopleSearchQuery {
     #[serde(default)]
     q: Option<String>,
     #[serde(default)]
@@ -73,16 +136,10 @@ fn people_limit(requested: Option<u32>) -> Result<u32, ApiError> {
 }
 
 fn people_search_failure(failure: CommandError) -> ApiError {
-    match failure {
-        CommandError::SystemUser | CommandError::UnknownUser | CommandError::Deactivated => {
-            ApiError::Unauthenticated
-        }
-        CommandError::Forbidden { .. } => ApiError::Forbidden,
-        other => ApiError::internal(other),
-    }
+    map_common_command_error(failure, IdempotencyMapping::Unexpected, ApiError::internal)
 }
 
-pub(super) async fn search_people(
+async fn search_people(
     State(app): State<AppState>,
     caller: Authenticated,
     Params(query): Params<PeopleSearchQuery>,
@@ -90,12 +147,8 @@ pub(super) async fn search_people(
     let text = people_query_text(query.q.as_deref())?;
     let limit = people_limit(query.limit)?;
     let matches = app
-        .store
-        .call(move |db| {
-            let reader = Reader {
-                user_id: &caller.user_id,
-            };
-            patients::search_matching_people(db, &reader, &PeopleTextQuery { text: &text, limit })
+        .run_read(caller, move |db, reader| {
+            patients::search_matching_people(db, reader, &PeopleTextQuery { text: &text, limit })
                 .map(|matches| {
                     matches
                         .into_iter()
@@ -104,46 +157,30 @@ pub(super) async fn search_people(
                 })
                 .map_err(people_search_failure)
         })
-        .await
-        .map_err(ApiError::internal)??;
+        .await?;
     Ok(Json(matches))
 }
 
-pub(super) async fn read_patient(
+async fn read_patient(
     State(app): State<AppState>,
     Path(patient_id): Path<String>,
     caller: Authenticated,
 ) -> Result<Json<PatientPayload>, ApiError> {
     let patient = app
-        .store
-        .call(move |db| {
-            let reader = Reader {
-                user_id: &caller.user_id,
-            };
-            patients::patient_by_id(db, &reader, &patient_id).map_err(people_search_failure)
+        .run_read(caller, move |db, reader| {
+            patients::patient_by_id(db, reader, &patient_id).map_err(people_search_failure)
         })
-        .await
-        .map_err(ApiError::internal)??;
+        .await?;
     patient
         .map(|patient| Json(PatientPayload::from(patient)))
         .ok_or(ApiError::NotFound)
 }
 
 fn patient_merge_failure(failure: CommandError) -> ApiError {
-    match failure {
-        CommandError::SystemUser | CommandError::UnknownUser | CommandError::Deactivated => {
-            ApiError::Unauthenticated
-        }
-        CommandError::Forbidden { .. } => ApiError::Forbidden,
-        CommandError::IdempotencyKeyReused { .. } => ApiError::Conflict("idempotency_key_reused"),
-        CommandError::OfflineClockSkewExceeded {
-            office_pc_id,
-            skew_ms,
-            limit_ms,
-        } => ApiError::offline_clock_skew_exceeded(office_pc_id, skew_ms, limit_ms),
+    map_common_command_error(failure, IdempotencyMapping::Conflict, |other| match other {
         CommandError::PatientMerge(failure) => patient_merge_refusal(failure),
         other => ApiError::internal(other),
-    }
+    })
 }
 
 fn patient_merge_refusal(failure: PatientMergeError) -> ApiError {
@@ -186,53 +223,37 @@ fn patient_merge_refusal(failure: PatientMergeError) -> ApiError {
     }
 }
 
-pub(super) async fn post_patient_merge_preview(
+async fn post_patient_merge_preview(
     State(app): State<AppState>,
     caller: Authenticated,
-    body: Result<Json<PreviewPatientMergeRequest>, JsonRejection>,
+    StrictJson(body): StrictJson<PreviewPatientMergeRequest>,
 ) -> Result<Json<PatientMergePreviewPayload>, ApiError> {
-    let Json(body) = body.map_err(|_| ApiError::MalformedBody)?;
-    let user_id = caller.user_id;
     let preview = app
-        .store
-        .call(move |db| {
-            let reader = Reader { user_id: &user_id };
+        .run_read(caller, move |db, reader| {
             patients::preview_patient_merge(
                 db,
-                &reader,
+                reader,
                 &body.source_patient_id,
                 &body.target_patient_id,
             )
             .map(PatientMergePreviewPayload::from)
             .map_err(patient_merge_failure)
         })
-        .await
-        .map_err(ApiError::internal)??;
+        .await?;
     Ok(Json(preview))
 }
 
-pub(super) async fn post_patient_merge(
+async fn post_patient_merge(
     State(app): State<AppState>,
     caller: Authenticated,
-    body: Result<Json<MergePatientsRequest>, JsonRejection>,
+    StrictJson(body): StrictJson<MergePatientsRequest>,
 ) -> Result<Json<PatientMergeResultPayload>, ApiError> {
-    let Json(body) = body.map_err(|_| ApiError::MalformedBody)?;
-    if body.idempotency_key.is_empty() {
-        return Err(ApiError::EmptyIdempotencyKey);
-    }
-    let user_id = caller.user_id;
+    let key = body.idempotency_key.clone();
     let merged = app
-        .store
-        .call(move |db| {
-            let request_hash = payload_hash(&body)?;
-            let request = CommandRequest {
-                user_id: &user_id,
-                idempotency_key: &body.idempotency_key,
-                request_hash: &request_hash,
-            };
+        .run_command(caller, key, AppState::hash(&body), move |db, request| {
             patients::merge_patients(
                 db,
-                &request,
+                request,
                 &body.source_patient_id,
                 &body.target_patient_id,
                 &body.reason,
@@ -240,33 +261,22 @@ pub(super) async fn post_patient_merge(
             .map(PatientMergeResultPayload::from)
             .map_err(patient_merge_failure)
         })
-        .await
-        .map_err(ApiError::internal)??;
+        .await?;
     Ok(Json(merged))
 }
 
 pub(super) fn registration_failure(failure: CommandError) -> ApiError {
-    match failure {
-        CommandError::SystemUser | CommandError::UnknownUser | CommandError::Deactivated => {
-            ApiError::Unauthenticated
-        }
-        CommandError::Forbidden { .. } => ApiError::Forbidden,
-        CommandError::IdempotencyKeyReused { .. } => ApiError::Conflict("idempotency_key_reused"),
-        CommandError::OfflineClockSkewExceeded {
-            office_pc_id,
-            skew_ms,
-            limit_ms,
-        } => ApiError::offline_clock_skew_exceeded(office_pc_id, skew_ms, limit_ms),
+    map_common_command_error(failure, IdempotencyMapping::Conflict, |other| match other {
         CommandError::Registration(failure) => registration_refusal(failure),
         other => ApiError::internal(other),
-    }
+    })
 }
 
 pub(super) fn registration_refusal(failure: RegistrationError) -> ApiError {
     match failure {
-        RegistrationError::DuplicateCandidates(candidates) => ApiError::DuplicatePatient {
-            candidates: candidates.into_iter().map(Into::into).collect(),
-        },
+        RegistrationError::DuplicateCandidates(candidates) => {
+            ApiError::duplicate_patient(candidates.into_iter().map(Into::into).collect())
+        }
         RegistrationError::GuardianRequired => {
             refusal("guardian_required", "Under 18 needs a guardian.")
         }
@@ -345,25 +355,14 @@ pub(super) fn registration_refusal(failure: RegistrationError) -> ApiError {
     }
 }
 
-pub(super) async fn post_patient(
+async fn post_patient(
     State(app): State<AppState>,
     caller: Authenticated,
-    body: Result<Json<RegisterPatientRequest>, JsonRejection>,
+    StrictJson(body): StrictJson<RegisterPatientRequest>,
 ) -> Result<(StatusCode, Json<RegisteredPatientPayload>), ApiError> {
-    let Json(body) = body.map_err(|_| ApiError::MalformedBody)?;
-    if body.idempotency_key.is_empty() {
-        return Err(ApiError::EmptyIdempotencyKey);
-    }
-    let user_id = caller.user_id;
+    let key = body.idempotency_key.clone();
     let registered = app
-        .store
-        .call(move |db| {
-            let request_hash = payload_hash(&body)?;
-            let request = CommandRequest {
-                user_id: &user_id,
-                idempotency_key: &body.idempotency_key,
-                request_hash: &request_hash,
-            };
+        .run_command(caller, key, AppState::hash(&body), move |db, request| {
             let registrant = match (&body.person, &body.person_id) {
                 (Some(person), None) => Registrant::New(NewPerson {
                     first_name: &person.first_name,
@@ -385,39 +384,28 @@ pub(super) async fn post_patient(
                 referring_provider_id: body.referring_provider_id.as_deref(),
                 incoming_referral_reason: body.incoming_referral_reason.as_deref(),
             };
-            registration::register_patient(db, &request, &registration)
+            registration::register_patient(db, request, &registration)
                 .map(RegisteredPatientPayload::from)
                 .map_err(registration_failure)
         })
-        .await
-        .map_err(ApiError::internal)??;
+        .await?;
     Ok((StatusCode::CREATED, Json(registered)))
 }
 
-pub(super) async fn post_person(
+async fn post_person(
     State(app): State<AppState>,
     caller: Authenticated,
-    body: Result<Json<CreatePersonRequest>, JsonRejection>,
+    StrictJson(body): StrictJson<CreatePersonRequest>,
 ) -> Result<Json<CreatedPersonPayload>, ApiError> {
-    let Json(body) = body.map_err(|_| ApiError::MalformedBody)?;
-    if body.idempotency_key.is_empty() {
-        return Err(ApiError::EmptyIdempotencyKey);
-    }
+    require_idempotency_key(&body.idempotency_key)?;
     let birth_date = body
         .birth_date
         .as_deref()
         .map(|text| parse_date(text).ok_or(ApiError::InvalidDate))
         .transpose()?;
-    let user_id = caller.user_id;
+    let key = body.idempotency_key.clone();
     let created = app
-        .store
-        .call(move |db| {
-            let request_hash = payload_hash(&body)?;
-            let request = CommandRequest {
-                user_id: &user_id,
-                idempotency_key: &body.idempotency_key,
-                request_hash: &request_hash,
-            };
+        .run_command(caller, key, AppState::hash(&body), move |db, request| {
             let person = NewPerson {
                 first_name: &body.first_name,
                 last_name: &body.last_name,
@@ -425,31 +413,20 @@ pub(super) async fn post_person(
                 mobile_phone: body.mobile_phone.as_deref(),
                 email: body.email.as_deref(),
             };
-            patients::create_person(db, &request, &person)
+            patients::create_person(db, request, &person)
                 .map(|person_id| CreatedPersonPayload { person_id })
                 .map_err(registration_failure)
         })
-        .await
-        .map_err(ApiError::internal)??;
+        .await?;
     Ok(Json(created))
 }
 
 fn person_failure(failure: CommandError) -> ApiError {
-    match failure {
-        CommandError::SystemUser | CommandError::UnknownUser | CommandError::Deactivated => {
-            ApiError::Unauthenticated
-        }
-        CommandError::Forbidden { .. } => ApiError::Forbidden,
-        CommandError::IdempotencyKeyReused { .. } => ApiError::Conflict("idempotency_key_reused"),
-        CommandError::OfflineClockSkewExceeded {
-            office_pc_id,
-            skew_ms,
-            limit_ms,
-        } => ApiError::offline_clock_skew_exceeded(office_pc_id, skew_ms, limit_ms),
+    map_common_command_error(failure, IdempotencyMapping::Conflict, |other| match other {
         CommandError::Person(failure) => person_refusal(failure),
         CommandError::Messaging(failure) => messaging_refusal(failure),
         other => ApiError::internal(other),
-    }
+    })
 }
 
 fn messaging_refusal(failure: MessagingError) -> ApiError {
@@ -625,240 +602,201 @@ fn person_refusal(failure: PersonError) -> ApiError {
     }
 }
 
-pub(super) async fn post_person_details(
+async fn post_person_details(
     State(app): State<AppState>,
     caller: Authenticated,
     Path(patient_id): Path<String>,
-    body: Result<Json<SetPersonDetailsRequest>, JsonRejection>,
+    StrictJson(body): StrictJson<SetPersonDetailsRequest>,
 ) -> Result<Json<PersonDetailsSetPayload>, ApiError> {
-    let Json(body) = body.map_err(|_| ApiError::MalformedBody)?;
-    if body.idempotency_key.is_empty() {
-        return Err(ApiError::EmptyIdempotencyKey);
-    }
-    let user_id = caller.user_id;
+    let key = body.idempotency_key.clone();
     let set = app
-        .store
-        .call(move |db| {
-            let request_hash = payload_hash(&(&patient_id, &body))?;
-            let request = CommandRequest {
-                user_id: &user_id,
-                idempotency_key: &body.idempotency_key,
-                request_hash: &request_hash,
-            };
-            let details = PersonDetails {
-                patient_id: &patient_id,
-                preferred_name: body.preferred_name.as_deref(),
-                sex: body.sex.map(Into::into),
-                language: body.language.as_deref(),
-                interpreter_needed: body.interpreter_needed,
-            };
-            patients::set_person_details(db, &request, &details)
-                .map(|person_id| PersonDetailsSetPayload { person_id })
-                .map_err(person_failure)
-        })
-        .await
-        .map_err(ApiError::internal)??;
+        .run_command(
+            caller,
+            key,
+            AppState::hash(&(&patient_id, &body)),
+            move |db, request| {
+                let details = PersonDetails {
+                    patient_id: &patient_id,
+                    preferred_name: body.preferred_name.as_deref(),
+                    sex: body.sex.map(Into::into),
+                    language: body.language.as_deref(),
+                    interpreter_needed: body.interpreter_needed,
+                };
+                patients::set_person_details(db, request, &details)
+                    .map(|person_id| PersonDetailsSetPayload { person_id })
+                    .map_err(person_failure)
+            },
+        )
+        .await?;
     Ok(Json(set))
 }
 
-pub(super) async fn post_provider_of_record(
+async fn post_provider_of_record(
     State(app): State<AppState>,
     caller: Authenticated,
     Path(patient_id): Path<String>,
-    body: Result<Json<SetProviderOfRecordRequest>, JsonRejection>,
+    StrictJson(body): StrictJson<SetProviderOfRecordRequest>,
 ) -> Result<Json<ProviderOfRecordSetPayload>, ApiError> {
-    let Json(body) = body.map_err(|_| ApiError::MalformedBody)?;
-    if body.idempotency_key.is_empty() {
-        return Err(ApiError::EmptyIdempotencyKey);
-    }
-    let user_id = caller.user_id;
+    let key = body.idempotency_key.clone();
     let set = app
-        .store
-        .call(move |db| {
-            let request_hash = payload_hash(&(&patient_id, &body))?;
-            let request = CommandRequest {
-                user_id: &user_id,
-                idempotency_key: &body.idempotency_key,
-                request_hash: &request_hash,
-            };
-            patients::set_provider_of_record(db, &request, &patient_id, body.provider_id.as_deref())
+        .run_command(
+            caller,
+            key,
+            AppState::hash(&(&patient_id, &body)),
+            move |db, request| {
+                patients::set_provider_of_record(
+                    db,
+                    request,
+                    &patient_id,
+                    body.provider_id.as_deref(),
+                )
                 .map(|patient_id| ProviderOfRecordSetPayload { patient_id })
                 .map_err(person_failure)
-        })
-        .await
-        .map_err(ApiError::internal)??;
+            },
+        )
+        .await?;
     Ok(Json(set))
 }
 
-pub(super) async fn read_staff(
+async fn read_staff(
     State(app): State<AppState>,
     caller: Authenticated,
 ) -> Result<Json<Vec<StaffPayload>>, ApiError> {
-    let user_id = caller.user_id;
     let staff = app
-        .store
-        .call(move |db| {
-            users::list_staff(db, &Reader { user_id: &user_id })
+        .run_read(caller, move |db, reader| {
+            users::list_staff(db, reader)
                 .map(|rows| rows.into_iter().map(StaffPayload::from).collect())
                 .map_err(person_failure)
         })
-        .await
-        .map_err(ApiError::internal)??;
+        .await?;
     Ok(Json(staff))
 }
 
-pub(super) async fn post_treatment_follow_up_owner(
+async fn post_treatment_follow_up_owner(
     State(app): State<AppState>,
     caller: Authenticated,
     Path(patient_id): Path<String>,
-    body: Result<Json<SetTreatmentFollowUpOwnerRequest>, JsonRejection>,
+    StrictJson(body): StrictJson<SetTreatmentFollowUpOwnerRequest>,
 ) -> Result<Json<TreatmentFollowUpOwnerSetPayload>, ApiError> {
-    let Json(body) = body.map_err(|_| ApiError::MalformedBody)?;
-    if body.idempotency_key.is_empty() {
-        return Err(ApiError::EmptyIdempotencyKey);
-    }
-    let user_id = caller.user_id;
+    let key = body.idempotency_key.clone();
     let set = app
-        .store
-        .call(move |db| {
-            let request_hash = payload_hash(&(&patient_id, &body))?;
-            let request = CommandRequest {
-                user_id: &user_id,
-                idempotency_key: &body.idempotency_key,
-                request_hash: &request_hash,
-            };
-            patients::set_treatment_follow_up_owner(
-                db,
-                &request,
-                &patient_id,
-                body.user_id.as_deref(),
-            )
-            .map(|patient_id| TreatmentFollowUpOwnerSetPayload { patient_id })
-            .map_err(person_failure)
-        })
-        .await
-        .map_err(ApiError::internal)??;
+        .run_command(
+            caller,
+            key,
+            AppState::hash(&(&patient_id, &body)),
+            move |db, request| {
+                patients::set_treatment_follow_up_owner(
+                    db,
+                    request,
+                    &patient_id,
+                    body.user_id.as_deref(),
+                )
+                .map(|patient_id| TreatmentFollowUpOwnerSetPayload { patient_id })
+                .map_err(person_failure)
+            },
+        )
+        .await?;
     Ok(Json(set))
 }
 
-pub(super) async fn post_recall_plan(
+async fn post_recall_plan(
     State(app): State<AppState>,
     caller: Authenticated,
     Path(patient_id): Path<String>,
-    body: Result<Json<SetRecallPlanRequest>, JsonRejection>,
+    StrictJson(body): StrictJson<SetRecallPlanRequest>,
 ) -> Result<Json<RecallPlanSetPayload>, ApiError> {
-    let Json(body) = body.map_err(|_| ApiError::MalformedBody)?;
-    if body.idempotency_key.is_empty() {
-        return Err(ApiError::EmptyIdempotencyKey);
-    }
-    let user_id = caller.user_id;
+    let key = body.idempotency_key.clone();
     let set = app
-        .store
-        .call(move |db| {
-            let request_hash = payload_hash(&(&patient_id, &body))?;
-            let request = CommandRequest {
-                user_id: &user_id,
-                idempotency_key: &body.idempotency_key,
-                request_hash: &request_hash,
-            };
-            let plan = RecallPlan {
-                patient_id: &patient_id,
-                interval_months: body.interval_months,
-                kind: body.kind.into(),
-                restart: body.restart,
-            };
-            patients::set_recall_plan(db, &request, &plan)
-                .map(|patient_id| RecallPlanSetPayload { patient_id })
-                .map_err(person_failure)
-        })
-        .await
-        .map_err(ApiError::internal)??;
+        .run_command(
+            caller,
+            key,
+            AppState::hash(&(&patient_id, &body)),
+            move |db, request| {
+                let plan = RecallPlan {
+                    patient_id: &patient_id,
+                    interval_months: body.interval_months,
+                    kind: body.kind.into(),
+                    restart: body.restart,
+                };
+                patients::set_recall_plan(db, request, &plan)
+                    .map(|patient_id| RecallPlanSetPayload { patient_id })
+                    .map_err(person_failure)
+            },
+        )
+        .await?;
     Ok(Json(set))
 }
 
-pub(super) async fn post_outreach_stop(
+async fn post_outreach_stop(
     State(app): State<AppState>,
     caller: Authenticated,
     Path(patient_id): Path<String>,
-    body: Result<Json<SetOutreachStopRequest>, JsonRejection>,
+    StrictJson(body): StrictJson<SetOutreachStopRequest>,
 ) -> Result<Json<OutreachStopSetPayload>, ApiError> {
-    let Json(body) = body.map_err(|_| ApiError::MalformedBody)?;
-    if body.idempotency_key.is_empty() {
-        return Err(ApiError::EmptyIdempotencyKey);
-    }
-    let user_id = caller.user_id;
+    let key = body.idempotency_key.clone();
     let set = app
-        .store
-        .call(move |db| {
-            let request_hash = payload_hash(&(&patient_id, &body))?;
-            let request = CommandRequest {
-                user_id: &user_id,
-                idempotency_key: &body.idempotency_key,
-                request_hash: &request_hash,
-            };
-            outreach::set_outreach_stop(db, &request, &patient_id, body.reason.map(Into::into))
-                .map(|patient_id| OutreachStopSetPayload { patient_id })
-                .map_err(person_failure)
-        })
-        .await
-        .map_err(ApiError::internal)??;
+        .run_command(
+            caller,
+            key,
+            AppState::hash(&(&patient_id, &body)),
+            move |db, request| {
+                outreach::set_outreach_stop(db, request, &patient_id, body.reason.map(Into::into))
+                    .map(|patient_id| OutreachStopSetPayload { patient_id })
+                    .map_err(person_failure)
+            },
+        )
+        .await?;
     Ok(Json(set))
 }
 
-pub(super) async fn post_recall_contact(
+async fn post_recall_contact(
     State(app): State<AppState>,
     caller: Authenticated,
     Path(patient_id): Path<String>,
-    body: Result<Json<RecordRecallContactRequest>, JsonRejection>,
+    StrictJson(body): StrictJson<RecordRecallContactRequest>,
 ) -> Result<Json<RecallContactRecordedPayload>, ApiError> {
-    let Json(body) = body.map_err(|_| ApiError::MalformedBody)?;
-    if body.idempotency_key.is_empty() {
-        return Err(ApiError::EmptyIdempotencyKey);
-    }
-    let user_id = caller.user_id;
+    let key = body.idempotency_key.clone();
     let recorded = app
-        .store
-        .call(move |db| {
-            let request_hash = payload_hash(&(&patient_id, &body))?;
-            let request = CommandRequest {
-                user_id: &user_id,
-                idempotency_key: &body.idempotency_key,
-                request_hash: &request_hash,
-            };
-            let purpose = body.purpose.map_or(ContactPurpose::Recall, Into::into);
-            outreach::record_recall_contact(db, &request, &patient_id, purpose, body.outcome.into())
+        .run_command(
+            caller,
+            key,
+            AppState::hash(&(&patient_id, &body)),
+            move |db, request| {
+                let purpose = body.purpose.map_or(ContactPurpose::Recall, Into::into);
+                outreach::record_recall_contact(
+                    db,
+                    request,
+                    &patient_id,
+                    purpose,
+                    body.outcome.into(),
+                )
                 .map(|contact_id| RecallContactRecordedPayload { contact_id })
                 .map_err(person_failure)
-        })
-        .await
-        .map_err(ApiError::internal)??;
+            },
+        )
+        .await?;
     Ok(Json(recorded))
 }
 
-pub(super) async fn list_office_providers(
+async fn list_office_providers(
     State(app): State<AppState>,
     caller: Authenticated,
     Params(query): Params<OfficeQuery>,
 ) -> Result<Json<Vec<OfficeProviderPayload>>, ApiError> {
     let providers = app
-        .store
-        .call(move |db| {
-            let reader = Reader {
-                user_id: &caller.user_id,
-            };
-            schedule::office_providers(db, &reader, &query.office_id)
+        .run_read(caller, move |db, reader| {
+            schedule::office_providers(db, reader, &query.office_id)
                 .map(|providers| providers.into_iter().map(Into::into).collect())
                 .map_err(|failure| match failure {
                     CommandError::Zone(failure) => zone_failure(failure),
-                    other => booking_failure(db, &reader, other),
+                    other => booking_failure(db, reader, other),
                 })
         })
-        .await
-        .map_err(ApiError::internal)??;
+        .await?;
     Ok(Json(providers))
 }
 
-pub(super) async fn search_persons(
+async fn search_persons(
     State(app): State<AppState>,
     caller: Authenticated,
     Params(query): Params<PeopleSearchQuery>,
@@ -866,12 +804,8 @@ pub(super) async fn search_persons(
     let text = people_query_text(query.q.as_deref())?;
     let limit = people_limit(query.limit)?;
     let hits = app
-        .store
-        .call(move |db| {
-            let reader = Reader {
-                user_id: &caller.user_id,
-            };
-            patients::search_persons(db, &reader, &PeopleTextQuery { text: &text, limit })
+        .run_read(caller, move |db, reader| {
+            patients::search_persons(db, reader, &PeopleTextQuery { text: &text, limit })
                 .map(|hits| {
                     hits.into_iter()
                         .map(PersonHitPayload::from)
@@ -879,231 +813,176 @@ pub(super) async fn search_persons(
                 })
                 .map_err(registration_failure)
         })
-        .await
-        .map_err(ApiError::internal)??;
+        .await?;
     Ok(Json(hits))
 }
 
-pub(super) async fn read_registration(
+async fn read_registration(
     State(app): State<AppState>,
     caller: Authenticated,
     Path(patient_id): Path<String>,
 ) -> Result<Json<RegistrationPayload>, ApiError> {
     let view = app
-        .store
-        .call(move |db| {
-            let reader = Reader {
-                user_id: &caller.user_id,
-            };
-            registration::registration_view(db, &reader, &patient_id).map_err(registration_failure)
+        .run_read(caller, move |db, reader| {
+            registration::registration_view(db, reader, &patient_id).map_err(registration_failure)
         })
-        .await
-        .map_err(ApiError::internal)??;
+        .await?;
     view.map(|view| Json(RegistrationPayload::from(view)))
         .ok_or(ApiError::NotFound)
 }
 
-pub(super) async fn read_referral_sources(
+async fn read_referral_sources(
     State(app): State<AppState>,
     caller: Authenticated,
 ) -> Result<Json<Vec<ReferralSourcePayload>>, ApiError> {
     let sources = app
-        .store
-        .call(move |db| {
-            let reader = Reader {
-                user_id: &caller.user_id,
-            };
-            referral_sources::list_referral_sources(db, &reader)
+        .run_read(caller, move |db, reader| {
+            referral_sources::list_referral_sources(db, reader)
                 .map(|rows| rows.into_iter().map(ReferralSourcePayload::from).collect())
                 .map_err(registration_failure)
         })
-        .await
-        .map_err(ApiError::internal)??;
+        .await?;
     Ok(Json(sources))
 }
 
-pub(super) async fn post_referral_source(
+async fn post_referral_source(
     State(app): State<AppState>,
     caller: Authenticated,
-    body: Result<Json<SetReferralSourceRequest>, JsonRejection>,
+    StrictJson(body): StrictJson<SetReferralSourceRequest>,
 ) -> Result<Json<ReferralSourceSetPayload>, ApiError> {
-    let Json(body) = body.map_err(|_| ApiError::MalformedBody)?;
-    if body.idempotency_key.is_empty() {
-        return Err(ApiError::EmptyIdempotencyKey);
-    }
-    let user_id = caller.user_id;
+    let key = body.idempotency_key.clone();
     let set = app
-        .store
-        .call(move |db| {
-            let request_hash = payload_hash(&body)?;
-            let request = CommandRequest {
-                user_id: &user_id,
-                idempotency_key: &body.idempotency_key,
-                request_hash: &request_hash,
-            };
+        .run_command(caller, key, AppState::hash(&body), move |db, request| {
             let source = ReferralSourceInput {
                 id: body.id.as_deref(),
                 name: &body.name,
                 retired: body.retired,
             };
-            referral_sources::set_referral_source(db, &request, &source)
+            referral_sources::set_referral_source(db, request, &source)
                 .map(|id| ReferralSourceSetPayload { id })
                 .map_err(registration_failure)
         })
-        .await
-        .map_err(ApiError::internal)??;
+        .await?;
     Ok(Json(set))
 }
 
-pub(super) async fn post_patient_referral(
+async fn post_patient_referral(
     State(app): State<AppState>,
     caller: Authenticated,
     Path(patient_id): Path<String>,
-    body: Result<Json<SetPatientReferralRequest>, JsonRejection>,
+    StrictJson(body): StrictJson<SetPatientReferralRequest>,
 ) -> Result<Json<PatientReferralSetPayload>, ApiError> {
-    let Json(body) = body.map_err(|_| ApiError::MalformedBody)?;
-    if body.idempotency_key.is_empty() {
-        return Err(ApiError::EmptyIdempotencyKey);
-    }
-    let user_id = caller.user_id;
+    let key = body.idempotency_key.clone();
     let set = app
-        .store
-        .call(move |db| {
-            let request_hash = payload_hash(&(&patient_id, &body))?;
-            let request = CommandRequest {
-                user_id: &user_id,
-                idempotency_key: &body.idempotency_key,
-                request_hash: &request_hash,
-            };
-            referral_sources::set_patient_referral(
-                db,
-                &request,
-                &patient_id,
-                body.referral_source_id.as_deref(),
-                body.note.as_deref(),
-            )
-            .map(|patient_id| PatientReferralSetPayload { patient_id })
-            .map_err(registration_failure)
-        })
-        .await
-        .map_err(ApiError::internal)??;
+        .run_command(
+            caller,
+            key,
+            AppState::hash(&(&patient_id, &body)),
+            move |db, request| {
+                referral_sources::set_patient_referral(
+                    db,
+                    request,
+                    &patient_id,
+                    body.referral_source_id.as_deref(),
+                    body.note.as_deref(),
+                )
+                .map(|patient_id| PatientReferralSetPayload { patient_id })
+                .map_err(registration_failure)
+            },
+        )
+        .await?;
     Ok(Json(set))
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct CampaignRecipientsQuery {
+struct CampaignRecipientsQuery {
     #[serde(default)]
     channel: Option<CommunicationChannelPayload>,
 }
 
-pub(super) async fn post_communication_preference(
+async fn post_communication_preference(
     State(app): State<AppState>,
     caller: Authenticated,
     Path(patient_id): Path<String>,
-    body: Result<Json<SetCommunicationPreferenceRequest>, JsonRejection>,
+    StrictJson(body): StrictJson<SetCommunicationPreferenceRequest>,
 ) -> Result<Json<CommunicationPreferencePayload>, ApiError> {
-    let Json(body) = body.map_err(|_| ApiError::MalformedBody)?;
-    if body.idempotency_key.is_empty() {
-        return Err(ApiError::EmptyIdempotencyKey);
-    }
-    let user_id = caller.user_id;
+    let key = body.idempotency_key.clone();
     let saved = app
-        .store
-        .call(move |db| {
-            let request_hash = payload_hash(&(&patient_id, &body))?;
-            let request = CommandRequest {
-                user_id: &user_id,
-                idempotency_key: &body.idempotency_key,
-                request_hash: &request_hash,
-            };
-            let input = CommunicationPreferenceInput {
-                preferred_channel: body.preferred_channel.into(),
-                allow_voicemail: body.allow_voicemail,
-            };
-            communication::set_communication_preference(db, &request, &patient_id, input)
-                .map(CommunicationPreferencePayload::from)
-                .map_err(person_failure)
-        })
-        .await
-        .map_err(ApiError::internal)??;
+        .run_command(
+            caller,
+            key,
+            AppState::hash(&(&patient_id, &body)),
+            move |db, request| {
+                let input = CommunicationPreferenceInput {
+                    preferred_channel: body.preferred_channel.into(),
+                    allow_voicemail: body.allow_voicemail,
+                };
+                communication::set_communication_preference(db, request, &patient_id, input)
+                    .map(CommunicationPreferencePayload::from)
+                    .map_err(person_failure)
+            },
+        )
+        .await?;
     Ok(Json(saved))
 }
 
-pub(super) async fn post_marketing_consent(
+async fn post_marketing_consent(
     State(app): State<AppState>,
     caller: Authenticated,
     Path(patient_id): Path<String>,
-    body: Result<Json<SetMarketingConsentRequest>, JsonRejection>,
+    StrictJson(body): StrictJson<SetMarketingConsentRequest>,
 ) -> Result<Json<MarketingConsentPayload>, ApiError> {
-    let Json(body) = body.map_err(|_| ApiError::MalformedBody)?;
-    if body.idempotency_key.is_empty() {
-        return Err(ApiError::EmptyIdempotencyKey);
-    }
-    let user_id = caller.user_id;
+    let key = body.idempotency_key.clone();
     let saved = app
-        .store
-        .call(move |db| {
-            let request_hash = payload_hash(&(&patient_id, &body))?;
-            let request = CommandRequest {
-                user_id: &user_id,
-                idempotency_key: &body.idempotency_key,
-                request_hash: &request_hash,
-            };
-            communication::set_marketing_opt_out(db, &request, &patient_id, body.opted_out)
-                .map(MarketingConsentPayload::from)
-                .map_err(person_failure)
-        })
-        .await
-        .map_err(ApiError::internal)??;
+        .run_command(
+            caller,
+            key,
+            AppState::hash(&(&patient_id, &body)),
+            move |db, request| {
+                communication::set_marketing_opt_out(db, request, &patient_id, body.opted_out)
+                    .map(MarketingConsentPayload::from)
+                    .map_err(person_failure)
+            },
+        )
+        .await?;
     Ok(Json(saved))
 }
 
-pub(super) async fn post_marketing_message(
+async fn post_marketing_message(
     State(app): State<AppState>,
     caller: Authenticated,
     Path(patient_id): Path<String>,
-    body: Result<Json<SendMarketingMessageRequest>, JsonRejection>,
+    StrictJson(body): StrictJson<SendMarketingMessageRequest>,
 ) -> Result<Json<MarketingMessageSentPayload>, ApiError> {
-    let Json(body) = body.map_err(|_| ApiError::MalformedBody)?;
-    if body.idempotency_key.is_empty() {
-        return Err(ApiError::EmptyIdempotencyKey);
-    }
-    let user_id = caller.user_id;
     let channel = body.channel;
+    let key = body.idempotency_key.clone();
     let sent = app
-        .store
-        .call(move |db| {
-            let request_hash = payload_hash(&(&patient_id, &body))?;
-            let request = CommandRequest {
-                user_id: &user_id,
-                idempotency_key: &body.idempotency_key,
-                request_hash: &request_hash,
-            };
-            communication::send_marketing_message(db, &request, &patient_id, channel.into())
-                .map(|message_id| MarketingMessageSentPayload {
-                    message_id,
-                    channel,
-                })
-                .map_err(person_failure)
-        })
-        .await
-        .map_err(ApiError::internal)??;
+        .run_command(
+            caller,
+            key,
+            AppState::hash(&(&patient_id, &body)),
+            move |db, request| {
+                communication::send_marketing_message(db, request, &patient_id, channel.into())
+                    .map(|message_id| MarketingMessageSentPayload {
+                        message_id,
+                        channel,
+                    })
+                    .map_err(person_failure)
+            },
+        )
+        .await?;
     Ok(Json(sent))
 }
 
-pub(super) async fn read_campaign_recipients(
+async fn read_campaign_recipients(
     State(app): State<AppState>,
     caller: Authenticated,
     Params(query): Params<CampaignRecipientsQuery>,
 ) -> Result<Json<Vec<CampaignRecipientPayload>>, ApiError> {
     let recipients = app
-        .store
-        .call(move |db| {
-            let reader = Reader {
-                user_id: &caller.user_id,
-            };
-            communication::marketing_campaign_recipients(db, &reader, query.channel.map(Into::into))
+        .run_read(caller, move |db, reader| {
+            communication::marketing_campaign_recipients(db, reader, query.channel.map(Into::into))
                 .map(|rows| {
                     rows.into_iter()
                         .map(CampaignRecipientPayload::from)
@@ -1111,27 +990,21 @@ pub(super) async fn read_campaign_recipients(
                 })
                 .map_err(people_search_failure)
         })
-        .await
-        .map_err(ApiError::internal)??;
+        .await?;
     Ok(Json(recipients))
 }
 
-pub(super) async fn read_reminder_target(
+async fn read_reminder_target(
     State(app): State<AppState>,
     caller: Authenticated,
     Path(appointment_id): Path<String>,
 ) -> Result<Json<ReminderTargetPayload>, ApiError> {
     let target = app
-        .store
-        .call(move |db| {
-            let reader = Reader {
-                user_id: &caller.user_id,
-            };
-            communication::appointment_reminder_target(db, &reader, &appointment_id)
+        .run_read(caller, move |db, reader| {
+            communication::appointment_reminder_target(db, reader, &appointment_id)
                 .map_err(people_search_failure)
         })
-        .await
-        .map_err(ApiError::internal)??;
+        .await?;
     target
         .map(|row| Json(ReminderTargetPayload::from(row)))
         .ok_or(ApiError::NotFound)

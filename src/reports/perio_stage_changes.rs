@@ -10,8 +10,8 @@ use crate::perio::exam_lifecycle::ExamState;
 use crate::permissions::Permission;
 
 use super::model::{
-    Cell, Column, ColumnKind, DefaultPeriod, Definition, Period, Report, ReportDef, ReportError,
-    ReportGroup, ReportRequest, Row,
+    Cell, Column, DefaultPeriod, Definition, Period, Report, ReportDef, ReportError, ReportGroup,
+    ReportRequest, Row,
 };
 
 const NAME: &str = "perio_stage_changes";
@@ -110,23 +110,13 @@ fn in_scope(
         && period.is_none_or(|period| (period.from..=period.to).contains(&exam.exam_on))
 }
 
-fn column(key: &str, label: &str, kind: ColumnKind, phi: bool) -> Column {
-    Column {
-        key: key.to_string(),
-        label: label.to_string(),
-        kind,
-        basis: None,
-        phi,
-    }
-}
-
 fn columns() -> Vec<Column> {
     vec![
-        column("patient", "Patient", ColumnKind::Text, true),
-        column("previous_exam_on", "Previous exam", ColumnKind::Date, false),
-        column("was", "Was", ColumnKind::Text, false),
-        column("exam_on", "Exam", ColumnKind::Date, false),
-        column("now", "Now", ColumnKind::Text, false),
+        Column::phi_text("patient", "Patient"),
+        Column::date("previous_exam_on", "Previous exam"),
+        Column::text("was", "Was"),
+        Column::date("exam_on", "Exam"),
+        Column::text("now", "Now"),
     ]
 }
 

@@ -12,8 +12,8 @@ use crate::local_time;
 use crate::permissions::Permission;
 
 use super::model::{
-    Cell, Column, ColumnKind, DefaultPeriod, Definition, Report, ReportDef, ReportError,
-    ReportGroup, ReportRequest, Row,
+    Cell, Column, DefaultPeriod, Definition, Report, ReportDef, ReportError, ReportGroup,
+    ReportRequest, Row,
 };
 
 const NAME: &str = "aged_unbilled";
@@ -147,20 +147,6 @@ fn by_urgency(left: &Procedure, right: &Procedure) -> Ordering {
         .then_with(|| left.procedure_id.cmp(&right.procedure_id))
 }
 
-fn column(key: &str, label: &str, kind: ColumnKind, basis: Option<&str>, phi: bool) -> Column {
-    Column {
-        key: key.to_string(),
-        label: label.to_string(),
-        kind,
-        basis: basis.map(str::to_string),
-        phi,
-    }
-}
-
-fn text_column(key: &str, label: &str, phi: bool) -> Column {
-    column(key, label, ColumnKind::Text, None, phi)
-}
-
 fn row(procedure: Procedure) -> Row {
     let patient_id = procedure.patient_id.clone();
     Row {
@@ -214,21 +200,15 @@ fn definitions() -> Vec<Definition> {
 
 fn columns() -> Vec<Column> {
     vec![
-        text_column("patient", "Patient", true),
-        column(
-            "service_date",
-            "Service date",
-            ColumnKind::Date,
-            None,
-            false,
-        ),
-        text_column("code", "Code", false),
-        column("fee", "Fee", ColumnKind::Money, Some(FEE_BASIS), false),
-        text_column("carrier", "Carrier", false),
-        text_column("plan", "Plan", false),
-        column("days_old", "Days old", ColumnKind::Count, None, false),
-        column("limit", "Filing limit", ColumnKind::Count, None, false),
-        column("days_left", "Days left", ColumnKind::Count, None, false),
+        Column::phi_text("patient", "Patient"),
+        Column::date("service_date", "Service date"),
+        Column::text("code", "Code"),
+        Column::money("fee", "Fee", FEE_BASIS),
+        Column::text("carrier", "Carrier"),
+        Column::text("plan", "Plan"),
+        Column::count("days_old", "Days old", None),
+        Column::count("limit", "Filing limit", None),
+        Column::count("days_left", "Days left", None),
     ]
 }
 

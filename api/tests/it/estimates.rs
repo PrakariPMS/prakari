@@ -1,8 +1,7 @@
 use api::app::{AppState, Mode, router};
 use api::store::Store;
 use axum::Router;
-use axum::body::{Body, to_bytes};
-use axum::http::{Method, Request, StatusCode, header};
+use axum::http::StatusCode;
 use chrono::{FixedOffset, TimeZone};
 use prakari::clinical::AnatomicalTargetInput;
 use prakari::commands::CommandRequest;
@@ -10,7 +9,8 @@ use prakari::db::{Clock, Db};
 use prakari::patients::{self, NewPatient, NewPerson};
 use prakari::plans::{self, PlanTarget, PlanVersion, PlannedItem};
 use serde_json::{Value, json};
-use tower::ServiceExt;
+
+use crate::common::{get, post_json, send, sign_in as cookie};
 
 const PRACTICE: &str = "01JA0000000000000000000001";
 const BUILDING: &str = "01JA0000000000000000000002";
@@ -31,68 +31,11 @@ const BUILDUP_FEE: i64 = 35_000;
 const BUILDUP_ALLOWED: i64 = 28_500;
 const ESTIMATE_NOTE: &str = "Figured from the plan's one coinsurance rate, its deductible and annual max, after what is on file as used in the benefit year from Jan 1, 2026. The payer's EOB decides.";
 
-struct Reply {
-    status: StatusCode,
-    set_cookie: Option<String>,
-    body: Vec<u8>,
-}
-
-impl Reply {
-    fn json(&self) -> Value {
-        serde_json::from_slice(&self.body).unwrap()
-    }
-
-    fn session_pair(&self) -> String {
-        self.set_cookie
-            .as_deref()
-            .unwrap()
-            .split(';')
-            .next()
-            .unwrap()
-            .to_string()
-    }
-}
-
 struct Quoted {
     chart_id: String,
     patient_id: String,
     crown_id: String,
     buildup_id: String,
-}
-
-async fn send(app: &Router, request: Request<Body>) -> Reply {
-    let response = app.clone().oneshot(request).await.unwrap();
-    let status = response.status();
-    let set_cookie = response
-        .headers()
-        .get(header::SET_COOKIE)
-        .map(|value| value.to_str().unwrap().to_string());
-    let body = to_bytes(response.into_body(), usize::MAX)
-        .await
-        .unwrap()
-        .to_vec();
-    Reply {
-        status,
-        set_cookie,
-        body,
-    }
-}
-
-fn get(path: &str, cookie: Option<&str>) -> Request<Body> {
-    let mut builder = Request::builder().method(Method::GET).uri(path);
-    if let Some(cookie) = cookie {
-        builder = builder.header(header::COOKIE, cookie);
-    }
-    builder.body(Body::empty()).unwrap()
-}
-
-fn sign_in(user_id: &str) -> Request<Body> {
-    Request::builder()
-        .method(Method::POST)
-        .uri("/api/session")
-        .header(header::CONTENT_TYPE, "application/json")
-        .body(Body::from(json!({ "user_id": user_id }).to_string()))
-        .unwrap()
 }
 
 fn clock() -> Clock {
@@ -315,12 +258,6 @@ async fn office() -> (Router, Store, Quoted) {
     (app, store, quoted)
 }
 
-async fn cookie(app: &Router, user_id: &str) -> String {
-    let reply = send(app, sign_in(user_id)).await;
-    assert_eq!(reply.status, StatusCode::OK);
-    reply.session_pair()
-}
-
 fn estimate_path(chart_id: &str) -> String {
     format!("/api/charts/{chart_id}/estimate")
 }
@@ -511,16 +448,14 @@ async fn the_estimate_route_reports_the_latest_verification_date_and_outcome_on_
     let (app, _store, quoted) = office().await;
     let clinician = cookie(&app, CLINICIAN).await;
     let post = |body: Value| {
-        Request::builder()
-            .method(Method::POST)
-            .uri(format!(
+        post_json(
+            &format!(
                 "/api/patients/{}/coverage/{COVERAGE}/verifications",
                 quoted.patient_id
-            ))
-            .header(header::CONTENT_TYPE, "application/json")
-            .header(header::COOKIE, &clinician)
-            .body(Body::from(body.to_string()))
-            .unwrap()
+            ),
+            Some(&clinician),
+            body,
+        )
     };
 
     let first = send(
@@ -606,17 +541,6 @@ async fn the_estimate_route_reports_the_latest_verification_date_and_outcome_on_
             "family_annual_max_remaining_cents": null
         }])
     );
-}
-
-fn post_json(path: &str, cookie: Option<&str>, body: Value) -> Request<Body> {
-    let mut builder = Request::builder()
-        .method("POST")
-        .uri(path)
-        .header(header::CONTENT_TYPE, "application/json");
-    if let Some(cookie) = cookie {
-        builder = builder.header(header::COOKIE, cookie);
-    }
-    builder.body(Body::from(body.to_string())).unwrap()
 }
 
 #[tokio::test]

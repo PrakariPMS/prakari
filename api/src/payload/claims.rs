@@ -1,7 +1,7 @@
 use super::{BasisPayload, CoverageOrdinalPayload, PlanKindPayload};
 use prakari::claims::{
-    AttachableDocument, ClaimAction, ClaimAttachment, ClaimCard, ClaimCreated, ClaimKind,
-    EobPosted, HeldPayment, ImportedClaimCard, PatientClaims, PredeterminationMismatch, Problem,
+    AttachableDocument, ClaimAttachment, ClaimCard, ClaimCreated, ClaimKind, EobPosted,
+    HeldPayment, ImportedClaimCard, PatientClaims, PredeterminationMismatch, Problem,
     RecoupmentPosted,
 };
 use prakari::dates::date_text;
@@ -235,35 +235,7 @@ pub struct UnpostedPaymentPayload {
     pub entry_id: String,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, TS)]
-#[serde(rename_all = "snake_case")]
-pub enum ClaimActionPayload {
-    Submit,
-    Attach,
-    Reject,
-    Deny,
-    PostEob,
-    Replace,
-    Close,
-    Discard,
-    UnpostPayment,
-}
-
-impl From<ClaimAction> for ClaimActionPayload {
-    fn from(action: ClaimAction) -> Self {
-        match action {
-            ClaimAction::Submit => ClaimActionPayload::Submit,
-            ClaimAction::Attach => ClaimActionPayload::Attach,
-            ClaimAction::Reject => ClaimActionPayload::Reject,
-            ClaimAction::Deny => ClaimActionPayload::Deny,
-            ClaimAction::PostEob => ClaimActionPayload::PostEob,
-            ClaimAction::Replace => ClaimActionPayload::Replace,
-            ClaimAction::Close => ClaimActionPayload::Close,
-            ClaimAction::Discard => ClaimActionPayload::Discard,
-            ClaimAction::UnpostPayment => ClaimActionPayload::UnpostPayment,
-        }
-    }
-}
+pub use prakari::claims::ClaimAction as ClaimActionPayload;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
 #[serde(rename_all = "snake_case")]
@@ -546,7 +518,7 @@ impl From<ClaimCard> for ClaimPayload {
                 text: refusal.text,
                 appeal_due_on: refusal.appeal_due_on,
             }),
-            allowed_actions: card.allowed_actions.into_iter().map(Into::into).collect(),
+            allowed_actions: card.allowed_actions,
             follows_claim_id: card.follows_claim_id,
             replaces_claim_id: card.replaces_claim_id,
             next_carrier: card.next_carrier,
@@ -619,7 +591,7 @@ impl From<PatientClaims> for PatientClaimsPayload {
                     ordinal: coverage.ordinal,
                     carrier: coverage.carrier,
                     plan: coverage.plan,
-                    plan_kind: coverage.plan_kind.into(),
+                    plan_kind: coverage.plan_kind,
                     member_id: coverage.member_id,
                     group_number: coverage.group_number,
                     effective_from: date_text(coverage.effective_from),

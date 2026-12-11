@@ -1,7 +1,4 @@
-use alloc::string::String;
 use alloc::vec::Vec;
-
-use crate::sql_names::sql_names;
 
 pub const CREATED_EVENT: &str = "created";
 pub const SUBMITTED_EVENT: &str = "submitted";
@@ -22,83 +19,30 @@ pub const ADJUDICATED_STATUS: &str = "adjudicated";
 pub const CLOSED_STATUS: &str = "closed";
 pub const DISCARDED_STATUS: &str = "discarded";
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum ClaimKind {
-    #[default]
-    Ffs,
-    Encounter,
-}
-
-impl ClaimKind {
-    pub const ALL: [ClaimKind; 2] = [Self::Ffs, Self::Encounter];
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Ffs => "ffs",
-            Self::Encounter => "encounter",
-        }
-    }
-
-    pub fn parse(stored: &str) -> Option<Self> {
-        match stored {
-            "ffs" => Some(Self::Ffs),
-            "encounter" => Some(Self::Encounter),
-            _ => None,
-        }
+closed_enum! {
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub enum ClaimKind {
+        #[default]
+        Ffs => "ffs",
+        Encounter => "encounter",
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum ClaimState {
-    Created,
-    Submitted,
-    Acknowledged,
-    Rejected,
-    Denied,
-    Adjudicated,
-    Closed,
-    Discarded,
+closed_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub enum ClaimState: sql_list {
+        Created => CREATED_STATUS,
+        Submitted => SUBMITTED_STATUS,
+        Acknowledged => ACKNOWLEDGED_STATUS,
+        Rejected => REJECTED_STATUS,
+        Denied => DENIED_STATUS,
+        Adjudicated => ADJUDICATED_STATUS,
+        Closed => CLOSED_STATUS,
+        Discarded => DISCARDED_STATUS,
+    }
 }
 
 impl ClaimState {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Created => CREATED_STATUS,
-            Self::Submitted => SUBMITTED_STATUS,
-            Self::Acknowledged => ACKNOWLEDGED_STATUS,
-            Self::Rejected => REJECTED_STATUS,
-            Self::Denied => DENIED_STATUS,
-            Self::Adjudicated => ADJUDICATED_STATUS,
-            Self::Closed => CLOSED_STATUS,
-            Self::Discarded => DISCARDED_STATUS,
-        }
-    }
-
-    pub fn parse(stored: &str) -> Option<Self> {
-        match stored {
-            CREATED_STATUS => Some(Self::Created),
-            SUBMITTED_STATUS => Some(Self::Submitted),
-            ACKNOWLEDGED_STATUS => Some(Self::Acknowledged),
-            REJECTED_STATUS => Some(Self::Rejected),
-            DENIED_STATUS => Some(Self::Denied),
-            ADJUDICATED_STATUS => Some(Self::Adjudicated),
-            CLOSED_STATUS => Some(Self::Closed),
-            DISCARDED_STATUS => Some(Self::Discarded),
-            _ => None,
-        }
-    }
-
-    pub const ALL: [ClaimState; 8] = [
-        Self::Created,
-        Self::Submitted,
-        Self::Acknowledged,
-        Self::Rejected,
-        Self::Denied,
-        Self::Adjudicated,
-        Self::Closed,
-        Self::Discarded,
-    ];
-
     pub fn is_active(self) -> bool {
         match self {
             Self::Created
@@ -149,57 +93,21 @@ impl ClaimState {
             .map(ClaimState::as_str)
             .collect()
     }
-
-    pub fn sql_list(predicate: fn(ClaimState) -> bool) -> String {
-        sql_names(&Self::ALL, predicate, ClaimState::as_str)
-    }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum ClaimEvent {
-    Created,
-    Submitted,
-    Acknowledged,
-    Rejected,
-    Denied,
-    Adjudicated,
-    Replaced,
-    Closed,
-    Revised,
-    Discarded,
-}
-
-impl ClaimEvent {
-    pub const ALL: [ClaimEvent; 10] = [
-        Self::Created,
-        Self::Submitted,
-        Self::Acknowledged,
-        Self::Rejected,
-        Self::Denied,
-        Self::Adjudicated,
-        Self::Replaced,
-        Self::Closed,
-        Self::Revised,
-        Self::Discarded,
-    ];
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Created => CREATED_EVENT,
-            Self::Submitted => SUBMITTED_EVENT,
-            Self::Acknowledged => ACKNOWLEDGED_EVENT,
-            Self::Rejected => REJECTED_EVENT,
-            Self::Denied => DENIED_EVENT,
-            Self::Adjudicated => ADJUDICATED_EVENT,
-            Self::Replaced => REPLACED_EVENT,
-            Self::Closed => CLOSED_EVENT,
-            Self::Revised => REVISED_EVENT,
-            Self::Discarded => DISCARDED_EVENT,
-        }
-    }
-
-    pub fn parse(stored: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|event| event.as_str() == stored)
+closed_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub enum ClaimEvent {
+        Created => CREATED_EVENT,
+        Submitted => SUBMITTED_EVENT,
+        Acknowledged => ACKNOWLEDGED_EVENT,
+        Rejected => REJECTED_EVENT,
+        Denied => DENIED_EVENT,
+        Adjudicated => ADJUDICATED_EVENT,
+        Replaced => REPLACED_EVENT,
+        Closed => CLOSED_EVENT,
+        Revised => REVISED_EVENT,
+        Discarded => DISCARDED_EVENT,
     }
 }
 
@@ -208,40 +116,22 @@ pub struct ClaimContext {
     pub linked: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ClaimRefusal {
-    NoClaim,
-    AlreadyCreated,
-    AlreadySubmitted,
-    NotSubmitted,
-    AlreadyAdjudicated,
-    AlreadyRejected,
-    AlreadyDenied,
-    NotRefused,
-    LinkedClaim,
-    AlreadyClosed,
-    AlreadyDiscarded,
-}
-
-impl core::fmt::Display for ClaimRefusal {
-    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        formatter.write_str(match self {
-            Self::NoClaim => "no claim",
-            Self::AlreadyCreated => "claim already created",
-            Self::AlreadySubmitted => "claim already submitted",
-            Self::NotSubmitted => "claim not submitted",
-            Self::AlreadyAdjudicated => "claim already adjudicated",
-            Self::AlreadyRejected => "claim already rejected",
-            Self::AlreadyDenied => "claim already denied",
-            Self::NotRefused => "claim not refused by the payer",
-            Self::LinkedClaim => "claim is linked to another claim",
-            Self::AlreadyClosed => "claim already closed",
-            Self::AlreadyDiscarded => "claim already discarded",
-        })
+closed_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum ClaimRefusal: error {
+        NoClaim => "no claim",
+        AlreadyCreated => "claim already created",
+        AlreadySubmitted => "claim already submitted",
+        NotSubmitted => "claim not submitted",
+        AlreadyAdjudicated => "claim already adjudicated",
+        AlreadyRejected => "claim already rejected",
+        AlreadyDenied => "claim already denied",
+        NotRefused => "claim not refused by the payer",
+        LinkedClaim => "claim is linked to another claim",
+        AlreadyClosed => "claim already closed",
+        AlreadyDiscarded => "claim already discarded",
     }
 }
-
-impl core::error::Error for ClaimRefusal {}
 
 pub fn transition(
     state: Option<ClaimState>,

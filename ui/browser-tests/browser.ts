@@ -1,13 +1,10 @@
-import { spawn } from 'node:child_process';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 
 import { waitDeadline } from './deadline.ts';
-import { CdpSession, findBrowserBinary } from './cdp.ts';
-import { commandIsIdempotent, daemonGaveNoResponse, launchNeedsRetry } from './idempotent.ts';
-import { otherStartName, removeSessionFile } from './sessions.ts';
+import { CdpSession, type PageErrorEntry } from './cdp.ts';
 import { Timecop } from './timecop.ts';
 import {
   CLEAR_POINTER_EVENTS,
@@ -19,10 +16,6 @@ import {
 
 const ACTION_TIMEOUT_MS = waitDeadline();
 const LAUNCH_TIMEOUT_MS = 15_000;
-const SESSION_TIMEOUT_MS = 15_000;
-const DAEMON_RETRY_DELAY_MS = 200;
-const READY_TIMEOUT_MS = ACTION_TIMEOUT_MS;
-const READY_PROBE_TIMEOUT_MS = 1_000;
 const VIEWPORT_TIMEOUT_MS = ACTION_TIMEOUT_MS;
 const VIEWPORT_POLL_MS = 25;
 const BLANK_OPEN_ATTEMPTS = 3;
@@ -30,8 +23,6 @@ const CAPTURE_FETCH_LIMIT = 20;
 const TARGET = '[data-ab-target="1"]';
 const SESSION_COOKIE = 'session';
 export const PERMISSIONS_PROBE = 'globalThis.__abPermissions === true';
-
-const TIMEOUT_FLAG = new Set(['wait']);
 
 const QUERY = `
 function normalize(value) {
@@ -178,12 +169,6 @@ type Query = {
   mark: boolean;
 };
 
-type Envelope = {
-  success: boolean;
-  data: Record<string, unknown> | null;
-  error: string | null;
-};
-
 type CookieRow = {
   name?: string;
   value?: string;
@@ -254,111 +239,6 @@ function normalize(value: string): string {
   return value.replace(/\s+/g, ' ').trim();
 }
 
-function quote(value: string): string {
-  if (value === '') return "''";
-  if (!/[\s"'$\\]/.test(value)) return value;
-  return `'${value.replaceAll("'", "'\\''")}'`;
-}
-
-function formatCommand(command: string[]): string {
-  return command.map(quote).join(' ');
-}
-
-function parseEnvelope(stdout: string): Envelope {
-  const trimmed = stdout.trim();
-  if (trimmed === '') throw new Error('agent-browser produced no JSON');
-  const parsed = JSON.parse(trimmed) as Envelope;
-  if (typeof parsed.success !== 'boolean') throw new Error('agent-browser JSON has no success field');
-  return parsed;
-}
-
-function exec(
-  command: string[],
-  timeoutMs: number,
-  stdin?: string,
-): Promise<{ stdout: string; stderr: string; code: number }> {
-  return new Promise((resolve, reject) => {
-    const child = spawn(command[0] ?? 'agent-browser', command.slice(1), {
-      env: { ...process.env, AGENT_BROWSER_DEFAULT_TIMEOUT: String(timeoutMs) },
-      stdio: ['pipe', 'pipe', 'pipe'],
-    });
-    const out: Buffer[] = [];
-    const err: Buffer[] = [];
-    child.stdout.on('data', (chunk: Buffer) => out.push(chunk));
-    child.stderr.on('data', (chunk: Buffer) => err.push(chunk));
-    const deadline = setTimeout(() => child.kill('SIGKILL'), Math.max(timeoutMs, SESSION_TIMEOUT_MS) + LAUNCH_TIMEOUT_MS);
-    child.on('error', (error) => {
-      clearTimeout(deadline);
-      reject(new Error(`${formatCommand(command)}\n${error.message}`));
-    });
-    child.on('close', (code) => {
-      clearTimeout(deadline);
-      resolve({
-        stdout: Buffer.concat(out).toString('utf8'),
-        stderr: Buffer.concat(err).toString('utf8'),
-        code: code ?? 1,
-      });
-    });
-    if (stdin !== undefined) child.stdin.end(stdin);
-    else child.stdin.end();
-  });
-}
-
-class Client {
-  private session: string;
-  private readonly cdp: CdpSession | null;
-
-  constructor(session: string) {
-    this.session = `${session}${process.env.PRAKARI_SESSION_SUFFIX ?? ''}`;
-    const forceCli = process.env.PRAKARI_BROWSER_TRANSPORT === 'agent-browser';
-    this.cdp = !forceCli && findBrowserBinary() !== null ? new CdpSession() : null;
-  }
-
-  get name(): string {
-    return this.session;
-  }
-
-  useOtherName(): void {
-    this.session = otherStartName(this.session);
-  }
-
-  async run(args: string[], timeoutMs = ACTION_TIMEOUT_MS, stdin?: string): Promise<Record<string, unknown>> {
-    try {
-      return await this.execute(args, timeoutMs, stdin);
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      if (!daemonGaveNoResponse(message) || !commandIsIdempotent(args, stdin)) throw error;
-      await delay(DAEMON_RETRY_DELAY_MS);
-      return this.execute(args, timeoutMs, stdin);
-    }
-  }
-
-  private async execute(args: string[], timeoutMs: number, stdin?: string): Promise<Record<string, unknown>> {
-    if (this.cdp !== null) {
-      return this.cdp.execute(args, timeoutMs, stdin);
-    }
-    const command = ['agent-browser', '--json', '--session', this.session, ...args];
-    const head = args[0] ?? '';
-    if (TIMEOUT_FLAG.has(head)) command.push('--timeout', String(timeoutMs));
-    const { stdout, stderr, code } = await exec(command, timeoutMs, stdin);
-    let envelope: Envelope;
-    try {
-      envelope = parseEnvelope(stdout);
-    } catch (error) {
-      const detail = error instanceof Error ? error.message : String(error);
-      throw new Error(`${formatCommand(command)}\nexit ${code}\n${detail}\n${stderr}\n${stdout}`);
-    }
-    if (!envelope.success || code !== 0) {
-      throw new Error(`${formatCommand(command)}\nexit ${code}\n${envelope.error ?? stdout}\n${stderr}`);
-    }
-    return envelope.data ?? {};
-  }
-
-  eval(script: string, timeoutMs = ACTION_TIMEOUT_MS): Promise<Record<string, unknown>> {
-    return this.run(['eval', '--stdin'], timeoutMs, script);
-  }
-}
-
 function predicate(spec: Query, expression: string): string {
   return `(() => {\n${QUERY}\nconst result = run(${JSON.stringify(spec)});\nreturn ${expression};\n})()`;
 }
@@ -405,19 +285,19 @@ export class Browser {
   readonly session: string;
   readonly baseURL: string;
   readonly timecop: Timecop;
-  private readonly client: Client;
+  private readonly cdp = new CdpSession();
   private started = false;
   private keyboardOnly = false;
   private onOrigin = false;
   private fetchRules: FetchRule[] = [];
   private viewport = { width: 1280, height: 720 };
+  private deviceScaleFactor = 1;
   private viewportTimeoutMs = VIEWPORT_TIMEOUT_MS;
 
   constructor(session: string, baseURL: string) {
     if (baseURL === '') throw new Error(`${session} has no base URL; run npm test`);
     this.session = session;
     this.baseURL = baseURL;
-    this.client = new Client(session);
     this.timecop = new Timecop({
       request: (path, init) => this.request(path, init),
       evalScript: (script) => this.evalScript(script),
@@ -464,8 +344,8 @@ export class Browser {
     if (!response.ok) throw new Error(`POST /api/session returned ${response.status}`);
     const token = sessionToken(response.headers.getSetCookie());
     await this.start();
-    await this.client.run(
-      ['cookies', 'set', SESSION_COOKIE, token, '--url', this.baseURL, '--http-only', '--same-site', 'Strict'],
+    await this.cdp.setCookie(
+      { name: SESSION_COOKIE, value: token, url: this.baseURL, httpOnly: true, sameSite: 'Strict' },
       LAUNCH_TIMEOUT_MS,
     );
     return token;
@@ -473,35 +353,34 @@ export class Browser {
 
   private async freshStart(): Promise<void> {
     await this.start();
-    await this.client.run(['cookies', 'clear'], LAUNCH_TIMEOUT_MS);
+    await this.cdp.clearCookies(LAUNCH_TIMEOUT_MS);
     this.viewport = { width: 1280, height: 720 };
+    this.deviceScaleFactor = 1;
     await this.applyViewport();
   }
 
   private async relaunch(): Promise<void> {
-    await this.client.run(['close'], LAUNCH_TIMEOUT_MS).catch(() => undefined);
+    await this.cdp.close().catch(() => undefined);
     this.started = false;
     this.onOrigin = false;
     await this.freshStart();
   }
 
   private async clearBrowserState(): Promise<void> {
-    await this.client.run(['network', 'unroute'], LAUNCH_TIMEOUT_MS);
+    await this.cdp.unrouteNetwork(LAUNCH_TIMEOUT_MS);
     if (this.onOrigin) await this.clearOriginStorage();
     await this.openBlankPage();
     this.onOrigin = false;
-    await this.client.run(['cookies', 'clear'], LAUNCH_TIMEOUT_MS);
+    await this.cdp.clearCookies(LAUNCH_TIMEOUT_MS);
     this.viewport = { width: 1280, height: 720 };
+    this.deviceScaleFactor = 1;
     await this.applyViewport();
-    await this.client.run(['set', 'media', 'light']);
+    await this.cdp.setMedia('light', ACTION_TIMEOUT_MS);
   }
 
   private async openBlankPage(): Promise<void> {
     for (let attempt = 0; attempt < BLANK_OPEN_ATTEMPTS; attempt += 1) {
-      const opened = await this.client.run(['open', 'about:blank'], LAUNCH_TIMEOUT_MS);
-      const current = typeof opened.url === 'string'
-        ? opened.url
-        : (await this.client.run(['get', 'url'], LAUNCH_TIMEOUT_MS)).url;
+      const current = await this.cdp.open('about:blank', LAUNCH_TIMEOUT_MS);
       if (current === 'about:blank') return;
     }
     throw new Error('browser did not settle on about:blank');
@@ -510,11 +389,11 @@ export class Browser {
   private async clearOriginStorage(): Promise<void> {
     const origin = new URL(this.baseURL).origin;
     const script = clearStorageScript(origin);
-    let data = await this.client.eval(script, LAUNCH_TIMEOUT_MS);
-    if (data.result === origin) return;
-    await this.client.run(['open', origin], LAUNCH_TIMEOUT_MS);
-    data = await this.client.eval(script, LAUNCH_TIMEOUT_MS);
-    if (data.result !== origin) throw new Error(`storage was not cleared for ${origin}`);
+    let result = await this.cdp.eval(script, LAUNCH_TIMEOUT_MS);
+    if (result === origin) return;
+    await this.cdp.open(origin, LAUNCH_TIMEOUT_MS);
+    result = await this.cdp.eval(script, LAUNCH_TIMEOUT_MS);
+    if (result !== origin) throw new Error(`storage was not cleared for ${origin}`);
   }
 
   private async start(): Promise<void> {
@@ -525,107 +404,50 @@ export class Browser {
       return;
     } catch (first) {
       const firstMessage = first instanceof Error ? first.message : String(first);
-      const firstName = this.client.name;
-      console.error(`session ${firstName} failed to start after ${Date.now() - began}ms, retrying once with a fresh session\n${firstMessage}`);
-      await this.discardSession();
-      this.client.useOtherName();
+      console.error(`session ${this.session} failed to start after ${Date.now() - began}ms, retrying once\n${firstMessage}`);
+      await this.cdp.close().catch(() => undefined);
       try {
         await this.startSession();
       } catch (second) {
         const secondMessage = second instanceof Error ? second.message : String(second);
-        await this.discardSession();
-        throw new Error(`session start failed twice\nfirst failure (session ${firstName}):\n${firstMessage}\nsecond failure (session ${this.client.name}):\n${secondMessage}`);
+        await this.cdp.close().catch(() => undefined);
+        throw new Error(`session start failed twice\nfirst failure (${this.session}):\n${firstMessage}\nsecond failure (${this.session}):\n${secondMessage}`);
       }
     }
-  }
-
-  private async discardSession(): Promise<void> {
-    await this.client.run(['close'], LAUNCH_TIMEOUT_MS).catch(() => undefined);
-    removeSessionFile(this.client.name);
   }
 
   private async startSession(): Promise<void> {
-    const path = fileURLToPath(new URL('./observe-fetch.js', import.meta.url));
-    const launch = ['--init-script', path, 'open', 'about:blank'];
-    let launchError = '';
-    try {
-      await this.client.run(launch, LAUNCH_TIMEOUT_MS);
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      if (!launchNeedsRetry(message)) throw error;
-      launchError = message;
-    }
-    let ready = false;
-    try {
-      await this.waitUntilReady();
-      ready = true;
-    } catch (error) {
-      if (launchError === '') throw error;
-    }
-    if (ready) {
-      await this.client.run(['set', 'media', 'light']);
-      this.started = true;
-      return;
-    }
-    try {
-      await this.client.run(launch, LAUNCH_TIMEOUT_MS);
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      throw new Error(`${message}\n${launchError}`);
-    }
-    try {
-      await this.waitUntilReady();
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      throw new Error(`${message}\n${launchError}`);
-    }
-    await this.client.run(['set', 'media', 'light']);
+    const initScriptPath = fileURLToPath(new URL('./observe-fetch.js', import.meta.url));
+    await this.cdp.open('about:blank', LAUNCH_TIMEOUT_MS, initScriptPath);
+    await this.cdp.setMedia('light', ACTION_TIMEOUT_MS);
     this.started = true;
   }
 
-  private async waitUntilReady(): Promise<void> {
-    const deadline = Date.now() + READY_TIMEOUT_MS;
-    let last = 'no probe';
-    while (Date.now() < deadline) {
-      try {
-        await this.client.run(['get', 'url'], READY_PROBE_TIMEOUT_MS);
-        return;
-      } catch (error) {
-        last = error instanceof Error ? error.message : String(error);
-        const remaining = deadline - Date.now();
-        if (remaining <= 0) break;
-        await delay(Math.min(DAEMON_RETRY_DELAY_MS, remaining));
-      }
-    }
-    throw new Error(`browser session was not ready within ${READY_TIMEOUT_MS}ms\n${last}`);
-  }
-
   async transformDayBook(transform: (book: DayBook) => DayBook): Promise<void> {
-    await this.client.run(['wait', '--fn', 'globalThis.__abDayBook !== undefined']);
-    const data = await this.client.eval('globalThis.__abDayBook');
-    const book = data.result as DayBook;
-    await this.client.run(['network', 'route', '**/api/day-book?**', '--body', JSON.stringify(transform(book))]);
+    await this.cdp.waitForFunction('globalThis.__abDayBook !== undefined', ACTION_TIMEOUT_MS);
+    const book = (await this.cdp.eval('globalThis.__abDayBook', ACTION_TIMEOUT_MS)) as DayBook;
+    await this.cdp.routeNetwork('**/api/day-book?**', { body: JSON.stringify(transform(book)) }, ACTION_TIMEOUT_MS);
   }
 
   async waitForPermissions(): Promise<void> {
-    await this.client.run(['wait', '--fn', PERMISSIONS_PROBE]);
+    await this.cdp.waitForFunction(PERMISSIONS_PROBE, ACTION_TIMEOUT_MS);
   }
 
   async waitUntilAll(probes: string[], description: string): Promise<void> {
     try {
-      await this.client.run(['wait', '--fn', probes.map((probe) => `(${probe})`).join(' && ')]);
+      await this.cdp.waitForFunction(probes.map((probe) => `(${probe})`).join(' && '), ACTION_TIMEOUT_MS);
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error);
       throw new Error(`timed out after ${ACTION_TIMEOUT_MS}ms waiting for ${description}\n${detail}`);
     }
   }
 
+  waitForFunction(expression: string, timeoutMs = ACTION_TIMEOUT_MS): Promise<unknown> {
+    return this.cdp.waitForFunction(expression, timeoutMs);
+  }
+
   async close(): Promise<void> {
-    try {
-      await this.client.run(['close'], LAUNCH_TIMEOUT_MS);
-    } finally {
-      removeSessionFile(this.client.name);
-    }
+    await this.cdp.close();
     this.started = false;
     this.onOrigin = false;
   }
@@ -634,7 +456,7 @@ export class Browser {
     await this.start();
     if (this.onOrigin) await this.persistFetchRules();
     const url = absolute(path, this.baseURL);
-    await this.client.run(['open', url], LAUNCH_TIMEOUT_MS);
+    await this.cdp.open(url, LAUNCH_TIMEOUT_MS);
     this.onOrigin = true;
     await this.applyViewport();
     await this.persistFetchRules();
@@ -642,7 +464,7 @@ export class Browser {
 
   async reload(): Promise<void> {
     if (this.onOrigin) await this.persistFetchRules();
-    await this.client.run(['reload'], LAUNCH_TIMEOUT_MS);
+    await this.cdp.reload(LAUNCH_TIMEOUT_MS);
     this.onOrigin = true;
     await this.applyViewport();
     await this.persistFetchRules();
@@ -675,7 +497,19 @@ export class Browser {
   }
 
   async press(key: string): Promise<void> {
-    await this.run(['press', key]);
+    await this.cdp.press(key, ACTION_TIMEOUT_MS);
+  }
+
+  async keyDown(key: string): Promise<void> {
+    await this.cdp.keyDown(key, ACTION_TIMEOUT_MS);
+  }
+
+  async keyUp(key: string): Promise<void> {
+    await this.cdp.keyUp(key, ACTION_TIMEOUT_MS);
+  }
+
+  async insertText(text: string): Promise<void> {
+    await this.cdp.insertText(text, ACTION_TIMEOUT_MS);
   }
 
   async pressUndo(): Promise<void> {
@@ -686,6 +520,30 @@ export class Browser {
     for (const character of text) {
       await this.press(character === ' ' ? 'Space' : character);
     }
+  }
+
+  async setMedia(scheme: 'dark' | 'light'): Promise<void> {
+    await this.cdp.setMedia(scheme, ACTION_TIMEOUT_MS);
+  }
+
+  async screenshot(path: string, timeoutMs = LAUNCH_TIMEOUT_MS): Promise<string> {
+    return this.cdp.screenshot(path, timeoutMs);
+  }
+
+  pageErrors(): PageErrorEntry[] {
+    return this.cdp.getPageErrors();
+  }
+
+  async routeNetwork(pattern: string, action: { body: string } | { abort: true }): Promise<void> {
+    await this.cdp.routeNetwork(pattern, action, ACTION_TIMEOUT_MS);
+  }
+
+  async unrouteNetwork(): Promise<void> {
+    await this.cdp.unrouteNetwork(ACTION_TIMEOUT_MS);
+  }
+
+  async rawClick(selector: string): Promise<void> {
+    await this.cdp.click(selector, ACTION_TIMEOUT_MS);
   }
 
   async sessionCookie(): Promise<string> {
@@ -716,21 +574,22 @@ export class Browser {
 
   async mouseMove(x: number, y: number, steps = 12): Promise<void> {
     this.assertPointerAllowed('mouseMove');
-    await this.client.run(['mouse', 'move', String(Math.round(x)), String(Math.round(y)), '--steps', String(steps)]);
+    await this.cdp.mouseMove(Math.round(x), Math.round(y), steps, ACTION_TIMEOUT_MS);
   }
 
-  async mouseDown(): Promise<void> {
+  async mouseDown(button: 'left' | 'right' | 'middle' = 'left'): Promise<void> {
     this.assertPointerAllowed('mouseDown');
-    await this.client.run(['mouse', 'down']);
+    await this.cdp.mouseDown(button, ACTION_TIMEOUT_MS);
   }
 
-  async mouseUp(): Promise<void> {
+  async mouseUp(button: 'left' | 'right' | 'middle' = 'left'): Promise<void> {
     this.assertPointerAllowed('mouseUp');
-    await this.client.run(['mouse', 'up']);
+    await this.cdp.mouseUp(button, ACTION_TIMEOUT_MS);
   }
 
-  async setViewport(width: number, height: number): Promise<void> {
+  async setViewport(width: number, height: number, deviceScaleFactor = 1): Promise<void> {
     this.viewport = { width, height };
+    this.deviceScaleFactor = deviceScaleFactor;
     await this.applyViewport();
     if (this.started) await this.waitForViewport();
   }
@@ -751,29 +610,32 @@ export class Browser {
   }
 
   locator(selector: string): Locator {
-    return new Locator(this, [{ kind: 'css', value: selector }], null);
+    return new Locator(this, this.cdp, [{ kind: 'css', value: selector }], null);
   }
 
   getByRole(role: string, options: RoleOptions = {}): Locator {
     const name = options.name === undefined ? null : nameQuery(options.name, options.exact === true);
-    return new Locator(this, [{ kind: 'role', role, name }], null);
+    return new Locator(this, this.cdp, [{ kind: 'role', role, name }], null);
   }
 
   getByLabel(text: string | RegExp, options: { exact?: boolean } = {}): Locator {
-    return new Locator(this, [{ kind: 'label', name: nameQuery(text, options.exact === true) }], null);
+    return new Locator(this, this.cdp, [{ kind: 'label', name: nameQuery(text, options.exact === true) }], null);
   }
 
   getByTestId(testId: string): Locator {
-    return new Locator(this, [{ kind: 'testid', value: testId }], null);
+    return new Locator(this, this.cdp, [{ kind: 'testid', value: testId }], null);
   }
 
   getByText(text: string | RegExp, options: { exact?: boolean } = {}): Locator {
-    return new Locator(this, [{ kind: 'text', name: nameQuery(text, options.exact === true) }], null);
+    return new Locator(this, this.cdp, [{ kind: 'text', name: nameQuery(text, options.exact === true) }], null);
   }
 
   async evaluate<T>(read: () => T): Promise<T> {
-    const data = await this.client.eval(`(() => {\n  const read = ${read.toString()};\n  return read();\n})()`);
-    return data.result as T;
+    const result = await this.cdp.eval(
+      `(() => {\n  const read = ${read.toString()};\n  return read();\n})()`,
+      ACTION_TIMEOUT_MS,
+    );
+    return result as T;
   }
 
   async capture(label: string): Promise<string> {
@@ -787,26 +649,24 @@ export class Browser {
     const path = join(directory, `${this.session}-${slug || 'failure'}.png`);
     const lines: string[] = [];
     try {
-      const shot = await this.client.run(['screenshot', path], LAUNCH_TIMEOUT_MS);
-      lines.push(`screenshot: ${typeof shot.path === 'string' ? shot.path : path}`);
+      const saved = await this.cdp.screenshot(path, LAUNCH_TIMEOUT_MS);
+      lines.push(`screenshot: ${saved}`);
     } catch (error) {
       lines.push(`screenshot failed: ${error instanceof Error ? error.message : String(error)}`);
     }
     try {
-      const logs = await this.client.run(['console']);
-      lines.push(`console: ${JSON.stringify(logs.messages ?? [])}`);
+      lines.push(`console: ${JSON.stringify(this.cdp.getConsoleMessages())}`);
     } catch (error) {
       lines.push(`console failed: ${error instanceof Error ? error.message : String(error)}`);
     }
     try {
-      const pageErrors = await this.client.run(['errors']);
-      lines.push(`page errors: ${JSON.stringify(pageErrors.errors ?? [])}`);
+      lines.push(`page errors: ${JSON.stringify(this.cdp.getPageErrors())}`);
     } catch (error) {
       lines.push(`page errors failed: ${error instanceof Error ? error.message : String(error)}`);
     }
     try {
-      const current = await this.client.run(['get', 'url'], LAUNCH_TIMEOUT_MS);
-      lines.push(`url: ${typeof current.url === 'string' ? current.url : ''}`);
+      const current = await this.cdp.url(LAUNCH_TIMEOUT_MS);
+      lines.push(`url: ${current}`);
     } catch (error) {
       lines.push(`url failed: ${error instanceof Error ? error.message : String(error)}`);
     }
@@ -825,19 +685,12 @@ export class Browser {
     return lines.join('\n');
   }
 
-  async run(args: string[], timeoutMs = ACTION_TIMEOUT_MS, stdin?: string): Promise<Record<string, unknown>> {
-    return this.client.run(args, timeoutMs, stdin);
-  }
-
-  async evalScript(script: string, timeoutMs = ACTION_TIMEOUT_MS): Promise<Record<string, unknown>> {
-    return this.client.eval(script, timeoutMs);
+  async evalScript(script: string, timeoutMs = ACTION_TIMEOUT_MS): Promise<{ result: unknown }> {
+    return { result: await this.cdp.eval(script, timeoutMs) };
   }
 
   private async applyViewport(): Promise<void> {
-    await this.client.run(
-      ['set', 'viewport', String(this.viewport.width), String(this.viewport.height)],
-      LAUNCH_TIMEOUT_MS,
-    );
+    await this.cdp.setViewport(this.viewport.width, this.viewport.height, this.deviceScaleFactor, LAUNCH_TIMEOUT_MS);
   }
 
   private async persistFetchRules(): Promise<void> {
@@ -859,8 +712,7 @@ export class Browser {
   }
 
   private async readSessionCookie(): Promise<string | null> {
-    const data = await this.client.run(['cookies', 'get'], LAUNCH_TIMEOUT_MS);
-    const cookies = Array.isArray(data.cookies) ? (data.cookies as CookieRow[]) : [];
+    const cookies: CookieRow[] = await this.cdp.getCookies(LAUNCH_TIMEOUT_MS);
     const session = cookies.find((cookie) => cookie.name === SESSION_COOKIE && typeof cookie.value === 'string');
     return session?.value || null;
   }
@@ -881,11 +733,13 @@ function absolute(path: string, baseURL: string): string {
 
 export class Locator {
   private readonly browser: Browser;
+  private readonly cdp: CdpSession;
   private readonly steps: Step[];
   private readonly index: number | null;
 
-  constructor(browser: Browser, steps: Step[], index: number | null) {
+  constructor(browser: Browser, cdp: CdpSession, steps: Step[], index: number | null) {
     this.browser = browser;
+    this.cdp = cdp;
     this.steps = steps;
     this.index = index;
   }
@@ -895,11 +749,11 @@ export class Locator {
   }
 
   nth(index: number): Locator {
-    return new Locator(this.browser, this.steps, index);
+    return new Locator(this.browser, this.cdp, this.steps, index);
   }
 
   locator(selector: string): Locator {
-    return new Locator(this.browser, [...this.steps, { kind: 'css', value: selector }], null);
+    return new Locator(this.browser, this.cdp, [...this.steps, { kind: 'css', value: selector }], null);
   }
 
   async allTextContents(): Promise<string[]> {
@@ -917,7 +771,7 @@ export class Locator {
   async center(): Promise<{ x: number; y: number }> {
     await this.waitFor({ state: 'visible' });
     await this.mark();
-    await this.browser.run(['scrollintoview', TARGET]);
+    await this.cdp.scrollIntoView(TARGET, ACTION_TIMEOUT_MS);
     return this.evaluate((element) => {
       const box = element.getBoundingClientRect();
       return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
@@ -929,31 +783,30 @@ export class Locator {
   }
 
   async matches(expression: string): Promise<void> {
-    await this.browser.run(['wait', '--fn', predicate(this.spec(false), expression)]);
+    await this.cdp.waitForFunction(predicate(this.spec(false), expression), ACTION_TIMEOUT_MS);
   }
 
   getByRole(role: string, options: RoleOptions = {}): Locator {
     const name = options.name === undefined ? null : nameQuery(options.name, options.exact === true);
-    return new Locator(this.browser, [...this.steps, { kind: 'role', role, name }], null);
+    return new Locator(this.browser, this.cdp, [...this.steps, { kind: 'role', role, name }], null);
   }
 
   getByLabel(text: string | RegExp, options: { exact?: boolean } = {}): Locator {
-    return new Locator(this.browser, [...this.steps, { kind: 'label', name: nameQuery(text, options.exact === true) }], null);
+    return new Locator(this.browser, this.cdp, [...this.steps, { kind: 'label', name: nameQuery(text, options.exact === true) }], null);
   }
 
   getByTestId(testId: string): Locator {
-    return new Locator(this.browser, [...this.steps, { kind: 'testid', value: testId }], null);
+    return new Locator(this.browser, this.cdp, [...this.steps, { kind: 'testid', value: testId }], null);
   }
 
   getByText(text: string | RegExp, options: { exact?: boolean } = {}): Locator {
-    return new Locator(this.browser, [...this.steps, { kind: 'text', name: nameQuery(text, options.exact === true) }], null);
+    return new Locator(this.browser, this.cdp, [...this.steps, { kind: 'text', name: nameQuery(text, options.exact === true) }], null);
   }
 
   async count(): Promise<number> {
     const selector = testIdSelector(this.steps);
     if (selector !== null && this.index === null) {
-      const data = await this.browser.run(['get', 'count', selector]);
-      return typeof data.count === 'number' ? data.count : 0;
+      return this.cdp.count(selector, ACTION_TIMEOUT_MS);
     }
     const info = await this.read(false);
     if (this.index === null) return info.count;
@@ -963,44 +816,40 @@ export class Locator {
   async text(): Promise<string> {
     await this.waitFor({ state: 'attached' });
     await this.mark();
-    const data = await this.browser.run(['get', 'text', TARGET]);
-    return normalize(typeof data.text === 'string' ? data.text : '');
+    return normalize(await this.cdp.text(TARGET, ACTION_TIMEOUT_MS));
   }
 
   async attribute(name: string): Promise<string | null> {
     await this.waitFor({ state: 'attached' });
     await this.mark();
-    const data = await this.browser.run(['get', 'attr', TARGET, name]);
-    return typeof data.value === 'string' ? data.value : null;
+    return this.cdp.attribute(TARGET, name, ACTION_TIMEOUT_MS);
   }
 
   async value(): Promise<string> {
     await this.waitFor({ state: 'attached' });
     await this.mark();
-    const data = await this.browser.run(['get', 'value', TARGET]);
-    return typeof data.value === 'string' ? data.value : '';
+    return this.cdp.value(TARGET, ACTION_TIMEOUT_MS);
   }
 
   async visible(): Promise<boolean> {
     await this.waitFor({ state: 'visible' });
     await this.mark();
-    const data = await this.browser.run(['is', 'visible', TARGET]);
-    return data.visible === true;
+    return this.cdp.isVisible(TARGET, ACTION_TIMEOUT_MS);
   }
 
   async click(options: ClickOptions = {}): Promise<void> {
     this.browser.assertPointerAllowed('click');
     await this.waitFor({ state: 'visible' });
     await this.mark();
-    await this.browser.run(['scrollintoview', TARGET]);
+    await this.cdp.scrollIntoView(TARGET, ACTION_TIMEOUT_MS);
     const button = options.button ?? 'left';
     const modifiers = options.modifiers ?? [];
     if (modifiers.length === 0) {
       const point = await this.elementCenter();
       const name = button === 'right' ? 'right' : button === 'middle' ? 'middle' : 'left';
-      await this.browser.run(['mouse', 'move', String(Math.round(point.x)), String(Math.round(point.y))]);
-      await this.browser.run(['mouse', 'down', name]);
-      await this.browser.run(['mouse', 'up', name]);
+      await this.cdp.mouseMove(Math.round(point.x), Math.round(point.y), 1, ACTION_TIMEOUT_MS);
+      await this.cdp.mouseDown(name, ACTION_TIMEOUT_MS);
+      await this.cdp.mouseUp(name, ACTION_TIMEOUT_MS);
       if (button !== 'right') return;
     }
     const flags = modifierFlags(modifiers);
@@ -1037,13 +886,13 @@ export class Locator {
     this.browser.assertPointerAllowed('focus');
     await this.waitFor({ state: 'attached' });
     await this.mark();
-    await this.browser.run(['focus', TARGET]);
+    await this.cdp.focus(TARGET, ACTION_TIMEOUT_MS);
   }
 
   async hover(): Promise<void> {
     this.browser.assertPointerAllowed('hover');
     const point = await this.center();
-    await this.browser.run(['mouse', 'move', String(Math.round(point.x)), String(Math.round(point.y))]);
+    await this.cdp.mouseMove(Math.round(point.x), Math.round(point.y), 1, ACTION_TIMEOUT_MS);
   }
 
   async dragTo(target: Locator): Promise<void> {
@@ -1059,7 +908,7 @@ export class Locator {
     })()`);
     await target.mark();
     try {
-      await this.browser.run(['drag', '[data-ab-source="1"]', TARGET]);
+      await this.cdp.drag('[data-ab-source="1"]', TARGET, ACTION_TIMEOUT_MS);
     } finally {
       await this.browser.evalScript(`(() => {
         document.querySelectorAll('[data-ab-source]').forEach((element) => element.removeAttribute('data-ab-source'));
@@ -1079,24 +928,24 @@ export class Locator {
     this.browser.assertPointerAllowed('fill');
     await this.waitFor({ state: 'visible' });
     await this.mark();
-    await this.browser.run(['scrollintoview', TARGET]);
-    await this.browser.run(['fill', TARGET, text]);
+    await this.cdp.scrollIntoView(TARGET, ACTION_TIMEOUT_MS);
+    await this.cdp.fill(TARGET, text, ACTION_TIMEOUT_MS);
   }
 
   async type(text: string): Promise<void> {
     this.browser.assertPointerAllowed('type');
     await this.waitFor({ state: 'visible' });
     await this.mark();
-    await this.browser.run(['scrollintoview', TARGET]);
-    await this.browser.run(['type', TARGET, text]);
+    await this.cdp.scrollIntoView(TARGET, ACTION_TIMEOUT_MS);
+    await this.cdp.type(TARGET, text, ACTION_TIMEOUT_MS);
   }
 
   async press(key: string): Promise<void> {
     this.browser.assertPointerAllowed('press');
     await this.waitFor({ state: 'attached' });
     await this.mark();
-    await this.browser.run(['focus', TARGET]);
-    await this.browser.run(['press', key]);
+    await this.cdp.focus(TARGET, ACTION_TIMEOUT_MS);
+    await this.cdp.press(key, ACTION_TIMEOUT_MS);
   }
 
   async evaluate<T>(read: (element: BrowserElement) => T): Promise<T> {
@@ -1123,7 +972,7 @@ export class Locator {
       expression = this.index === null ? 'result.count >= 1' : `result.count > ${this.index}`;
     }
     try {
-      await this.browser.run(['wait', '--fn', predicate(spec, expression)], timeout);
+      await this.cdp.waitForFunction(predicate(spec, expression), timeout);
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error);
       throw new Error(`timed out after ${timeout}ms waiting for ${this.describe()} (${expression})\n${detail}`);

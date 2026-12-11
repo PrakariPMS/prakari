@@ -1,16 +1,19 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use chrono::{Datelike, NaiveDate, NaiveDateTime};
-use rusqlite::{OptionalExtension, params};
+use chrono::{Datelike, NaiveDate};
+use rusqlite::OptionalExtension;
 
 use crate::availability::{self, AvailabilityColumn, Segment};
 use crate::commands::Reader;
-use crate::dates::{self, SqlDate, SqlInstant, date_text, parse_date};
+use crate::dates::{self, SqlInstant, date_text, parse_date};
 use crate::db::Db;
 use crate::local_time;
 use crate::patients;
 use crate::permissions::Permission;
 use crate::visit_state::AppointmentStatus;
+
+use super::availability_window::{AvailabilityQuery, load_resource_availability};
+use super::common::{group_by_filter, scoped_offices};
 
 use super::model::{
     AppliedFilter, Cell, Column, ColumnKind, DefaultPeriod, Definition, Filter, GroupByOption,
@@ -393,73 +396,6 @@ fn format_hours(minutes: i64) -> String {
     format!("{}.{:02}", hundredths / 100, hundredths % 100)
 }
 
-fn subtract_one_blockout(segments: Vec<Segment>, block: &Segment) -> Vec<Segment> {
-    if block.ends_at <= block.starts_at {
-        return segments;
-    }
-    let mut out = Vec::with_capacity(segments.len());
-    for seg in segments {
-        if seg.ends_at <= seg.starts_at {
-            continue;
-        }
-        if block.ends_at <= seg.starts_at || block.starts_at >= seg.ends_at {
-            out.push(seg);
-            continue;
-        }
-        if seg.starts_at < block.starts_at {
-            out.push(Segment {
-                starts_at: seg.starts_at,
-                ends_at: block.starts_at,
-            });
-        }
-        if block.ends_at < seg.ends_at {
-            out.push(Segment {
-                starts_at: block.ends_at,
-                ends_at: seg.ends_at,
-            });
-        }
-    }
-    out
-}
-
-fn subtract_intervals(available: &[Segment], blocked: &[Segment]) -> Vec<Segment> {
-    let mut remaining = available.to_vec();
-    for block in blocked {
-        remaining = subtract_one_blockout(remaining, block);
-    }
-    remaining.sort_by_key(|seg| (seg.starts_at, seg.ends_at));
-    remaining
-}
-
-fn merged_minutes(intervals: &[Segment]) -> i64 {
-    let mut total = 0;
-    let mut current: Option<(NaiveDateTime, NaiveDateTime)> = None;
-    for segment in intervals {
-        if segment.ends_at <= segment.starts_at {
-            continue;
-        }
-        match current {
-            Some((start, end)) if segment.starts_at <= end => {
-                current = Some((start, end.max(segment.ends_at)));
-            }
-            Some((start, end)) => {
-                total += (end - start).num_minutes();
-                current = Some((segment.starts_at, segment.ends_at));
-            }
-            None => current = Some((segment.starts_at, segment.ends_at)),
-        }
-    }
-    if let Some((start, end)) = current {
-        total += (end - start).num_minutes();
-    }
-    total
-}
-
-fn merge_and_sum_minutes(mut segments: Vec<Segment>) -> i64 {
-    segments.sort_by_key(|seg| (seg.starts_at, seg.ends_at));
-    merged_minutes(&segments)
-}
-
 fn provider_exists(db: &Db, id: &str) -> rusqlite::Result<bool> {
     db.conn().query_row(
         "SELECT EXISTS (SELECT 1 FROM provider WHERE id = ?1)",
@@ -495,130 +431,6 @@ fn load_offices(db: &Db, practice_id: &str) -> rusqlite::Result<BTreeMap<String,
         .collect()
 }
 
-fn active_providers_on(db: &Db, office_id: &str, on: NaiveDate) -> rusqlite::Result<Vec<String>> {
-    let mut stmt = db.conn().prepare_cached(
-        "SELECT DISTINCT provider.id \
-         FROM provider \
-         JOIN provider_office ON provider_office.provider_id = provider.id \
-         JOIN office ON office.id = provider_office.office_id \
-         WHERE provider_office.office_id = ?1 \
-           AND provider.practice_id = office.practice_id \
-           AND provider_office.effective_from <= ?2 \
-           AND (provider_office.effective_to IS NULL OR ?2 < provider_office.effective_to) \
-           AND (provider.terminated_on IS NULL OR provider.terminated_on >= ?2) \
-         ORDER BY provider.id",
-    )?;
-    stmt.query_map(params![office_id, SqlDate(on)], |row| row.get(0))?
-        .collect()
-}
-
-fn provider_blockouts(
-    db: &Db,
-    office_id: &str,
-    provider_id: &str,
-    window_start: NaiveDateTime,
-    window_end: NaiveDateTime,
-) -> rusqlite::Result<Vec<Segment>> {
-    let mut stmt = db.conn().prepare_cached(
-        "SELECT starts_at, ends_at \
-         FROM resource_reservation \
-         WHERE appointment_id IS NULL \
-           AND released_at IS NULL \
-           AND office_id = ?1 \
-           AND provider_id = ?2 \
-           AND ends_at > ?3 \
-           AND starts_at < ?4 \
-         ORDER BY starts_at, ends_at",
-    )?;
-    stmt.query_map(
-        params![
-            office_id,
-            provider_id,
-            SqlInstant(window_start),
-            SqlInstant(window_end),
-        ],
-        |row| {
-            Ok(Segment {
-                starts_at: row.get::<_, SqlInstant>(0)?.0,
-                ends_at: row.get::<_, SqlInstant>(1)?.0,
-            })
-        },
-    )?
-    .collect()
-}
-
-fn provider_available_day_minutes(
-    db: &Db,
-    office_id: &str,
-    provider_id: &str,
-    day: NaiveDate,
-) -> Result<i64, ReportError> {
-    let intervals = availability::available_intervals(
-        db,
-        AvailabilityColumn::Provider,
-        provider_id,
-        office_id,
-        day,
-    )?;
-    let (Some(window_start), Some(window_end)) = (
-        intervals.iter().map(|seg| seg.starts_at).min(),
-        intervals.iter().map(|seg| seg.ends_at).max(),
-    ) else {
-        return Ok(0);
-    };
-    let blocked = provider_blockouts(db, office_id, provider_id, window_start, window_end)?;
-    let net = subtract_intervals(&intervals, &blocked);
-    Ok(merged_minutes(&net))
-}
-
-fn load_office_day_availability(
-    db: &Db,
-    office_id: &str,
-    provider_filter: Option<&str>,
-    day: NaiveDate,
-    out: &mut Vec<AvailDay>,
-) -> Result<(), ReportError> {
-    if !availability::office_open_on(db, office_id, day)? {
-        return Ok(());
-    }
-    for provider_id in active_providers_on(db, office_id, day)? {
-        if provider_filter.is_some_and(|wanted| wanted != provider_id) {
-            continue;
-        }
-        let minutes = provider_available_day_minutes(db, office_id, &provider_id, day)?;
-        if minutes > 0 {
-            out.push(AvailDay {
-                office_id: office_id.to_string(),
-                provider_id,
-                day,
-                minutes,
-            });
-        }
-    }
-    Ok(())
-}
-
-fn load_office_availability(
-    db: &Db,
-    office_id: &str,
-    provider_filter: Option<&str>,
-    period: &Period,
-    out: &mut Vec<AvailDay>,
-) -> Result<(), ReportError> {
-    let mut day = period.from;
-    loop {
-        load_office_day_availability(db, office_id, provider_filter, day, out)?;
-        if day >= period.to {
-            break;
-        }
-        let Some(next) = day.succ_opt() else {
-            break;
-        };
-        day = next;
-    }
-    Ok(())
-}
-
 fn load_availability(
     db: &Db,
     held: &BTreeSet<String>,
@@ -626,12 +438,29 @@ fn load_availability(
     provider_filter: Option<&str>,
     period: &Period,
 ) -> Result<Vec<AvailDay>, ReportError> {
+    let offices = scoped_offices(held, office_filter);
+    let available = load_resource_availability(
+        db,
+        &AvailabilityQuery {
+            offices: &offices,
+            period,
+            column: AvailabilityColumn::Provider,
+            provider_role: None,
+            provider_filter,
+            weekday_filter: None,
+        },
+    )?;
     let mut days = Vec::new();
-    for office_id in held {
-        if office_filter.is_some_and(|wanted| wanted != office_id.as_str()) {
-            continue;
+    for ((office_id, provider_id, day), segments) in available.by_day {
+        let minutes = availability::merged_minutes(&segments);
+        if minutes > 0 {
+            days.push(AvailDay {
+                office_id,
+                provider_id,
+                day,
+                minutes,
+            });
         }
-        load_office_availability(db, office_id, provider_filter, period, &mut days)?;
     }
     Ok(days)
 }
@@ -845,7 +674,7 @@ fn accumulate_reservations(
     }
 
     for ((gkey, _), segments) in segments_by_bucket {
-        let mins = merge_and_sum_minutes(segments);
+        let mins = availability::merged_minutes(&segments);
         let entry = groups.entry(gkey).or_default();
         entry.occupied_minutes += mins;
         totals.occupied_minutes += mins;
@@ -945,75 +774,65 @@ fn label_cells_and_sort(
     }
 }
 
-fn column(key: &str, label: &str, kind: ColumnKind, basis: Option<&str>, phi: bool) -> Column {
-    Column {
-        key: key.to_string(),
-        label: label.to_string(),
-        kind,
-        basis: basis.map(str::to_string),
-        phi,
-    }
-}
-
 fn metric_columns() -> [Column; 9] {
     [
-        column(
+        Column::new(
             "available_hours",
             "Available hours",
             ColumnKind::Text,
             Some(AVAILABLE_HOURS_BASIS),
             false,
         ),
-        column(
+        Column::new(
             "occupied_hours",
             "Occupied hours",
             ColumnKind::Text,
             Some(OCCUPIED_HOURS_BASIS),
             false,
         ),
-        column(
+        Column::new(
             "completed_visits",
             "Completed visits",
             ColumnKind::Count,
             Some(COMPLETED_VISITS_BASIS),
             false,
         ),
-        column(
+        Column::new(
             "gross_production",
             "Gross production",
             ColumnKind::Money,
             Some(GROSS_BASIS),
             false,
         ),
-        column(
+        Column::new(
             "net_production",
             "Net production",
             ColumnKind::Money,
             Some(NET_BASIS),
             false,
         ),
-        column(
+        Column::new(
             "net_per_available_hour",
             "Net prod / avail hr",
             ColumnKind::Money,
             Some(NET_PER_AVAIL_HR_BASIS),
             false,
         ),
-        column(
+        Column::new(
             "net_per_occupied_hour",
             "Net prod / occupied hr",
             ColumnKind::Money,
             Some(NET_PER_OCCUPIED_HR_BASIS),
             false,
         ),
-        column(
+        Column::new(
             "net_per_visit",
             "Net prod / visit",
             ColumnKind::Money,
             Some(NET_PER_VISIT_BASIS),
             false,
         ),
-        column(
+        Column::new(
             "net_per_clinical_day",
             "Net prod / clinical day",
             ColumnKind::Money,
@@ -1027,25 +846,25 @@ fn summary_columns_and_totals_prefix(grouping: Grouping) -> (Vec<Column>, Vec<Ce
     match grouping {
         Grouping::Provider => (
             vec![
-                column("provider", "Provider", ColumnKind::Text, None, false),
-                column("role", "Role", ColumnKind::Text, None, false),
+                Column::new("provider", "Provider", ColumnKind::Text, None, false),
+                Column::new("role", "Role", ColumnKind::Text, None, false),
             ],
             vec![Cell::Empty, Cell::Empty],
         ),
         Grouping::Role => (
-            vec![column("role", "Role", ColumnKind::Text, None, false)],
+            vec![Column::new("role", "Role", ColumnKind::Text, None, false)],
             vec![Cell::Text("Practice Total".to_string())],
         ),
         Grouping::OfficeProvider => (
             vec![
-                column("office", "Location", ColumnKind::Text, None, false),
-                column("provider", "Provider", ColumnKind::Text, None, false),
-                column("role", "Role", ColumnKind::Text, None, false),
+                Column::new("office", "Location", ColumnKind::Text, None, false),
+                Column::new("provider", "Provider", ColumnKind::Text, None, false),
+                Column::new("role", "Role", ColumnKind::Text, None, false),
             ],
             vec![Cell::Empty, Cell::Empty, Cell::Empty],
         ),
         Grouping::Month => (
-            vec![column("month", "Month", ColumnKind::Text, None, false)],
+            vec![Column::new("month", "Month", ColumnKind::Text, None, false)],
             vec![Cell::Empty],
         ),
     }
@@ -1104,17 +923,7 @@ fn applied_filters(
 ) -> Vec<AppliedFilter> {
     let mut filters = Vec::new();
     if let Some(value) = request.group_by.as_deref() {
-        let label = DEF
-            .group_by
-            .iter()
-            .find(|option| option.value == value)
-            .map(|option| option.label.to_string())
-            .unwrap_or_else(|| format!("By {value}"));
-        filters.push(AppliedFilter {
-            name: Filter::GroupBy.name().to_string(),
-            value: value.to_string(),
-            label,
-        });
+        filters.push(group_by_filter(&DEF, value));
     }
     if let Some(provider_id) = request.provider_id.as_deref() {
         let label = providers
@@ -1378,20 +1187,20 @@ fn drill_visit_items(
 
 fn drill_columns() -> Vec<Column> {
     vec![
-        column("date", "Date", ColumnKind::Date, None, false),
-        column("patient", "Patient", ColumnKind::Text, None, true),
-        column("office", "Location", ColumnKind::Text, None, false),
-        column("provider", "Provider", ColumnKind::Text, None, false),
-        column("kind", "Kind", ColumnKind::Text, None, false),
-        column("code", "Code", ColumnKind::Text, None, false),
-        column(
+        Column::new("date", "Date", ColumnKind::Date, None, false),
+        Column::new("patient", "Patient", ColumnKind::Text, None, true),
+        Column::new("office", "Location", ColumnKind::Text, None, false),
+        Column::new("provider", "Provider", ColumnKind::Text, None, false),
+        Column::new("kind", "Kind", ColumnKind::Text, None, false),
+        Column::new("code", "Code", ColumnKind::Text, None, false),
+        Column::new(
             "gross_production",
             "Gross production",
             ColumnKind::Money,
             Some(GROSS_BASIS),
             false,
         ),
-        column(
+        Column::new(
             "net_production",
             "Net production",
             ColumnKind::Money,

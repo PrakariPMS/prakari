@@ -13,8 +13,9 @@ use crate::local_time;
 use crate::permissions::Permission;
 use crate::receipts::{self, ACCOUNTS_RECEIVABLE, OpenReceivable};
 
-use super::ar_aging::{self, in_scope};
+use super::ar_aging;
 use super::close_history::{self, CoveringClose};
+use super::common::office_in_scope;
 use super::model::{
     AppliedFilter, Cell, Column, ColumnKind, DefaultPeriod, Definition, Filter, GroupByOption,
     Period, Report, ReportDef, ReportError, ReportGroup, ReportRequest, Row,
@@ -120,7 +121,7 @@ fn claim_events_in_period(
         let Some(&(fee_cents, ref claim_office_id)) = claims.get(&claim_id) else {
             continue;
         };
-        if !in_scope(claim_office_id, held, office_id) {
+        if !office_in_scope(claim_office_id, held, office_id) {
             continue;
         }
         let Some(instant) = parse_instant(&recorded_at) else {
@@ -178,7 +179,7 @@ fn claims_paid_in_period(
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let scoped: Vec<(String, i64)> = rows
         .into_iter()
-        .filter(|(_, line_office_id, _)| in_scope(line_office_id, held, office_id))
+        .filter(|(_, line_office_id, _)| office_in_scope(line_office_id, held, office_id))
         .map(|(claim_id, _, credit_cents)| (claim_id, credit_cents))
         .collect();
     let claim_ids: BTreeSet<String> = scoped.iter().map(|(id, _)| id.clone()).collect();
@@ -246,7 +247,7 @@ fn claims_outstanding(
         submitted_at,
     ) in rows
     {
-        if !in_scope(&claim_office_id, held, office_id)
+        if !office_in_scope(&claim_office_id, held, office_id)
             || !claim_awaits_settlement(
                 &status,
                 follows_claim_id.as_deref(),
@@ -272,7 +273,7 @@ fn claims_outstanding(
     let outstanding_ids: BTreeSet<String> = ids.into_iter().collect();
     let amount_cents = receivables
         .iter()
-        .filter(|item| in_scope(&item.office_id, held, office_id))
+        .filter(|item| office_in_scope(&item.office_id, held, office_id))
         .filter(|item| {
             item.claim_id
                 .as_deref()

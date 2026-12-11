@@ -13,9 +13,10 @@ use crate::outreach::{self, ContactOutcome, LastContact, OutreachStop};
 use crate::patients::display_name;
 use crate::permissions::Permission;
 
+use super::common::office_in_scope;
 use super::model::{
-    AppliedFilter, Cell, Column, ColumnKind, DefaultPeriod, Definition, Filter, GroupByOption,
-    Report, ReportDef, ReportError, ReportGroup, ReportRequest, Row,
+    AppliedFilter, Cell, Column, DefaultPeriod, Definition, Filter, GroupByOption, Report,
+    ReportDef, ReportError, ReportGroup, ReportRequest, Row,
 };
 use super::reactivation::latest_completed;
 use super::recall_effectiveness;
@@ -75,21 +76,21 @@ impl View {
     fn columns(self) -> Vec<Column> {
         match self {
             View::Contacted => vec![
-                column("patient", "Patient", ColumnKind::Text, true),
-                column("due", "Due", ColumnKind::Date, false),
-                column("last_contact", "Last contact", ColumnKind::Date, false),
-                column("outcome", "Outcome", ColumnKind::Text, false),
+                Column::phi_text("patient", "Patient"),
+                Column::date("due", "Due"),
+                Column::date("last_contact", "Last contact"),
+                Column::text("outcome", "Outcome"),
             ],
             View::Stopped => vec![
-                column("patient", "Patient", ColumnKind::Text, true),
-                column("reason", "Reason", ColumnKind::Text, false),
-                column("stopped", "Stopped", ColumnKind::Date, false),
-                column("last_visit", "Last visit", ColumnKind::Date, false),
+                Column::phi_text("patient", "Patient"),
+                Column::text("reason", "Reason"),
+                Column::date("stopped", "Stopped"),
+                Column::date("last_visit", "Last visit"),
             ],
             View::Campaign => vec![
-                column("patient", "Patient", ColumnKind::Text, true),
-                column("due", "Due", ColumnKind::Date, false),
-                column("preference", "Preference", ColumnKind::Text, false),
+                Column::phi_text("patient", "Patient"),
+                Column::date("due", "Due"),
+                Column::text("preference", "Preference"),
             ],
         }
     }
@@ -137,16 +138,6 @@ impl View {
     }
 }
 
-fn column(key: &str, label: &str, kind: ColumnKind, phi: bool) -> Column {
-    Column {
-        key: key.to_string(),
-        label: label.to_string(),
-        kind,
-        basis: None,
-        phi,
-    }
-}
-
 pub(super) fn outcome_label(outcome: ContactOutcome) -> &'static str {
     match outcome {
         ContactOutcome::WillCall => "Will call",
@@ -179,11 +170,7 @@ fn at_office(
             |row| row.get(0),
         )
         .optional()?;
-    Ok(home.is_some_and(|home| in_scope(&home, held, office_id)))
-}
-
-pub(super) fn in_scope(home: &str, held: &BTreeSet<String>, office_id: Option<&str>) -> bool {
-    held.contains(home) && office_id.is_none_or(|office_id| home == office_id)
+    Ok(home.is_some_and(|home| office_in_scope(&home, held, office_id)))
 }
 
 fn contacted_rows(
@@ -265,7 +252,7 @@ fn stopped_patients(
     let mut stopped = Vec::new();
     for (patient_id, patient, _) in stop_candidates(db)?
         .into_iter()
-        .filter(|(_, _, home)| in_scope(home, held, office_id))
+        .filter(|(_, _, home)| office_in_scope(home, held, office_id))
     {
         let Some(stop) = outreach::stop_of(db, &patient_id)? else {
             continue;

@@ -1,48 +1,26 @@
 use alloc::vec::Vec;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum EntryState {
-    Standing,
-    Reversed,
-    Reversal,
+closed_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum EntryState {
+        Standing => Self::STANDING_NAME,
+        Reversed => Self::REVERSED_NAME,
+        Reversal => Self::REVERSAL_NAME,
+    }
 }
 
 impl EntryState {
     pub const STANDING_NAME: &str = "standing";
     pub const REVERSED_NAME: &str = "reversed";
     pub const REVERSAL_NAME: &str = "reversal";
-    pub const ALL: [EntryState; 3] = [
-        EntryState::Standing,
-        EntryState::Reversed,
-        EntryState::Reversal,
-    ];
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            EntryState::Standing => Self::STANDING_NAME,
-            EntryState::Reversed => Self::REVERSED_NAME,
-            EntryState::Reversal => Self::REVERSAL_NAME,
-        }
-    }
-
-    pub fn parse(text: &str) -> Option<Self> {
-        match text {
-            Self::STANDING_NAME => Some(Self::Standing),
-            Self::REVERSED_NAME => Some(Self::Reversed),
-            Self::REVERSAL_NAME => Some(Self::Reversal),
-            _ => None,
-        }
-    }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum EntryEvent {
-    Post,
-    Reverse,
-}
-
-impl EntryEvent {
-    pub const ALL: [EntryEvent; 2] = [EntryEvent::Post, EntryEvent::Reverse];
+closed_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum EntryEvent {
+        Post,
+        Reverse,
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,26 +28,15 @@ pub struct EntryCtx {
     pub reverses: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum EntryRefusal {
-    NotPosted,
-    AlreadyPosted,
-    AlreadyReversed,
-    ReversalIsTerminal,
-}
-
-impl core::fmt::Display for EntryRefusal {
-    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        formatter.write_str(match self {
-            Self::NotPosted => "entry not posted",
-            Self::AlreadyPosted => "entry already posted",
-            Self::AlreadyReversed => "entry already reversed",
-            Self::ReversalIsTerminal => "a reversal cannot be reversed",
-        })
+closed_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum EntryRefusal: error {
+        NotPosted => "entry not posted",
+        AlreadyPosted => "entry already posted",
+        AlreadyReversed => "entry already reversed",
+        ReversalIsTerminal => "a reversal cannot be reversed",
     }
 }
-
-impl core::error::Error for EntryRefusal {}
 
 pub fn transition(
     state: Option<EntryState>,

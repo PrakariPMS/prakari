@@ -5,13 +5,13 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use api::app::{AppState, Mode, router};
 use api::store::Store;
 use axum::Router;
-use axum::body::{Body, to_bytes};
-use axum::http::{HeaderMap, Method, Request, StatusCode, header};
+use axum::http::{StatusCode, header};
 use chrono::DateTime;
 use prakari::db::{Clock, Db};
 use prakari::demo;
 use serde_json::{Value, json};
-use tower::ServiceExt;
+
+use crate::common::{Reply, send_get, send_post_json, sign_in};
 
 const PNG_BYTES: &[u8] = &[
     0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, b'I', b'H', b'D', b'R',
@@ -53,22 +53,6 @@ impl ShareDir {
 impl Drop for ShareDir {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.root);
-    }
-}
-
-struct Reply {
-    status: StatusCode,
-    headers: HeaderMap,
-    bytes: Vec<u8>,
-}
-
-impl Reply {
-    fn json(&self) -> Value {
-        serde_json::from_slice(&self.bytes).unwrap()
-    }
-
-    fn header(&self, name: header::HeaderName) -> Option<&str> {
-        self.headers.get(name).and_then(|value| value.to_str().ok())
     }
 }
 
@@ -144,67 +128,12 @@ impl Harness {
     }
 
     async fn get(&self, path: &str, cookie: &str) -> Reply {
-        send(
-            &self.app,
-            Request::builder()
-                .method(Method::GET)
-                .uri(path)
-                .header(header::COOKIE, cookie)
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
+        send_get(&self.app, path, Some(cookie)).await
     }
 
     async fn post(&self, path: &str, cookie: &str, body: Value) -> Reply {
-        send(
-            &self.app,
-            Request::builder()
-                .method(Method::POST)
-                .uri(path)
-                .header(header::COOKIE, cookie)
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(body.to_string()))
-                .unwrap(),
-        )
-        .await
+        send_post_json(&self.app, path, Some(cookie), body).await
     }
-}
-
-async fn send(app: &Router, request: Request<Body>) -> Reply {
-    let response = app.clone().oneshot(request).await.unwrap();
-    let status = response.status();
-    let headers = response.headers().clone();
-    let bytes = to_bytes(response.into_body(), usize::MAX)
-        .await
-        .unwrap()
-        .to_vec();
-    Reply {
-        status,
-        headers,
-        bytes,
-    }
-}
-
-async fn sign_in(app: &Router, user_id: &str) -> String {
-    let reply = send(
-        app,
-        Request::builder()
-            .method(Method::POST)
-            .uri("/api/session")
-            .header(header::CONTENT_TYPE, "application/json")
-            .body(Body::from(json!({ "user_id": user_id }).to_string()))
-            .unwrap(),
-    )
-    .await;
-    assert_eq!(reply.status, StatusCode::OK);
-    reply
-        .header(header::SET_COOKIE)
-        .unwrap()
-        .split(';')
-        .next()
-        .unwrap()
-        .to_string()
 }
 
 #[tokio::test]
@@ -317,7 +246,7 @@ async fn front_desk_scans_new_card_verifies_future_plan_and_downloads_card_with_
     );
     let file = h.get(&file_path, &h.cookie_owner).await;
     assert_eq!(file.status, StatusCode::OK);
-    assert_eq!(file.bytes, PNG_BYTES);
+    assert_eq!(file.body, PNG_BYTES);
     assert_eq!(file.header(header::CONTENT_TYPE), Some("image/png"));
     assert_eq!(file.header(header::X_CONTENT_TYPE_OPTIONS), Some("nosniff"));
     assert_eq!(
@@ -349,7 +278,7 @@ async fn front_desk_scans_new_card_verifies_future_plan_and_downloads_card_with_
         .await;
     assert_eq!(foreign.status, StatusCode::NOT_FOUND);
     assert_eq!(missing.status, StatusCode::NOT_FOUND);
-    assert_eq!(foreign.bytes, missing.bytes);
+    assert_eq!(foreign.body, missing.body);
     assert_eq!(
         foreign.header(header::X_CONTENT_TYPE_OPTIONS),
         Some("nosniff")

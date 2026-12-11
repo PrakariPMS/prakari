@@ -244,7 +244,6 @@ pub const PERMISSION_MAP: &[(&str, Permission)] = &[
     ("merge_patients", Permission::PatientMerge),
     ("set_responsible_party", Permission::PatientEdit),
     ("set_person_details", Permission::PatientEdit),
-    ("set_person_sex", Permission::PatientEdit),
     ("record_person_deceased", Permission::PatientEdit),
     ("add_contact_point", Permission::PatientEdit),
     ("end_contact_point", Permission::PatientEdit),

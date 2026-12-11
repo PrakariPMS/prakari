@@ -128,11 +128,7 @@ pub enum IntegrationError {
     Database(rusqlite::Error),
 }
 
-impl From<rusqlite::Error> for IntegrationError {
-    fn from(failure: rusqlite::Error) -> Self {
-        Self::Database(failure)
-    }
-}
+crate::commands::command_error_impl!(IntegrationError => Integration);
 
 impl From<IntegrationRefusal> for IntegrationError {
     fn from(failure: IntegrationRefusal) -> Self {
@@ -143,15 +139,6 @@ impl From<IntegrationRefusal> for IntegrationError {
 impl From<SyncRecordRefusal> for IntegrationError {
     fn from(failure: SyncRecordRefusal) -> Self {
         Self::RecordLifecycle(failure)
-    }
-}
-
-impl From<IntegrationError> for CommandError {
-    fn from(failure: IntegrationError) -> Self {
-        match failure {
-            IntegrationError::Database(failure) => CommandError::Database(failure),
-            other => CommandError::Integration(other),
-        }
     }
 }
 

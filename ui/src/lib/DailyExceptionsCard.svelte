@@ -20,6 +20,7 @@
     visibleCategoriesFor,
     type ThresholdDrafts,
   } from './menu/exceptions';
+  import OverlayCard from './OverlayCard.svelte';
   import { displayName } from './time';
 
   type Props = {
@@ -96,57 +97,54 @@
   }
 </script>
 
-<div
-  class="layer"
-  data-testid="daily-exceptions-card"
-  data-phase={card.phase}
-  role="dialog"
-  aria-label="Daily exceptions"
+<OverlayCard
+  testid="daily-exceptions-card"
+  ariaLabel="Daily exceptions"
+  width="1080px"
+  layerPadding="6vh 16px 16px"
+  panelMaxHeight="calc(100vh - 10vh - 16px)"
+  phase={card.phase}
+  {onclose}
 >
-  <button class="scrim" type="button" aria-label="Close" onclick={onclose}></button>
-  <div class="panel">
-    <div class="head">
-      <div>
-        <h2>Daily exceptions · {officeName}</h2>
-        <p class="muted" data-testid="exceptions-summary">
-          {#if card.feed !== null}
-            <span data-testid="exceptions-count-urgent">{card.feed.urgent_count}</span> urgent ·
-            <span data-testid="exceptions-count-important">{card.feed.important_count}</span> important ·
-            <span data-testid="exceptions-count-fyi">{card.feed.fyi_count}</span> FYI
-          {:else if card.phase === 'loading'}
-            Loading daily exceptions…
-          {:else}
-            Threshold configuration
-          {/if}
-        </p>
-      </div>
-      <div class="head-actions">
-        {#if card.feed !== null}
-          <button
-            type="button"
-            class="action"
-            data-testid="exceptions-refresh"
-            disabled={busy}
-            onclick={onrefresh}
-          >
-            Refresh <kbd>r</kbd>
-          </button>
-        {/if}
-        {#if canEditThresholds}
-          <button
-            type="button"
-            class="action"
-            class:primary={card.settingsOpen}
-            data-testid="exceptions-thresholds-toggle"
-            disabled={busy}
-            onclick={ontogglesettings}
-          >
-            Thresholds <kbd>t</kbd>
-          </button>
-        {/if}
-        <button class="close" type="button" aria-label="Close" onclick={onclose}>×</button>
-      </div>
-    </div>
+  {#snippet heading()}
+    <h2>Daily exceptions · {officeName}</h2>
+    <p class="muted" data-testid="exceptions-summary">
+      {#if card.feed !== null}
+        <span data-testid="exceptions-count-urgent">{card.feed.urgent_count}</span> urgent ·
+        <span data-testid="exceptions-count-important">{card.feed.important_count}</span> important ·
+        <span data-testid="exceptions-count-fyi">{card.feed.fyi_count}</span> FYI
+      {:else if card.phase === 'loading'}
+        Loading daily exceptions…
+      {:else}
+        Threshold configuration
+      {/if}
+    </p>
+  {/snippet}
+  {#snippet headerActions()}
+    {#if card.feed !== null}
+      <button
+        type="button"
+        class="action"
+        data-testid="exceptions-refresh"
+        disabled={busy}
+        onclick={onrefresh}
+      >
+        Refresh <kbd>r</kbd>
+      </button>
+    {/if}
+    {#if canEditThresholds}
+      <button
+        type="button"
+        class="action"
+        class:primary={card.settingsOpen}
+        data-testid="exceptions-thresholds-toggle"
+        disabled={busy}
+        onclick={ontogglesettings}
+      >
+        Thresholds <kbd>t</kbd>
+      </button>
+    {/if}
+  {/snippet}
 
     {#if card.error !== null}
       <p class="error" role="alert" data-testid="exceptions-error">{card.error}</p>
@@ -371,78 +369,13 @@
         · <kbd>Esc</kbd> Close
       </p>
     </div>
-  </div>
-</div>
+</OverlayCard>
 
 <style>
-  .layer {
-    position: fixed;
-    inset: 0;
-    z-index: 40;
-    display: flex;
-    justify-content: center;
-    align-items: flex-start;
-    padding: 6vh 16px 16px;
-  }
-
-  .scrim {
-    position: absolute;
-    inset: 0;
-    border: 0;
-    padding: 0;
-    background: color-mix(in srgb, var(--ink) 35%, transparent);
-    cursor: default;
-  }
-
-  .panel {
-    position: relative;
-    z-index: 1;
-    width: min(1080px, 100%);
-    max-height: calc(100vh - 10vh - 16px);
-    overflow: auto;
-    padding: 0 16px 16px;
-    background: var(--surface);
-    border: 1px solid var(--hairline);
-    border-radius: var(--radius-panel);
-    box-shadow: var(--shadow);
-    font-size: var(--text-base);
-  }
-
-  .head {
-    display: flex;
-    align-items: flex-start;
-    justify-content: space-between;
-    gap: 12px;
-    padding: 16px 0 8px;
-  }
-
-  .head-actions {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-  }
-
-  h2 {
-    margin: 0;
-    font-size: var(--text-lg);
-    font-weight: 650;
-  }
-
   h3 {
     margin: 0;
     font-size: var(--text-base);
     font-weight: 650;
-  }
-
-  .close {
-    width: 32px;
-    height: 32px;
-    border: 0;
-    border-radius: 8px;
-    background: transparent;
-    color: var(--secondary);
-    font-size: var(--text-xl);
-    line-height: 1;
   }
 
   .chips {
@@ -544,27 +477,13 @@
     color: var(--danger);
   }
 
-  table {
-    width: 100%;
-    border-collapse: collapse;
-  }
-
   th,
   td {
-    padding: 6px 8px;
-    text-align: left;
-    border-bottom: 1px solid var(--hairline);
     vertical-align: top;
   }
 
   th {
-    color: var(--secondary);
-    font-weight: 600;
     font-size: var(--text-sm);
-  }
-
-  tr.highlighted td {
-    background: var(--hairline);
   }
 
   .actions {
@@ -597,10 +516,5 @@
 
   .keys {
     margin: 0;
-    font-size: var(--text-sm);
-  }
-
-  .muted {
-    color: var(--secondary);
   }
 </style>

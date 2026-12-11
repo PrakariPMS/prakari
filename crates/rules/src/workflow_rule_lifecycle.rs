@@ -1,89 +1,31 @@
 use alloc::vec::Vec;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum WorkflowRuleState {
-    Draft,
-    PendingApproval,
-    Active,
-    Paused,
-    Archived,
-}
-
-impl WorkflowRuleState {
-    pub const ALL: [Self; 5] = [
-        Self::Draft,
-        Self::PendingApproval,
-        Self::Active,
-        Self::Paused,
-        Self::Archived,
-    ];
-
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Draft => "draft",
-            Self::PendingApproval => "pending_approval",
-            Self::Active => "active",
-            Self::Paused => "paused",
-            Self::Archived => "archived",
-        }
-    }
-
-    pub fn parse(text: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|state| state.as_str() == text)
+closed_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub enum WorkflowRuleState {
+        Draft => "draft",
+        PendingApproval => "pending_approval",
+        Active => "active",
+        Paused => "paused",
+        Archived => "archived",
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum WorkflowRuleEvent {
-    SubmitForApproval,
-    Approve,
-    Reject,
-    Activate,
-    Pause,
-    Resume,
-    Rollback,
-    Archive,
-}
-
-impl WorkflowRuleEvent {
-    pub const ALL: [Self; 8] = [
-        Self::SubmitForApproval,
-        Self::Approve,
-        Self::Reject,
-        Self::Activate,
-        Self::Pause,
-        Self::Resume,
-        Self::Rollback,
-        Self::Archive,
-    ];
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum WorkflowRuleAction {
-    SubmitForApproval,
-    Approve,
-    Reject,
-    Activate,
-    Pause,
-    Resume,
-    Rollback,
-    Archive,
-}
-
-impl WorkflowRuleAction {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::SubmitForApproval => "submit_for_approval",
-            Self::Approve => "approve",
-            Self::Reject => "reject",
-            Self::Activate => "activate",
-            Self::Pause => "pause",
-            Self::Resume => "resume",
-            Self::Rollback => "rollback",
-            Self::Archive => "archive",
-        }
+closed_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub enum WorkflowRuleEvent {
+        SubmitForApproval => "submit_for_approval",
+        Approve => "approve",
+        Reject => "reject",
+        Activate => "activate",
+        Pause => "pause",
+        Resume => "resume",
+        Rollback => "rollback",
+        Archive => "archive",
     }
 }
+
+pub type WorkflowRuleAction = WorkflowRuleEvent;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WorkflowRuleRefusal {
@@ -172,20 +114,8 @@ pub fn transition(
 }
 
 pub fn allowed_actions(state: WorkflowRuleState) -> Vec<WorkflowRuleAction> {
-    let mut actions = Vec::new();
-    for event in WorkflowRuleEvent::ALL {
-        if transition(state, event).is_ok() {
-            actions.push(match event {
-                WorkflowRuleEvent::SubmitForApproval => WorkflowRuleAction::SubmitForApproval,
-                WorkflowRuleEvent::Approve => WorkflowRuleAction::Approve,
-                WorkflowRuleEvent::Reject => WorkflowRuleAction::Reject,
-                WorkflowRuleEvent::Activate => WorkflowRuleAction::Activate,
-                WorkflowRuleEvent::Pause => WorkflowRuleAction::Pause,
-                WorkflowRuleEvent::Resume => WorkflowRuleAction::Resume,
-                WorkflowRuleEvent::Rollback => WorkflowRuleAction::Rollback,
-                WorkflowRuleEvent::Archive => WorkflowRuleAction::Archive,
-            });
-        }
-    }
-    actions
+    WorkflowRuleEvent::ALL
+        .into_iter()
+        .filter(|event| transition(state, *event).is_ok())
+        .collect()
 }

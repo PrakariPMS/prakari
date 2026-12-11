@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
+use ts_rs::TS;
 
 use crate::commands::{self, CommandError, CommandRequest, ReadOutcome, Reader};
 use crate::dates::{instant_text, parse_date};
@@ -47,8 +48,9 @@ impl SortDir {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
+#[ts(rename = "PredicateOpPayload")]
 pub enum PredicateOp {
     Eq,
     Contains,
@@ -157,20 +159,7 @@ pub enum SavedWorklistError {
     Database(rusqlite::Error),
 }
 
-impl From<rusqlite::Error> for SavedWorklistError {
-    fn from(failure: rusqlite::Error) -> Self {
-        SavedWorklistError::Database(failure)
-    }
-}
-
-impl From<SavedWorklistError> for CommandError {
-    fn from(failure: SavedWorklistError) -> Self {
-        match failure {
-            SavedWorklistError::Database(inner) => CommandError::Database(inner),
-            other => CommandError::SavedWorklist(other),
-        }
-    }
-}
+crate::commands::command_error_impl!(SavedWorklistError => SavedWorklist);
 
 pub fn create_saved_worklist(
     db: &Db,

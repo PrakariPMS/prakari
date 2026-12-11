@@ -1,6 +1,6 @@
 import type {
   DocumentKindPayload,
-  MissingReasonPayload,
+  MissingReason,
 } from './api/types.ts';
 
 const PERMISSION_LABELS: Readonly<Record<string, string>> = {
@@ -77,7 +77,7 @@ export function documentKindLabel(kind: string): string {
   return kind.replace(/_/g, ' ');
 }
 
-const MISSING_REASON_LABELS: Readonly<Record<MissingReasonPayload, string>> = {
+const MISSING_REASON_LABELS: Readonly<Record<MissingReason, string>> = {
   extracted: 'extracted',
   congenital: 'congenital',
   exfoliated: 'exfoliated',
@@ -90,7 +90,7 @@ const MISSING_REASON_LABELS: Readonly<Record<MissingReasonPayload, string>> = {
 
 export function missingReasonLabel(reason: string): string {
   if (reason in MISSING_REASON_LABELS) {
-    return MISSING_REASON_LABELS[reason as MissingReasonPayload];
+    return MISSING_REASON_LABELS[reason as MissingReason];
   }
   return reason.replace(/_/g, ' ');
 }

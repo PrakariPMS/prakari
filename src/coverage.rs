@@ -72,20 +72,7 @@ pub enum CoverageError {
     Database(rusqlite::Error),
 }
 
-impl From<rusqlite::Error> for CoverageError {
-    fn from(failure: rusqlite::Error) -> Self {
-        CoverageError::Database(failure)
-    }
-}
-
-impl From<CoverageError> for CommandError {
-    fn from(failure: CoverageError) -> Self {
-        match failure {
-            CoverageError::Database(failure) => CommandError::Database(failure),
-            other => CommandError::Coverage(other),
-        }
-    }
-}
+crate::commands::command_error_impl!(CoverageError => Coverage);
 
 #[derive(Clone)]
 struct ActiveCoverage {

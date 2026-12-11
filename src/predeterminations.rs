@@ -109,27 +109,11 @@ pub enum PredeterminationError {
     Database(rusqlite::Error),
 }
 
-impl From<rusqlite::Error> for PredeterminationError {
-    fn from(failure: rusqlite::Error) -> Self {
-        PredeterminationError::Database(failure)
-    }
-}
-
-impl From<ZoneError> for PredeterminationError {
-    fn from(failure: ZoneError) -> Self {
-        PredeterminationError::Zone(failure)
-    }
-}
-
-impl From<PredeterminationError> for CommandError {
-    fn from(failure: PredeterminationError) -> Self {
-        match failure {
-            PredeterminationError::Database(failure) => CommandError::Database(failure),
-            PredeterminationError::Zone(failure) => failure.into(),
-            other => CommandError::Predetermination(other),
-        }
-    }
-}
+crate::commands::command_error_impl!(
+    PredeterminationError => Predetermination,
+    zone: zone_wrap,
+    into: [Zone]
+);
 
 struct Subject {
     chart_id: String,

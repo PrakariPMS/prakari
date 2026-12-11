@@ -303,36 +303,16 @@ fn by_share_drop(left: &Comparison, right: &Comparison) -> Ordering {
         ))
 }
 
-fn column(key: &str, label: &str, kind: ColumnKind, basis: Option<&str>) -> Column {
-    Column {
-        key: key.to_string(),
-        label: label.to_string(),
-        kind,
-        basis: basis.map(str::to_string),
-        phi: false,
-    }
-}
-
 fn columns() -> Vec<Column> {
     vec![
-        column("carrier", "Carrier", ColumnKind::Text, None),
-        column("plan", "Plan", ColumnKind::Text, None),
-        column("code", "Code", ColumnKind::Text, None),
-        column(
-            "practice",
-            "Practice fee",
-            ColumnKind::Money,
-            Some(PRACTICE_BASIS),
-        ),
-        column(
-            "contracted",
-            "Contracted fee",
-            ColumnKind::Money,
-            Some(CONTRACTED_BASIS),
-        ),
-        column("share", "Share", ColumnKind::Percent, None),
-        column("previous", "Share before", ColumnKind::Percent, None),
-        column("since", "Practice fee since", ColumnKind::Date, None),
+        Column::text("carrier", "Carrier"),
+        Column::text("plan", "Plan"),
+        Column::text("code", "Code"),
+        Column::money("practice", "Practice fee", PRACTICE_BASIS),
+        Column::money("contracted", "Contracted fee", CONTRACTED_BASIS),
+        Column::new("share", "Share", ColumnKind::Percent, None, false),
+        Column::new("previous", "Share before", ColumnKind::Percent, None, false),
+        Column::date("since", "Practice fee since"),
     ]
 }
 

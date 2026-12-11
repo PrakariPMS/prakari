@@ -5,6 +5,8 @@ use prakari_rules::patient_record_lifecycle::{
     ACTIVE_RECORD_STATE, MERGED_RECORD_STATE, PatientRecordAction, PatientRecordState,
 };
 use rusqlite::{OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+use ts_rs::TS;
 
 use crate::commands::{
     self, Command, CommandError, CommandRequest, ReadOutcome, ReadTarget, Reader, authorize_read,
@@ -165,7 +167,9 @@ pub struct CoverageOrderSuggestion {
     pub swap_existing_primary_plan_name: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(rename = "PlanKindPayload")]
 pub enum PlanKind {
     #[default]
     Ppo,
@@ -333,35 +337,13 @@ pub enum RegistrationError {
     Database(rusqlite::Error),
 }
 
-impl From<rusqlite::Error> for RegistrationError {
-    fn from(failure: rusqlite::Error) -> Self {
-        RegistrationError::Database(failure)
-    }
-}
+crate::commands::command_error_impl!(RegistrationError => Registration, zone: zone);
 
 impl From<DocumentError> for RegistrationError {
     fn from(failure: DocumentError) -> Self {
         match failure {
             DocumentError::Database(failure) => RegistrationError::Database(failure),
             other => RegistrationError::Document(other),
-        }
-    }
-}
-
-impl From<ZoneError> for RegistrationError {
-    fn from(failure: ZoneError) -> Self {
-        match failure {
-            ZoneError::Database(failure) => RegistrationError::Database(failure),
-            other => RegistrationError::Zone(other),
-        }
-    }
-}
-
-impl From<RegistrationError> for CommandError {
-    fn from(failure: RegistrationError) -> Self {
-        match failure {
-            RegistrationError::Database(failure) => CommandError::Database(failure),
-            other => CommandError::Registration(other),
         }
     }
 }

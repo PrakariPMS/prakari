@@ -15,14 +15,14 @@ it('a chart state load failure removes the stale quick line', async () => {
   await guard(page, 'chart load failure hides quick line', async () => {
     await openMarisolChart(page);
     await expect(page.getByTestId('quick-line')).toBeVisible();
-    await page.run(['network', 'route', '**/api/charts/*/state?**', '--abort']);
+    await page.routeNetwork('**/api/charts/*/state?**', { abort: true });
     try {
       await page.getByTestId('chart').focus();
       await page.press('[');
       await expect(page.getByRole('alert')).toHaveText('The chart could not be loaded.');
       await expect(page.getByTestId('quick-line')).toHaveCount(0);
     } finally {
-      await page.run(['network', 'unroute']);
+      await page.unrouteNetwork();
     }
   });
 });

@@ -15,6 +15,7 @@ use crate::permissions::Permission;
 use crate::plans::ACCEPTED_STATUS;
 use crate::visit_state::AppointmentStatus;
 
+use super::common::{provider_label, user_label};
 use super::model::{
     AppliedFilter, Cell, Column, ColumnKind, DefaultPeriod, Definition, Filter, Period, Report,
     ReportDef, ReportError, ReportGroup, ReportRequest, Row,
@@ -72,42 +73,32 @@ struct Listed {
     items: i64,
 }
 
-fn column(key: &str, label: &str, kind: ColumnKind, basis: Option<&str>, phi: bool) -> Column {
-    Column {
-        key: key.to_string(),
-        label: label.to_string(),
-        kind,
-        basis: basis.map(str::to_string),
-        phi,
-    }
-}
-
 fn columns() -> Vec<Column> {
     vec![
-        column("patient", "Patient", ColumnKind::Text, None, true),
-        column(
+        Column::new("patient", "Patient", ColumnKind::Text, None, true),
+        Column::new(
             "unscheduled_value",
             "Unscheduled value",
             ColumnKind::Money,
             Some(UNSCHEDULED_BASIS),
             false,
         ),
-        column(
+        Column::new(
             "accepted_on",
             "Date accepted",
             ColumnKind::Date,
             None,
             false,
         ),
-        column(
+        Column::new(
             "days_since_acceptance",
             "Days since acceptance",
             ColumnKind::Count,
             None,
             false,
         ),
-        column("items", "Items", ColumnKind::Count, None, false),
-        column(
+        Column::new("items", "Items", ColumnKind::Count, None, false),
+        Column::new(
             "follow_up_owner",
             "Follow-up owner",
             ColumnKind::Text,
@@ -164,28 +155,6 @@ fn definitions() -> Vec<Definition> {
     .collect()
 }
 
-fn provider_label(db: &Db, provider_id: &str) -> rusqlite::Result<String> {
-    let name: Option<String> = db
-        .conn()
-        .query_row(
-            "SELECT name FROM provider WHERE id = ?1",
-            [provider_id],
-            |row| row.get(0),
-        )
-        .optional()?;
-    Ok(name.unwrap_or_else(|| provider_id.to_string()))
-}
-
-fn user_label(db: &Db, user_id: &str) -> rusqlite::Result<String> {
-    let name: Option<String> = db
-        .conn()
-        .query_row("SELECT name FROM user WHERE id = ?1", [user_id], |row| {
-            row.get(0)
-        })
-        .optional()?;
-    Ok(name.unwrap_or_else(|| user_id.to_string()))
-}
-
 fn procedure_code_label(db: &Db, code_id: &str) -> rusqlite::Result<String> {
     let code: Option<String> = db
         .conn()
@@ -233,7 +202,7 @@ fn applied_filters(
         filters.push(AppliedFilter {
             name: Filter::Provider.name().to_string(),
             value: provider_id.to_string(),
-            label: provider_label(db, provider_id)?,
+            label: provider_label(db, provider_id, provider_id)?,
         });
     }
     if let Some(patient_id) = request.patient_id.as_deref() {

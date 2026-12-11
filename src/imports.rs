@@ -135,25 +135,11 @@ pub enum ImportError {
     Database(rusqlite::Error),
 }
 
-impl From<rusqlite::Error> for ImportError {
-    fn from(failure: rusqlite::Error) -> Self {
-        ImportError::Database(failure)
-    }
-}
+crate::commands::command_error_impl!(ImportError => Import, into: [Journal]);
 
 impl From<JournalError> for ImportError {
     fn from(failure: JournalError) -> Self {
         ImportError::Journal(failure)
-    }
-}
-
-impl From<ImportError> for CommandError {
-    fn from(failure: ImportError) -> Self {
-        match failure {
-            ImportError::Database(failure) => CommandError::Database(failure),
-            ImportError::Journal(failure) => failure.into(),
-            other => CommandError::Import(other),
-        }
     }
 }
 

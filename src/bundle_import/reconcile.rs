@@ -104,15 +104,7 @@ pub fn reconcile_bundle(
     };
 
     let actual_accounts = actual_account_balances(&db, &bundle.manifest.source_system)?;
-    let mut actual_positive_ar: i64 = 0;
-    let mut actual_patient_credit: i64 = 0;
-    for balance in actual_accounts.values() {
-        if *balance > 0 {
-            actual_positive_ar += *balance;
-        } else if *balance < 0 {
-            actual_patient_credit += -*balance;
-        }
-    }
+    let (actual_positive_ar, actual_patient_credit) = sum_ar_and_credit(actual_accounts.values());
     let actual_net_ar = actual_positive_ar - actual_patient_credit;
     let (actual_open_claims, actual_open_claim_billed) = actual_open_claim_totals(&db)?;
 
@@ -122,99 +114,11 @@ pub fn reconcile_bundle(
             .entry(row.patient_source_id.clone())
             .or_insert(0) += row.balance_cents;
     }
-
-    let mut discrepancies = Vec::new();
-    for (patient_source_id, expected_cents) in &expected_accounts {
-        let actual_cents = actual_accounts.get(patient_source_id).copied().unwrap_or(0);
-        if actual_cents != *expected_cents {
-            discrepancies.push(AccountDiscrepancy {
-                patient_source_id: patient_source_id.clone(),
-                expected_cents: *expected_cents,
-                actual_cents,
-                variance_cents: actual_cents - *expected_cents,
-            });
-        }
-    }
-    for (patient_source_id, actual_cents) in &actual_accounts {
-        if !expected_accounts.contains_key(patient_source_id) && *actual_cents != 0 {
-            discrepancies.push(AccountDiscrepancy {
-                patient_source_id: patient_source_id.clone(),
-                expected_cents: 0,
-                actual_cents: *actual_cents,
-                variance_cents: *actual_cents,
-            });
-        }
-    }
-    discrepancies.sort_by(|left, right| {
-        right
-            .variance_cents
-            .abs()
-            .cmp(&left.variance_cents.abs())
-            .then_with(|| left.patient_source_id.cmp(&right.patient_source_id))
-    });
-    discrepancies.truncate(TOP_DISCREPANCIES_LIMIT);
+    let discrepancies = collect_account_discrepancies(&expected_accounts, &actual_accounts);
 
     let actual_counts = actual_operational_counts(&db, practice_today, actual_open_claims)?;
-    let mut counts = BTreeMap::new();
-    counts.insert(
-        "active_patients".to_string(),
-        ReconciliationCount::of(
-            expected.counts.active_patients,
-            actual_counts.active_patients,
-        ),
-    );
-    counts.insert(
-        "responsible_parties".to_string(),
-        ReconciliationCount::of(
-            expected.counts.responsible_parties,
-            actual_counts.responsible_parties,
-        ),
-    );
-    counts.insert(
-        "active_coverages".to_string(),
-        ReconciliationCount::of(
-            expected.counts.active_coverages,
-            actual_counts.active_coverages,
-        ),
-    );
-    counts.insert(
-        "future_scheduled_appointments".to_string(),
-        ReconciliationCount::of(
-            expected.counts.future_scheduled_appointments,
-            actual_counts.future_scheduled_appointments,
-        ),
-    );
-    counts.insert(
-        "open_claims".to_string(),
-        ReconciliationCount::of(expected.counts.open_claims, actual_counts.open_claims),
-    );
-    counts.insert(
-        "active_treatment_plans".to_string(),
-        ReconciliationCount::of(
-            expected.counts.active_treatment_plans,
-            actual_counts.active_treatment_plans,
-        ),
-    );
-    counts.insert(
-        "perio_exams".to_string(),
-        ReconciliationCount::of(expected.counts.perio_exams, actual_counts.perio_exams),
-    );
-    counts.insert(
-        "documents".to_string(),
-        ReconciliationCount::of(expected.counts.documents, actual_counts.documents),
-    );
-
-    let mut accounted_exceptions = expected.accounted_exceptions.clone();
-    let tsv_path = exception_report_path(db_path);
-    if tsv_path.is_file() {
-        let tsv_counts = read_exception_tsv_counts(&tsv_path)?;
-        for (category, count) in tsv_counts {
-            let entry = accounted_exceptions.entry(category).or_insert(0);
-            if count > *entry {
-                *entry = count;
-            }
-        }
-    }
+    let counts = build_operational_counts(&expected.counts, &actual_counts);
+    let accounted_exceptions = merge_tsv_exceptions(&expected.accounted_exceptions, db_path)?;
     let total_exceptions = accounted_exceptions.values().copied().sum();
 
     let positive_ar = ReconciliationAmount::of(expected.positive_ar_cents, actual_positive_ar);
@@ -244,6 +148,112 @@ pub fn reconcile_bundle(
         accounted_exceptions,
         total_exceptions,
     })
+}
+
+fn sum_ar_and_credit<'a>(balances: impl IntoIterator<Item = &'a i64>) -> (i64, i64) {
+    let mut positive_ar = 0;
+    let mut patient_credit = 0;
+    for &balance in balances {
+        if balance > 0 {
+            positive_ar += balance;
+        } else if balance < 0 {
+            patient_credit += -balance;
+        }
+    }
+    (positive_ar, patient_credit)
+}
+
+fn collect_account_discrepancies(
+    expected_accounts: &BTreeMap<String, i64>,
+    actual_accounts: &BTreeMap<String, i64>,
+) -> Vec<AccountDiscrepancy> {
+    let mut discrepancies = Vec::new();
+    for (patient_source_id, &expected_cents) in expected_accounts {
+        let actual_cents = actual_accounts.get(patient_source_id).copied().unwrap_or(0);
+        if actual_cents != expected_cents {
+            discrepancies.push(AccountDiscrepancy {
+                patient_source_id: patient_source_id.clone(),
+                expected_cents,
+                actual_cents,
+                variance_cents: actual_cents - expected_cents,
+            });
+        }
+    }
+    for (patient_source_id, &actual_cents) in actual_accounts {
+        if !expected_accounts.contains_key(patient_source_id) && actual_cents != 0 {
+            discrepancies.push(AccountDiscrepancy {
+                patient_source_id: patient_source_id.clone(),
+                expected_cents: 0,
+                actual_cents,
+                variance_cents: actual_cents,
+            });
+        }
+    }
+    discrepancies.sort_by(|left, right| {
+        right
+            .variance_cents
+            .abs()
+            .cmp(&left.variance_cents.abs())
+            .then_with(|| left.patient_source_id.cmp(&right.patient_source_id))
+    });
+    discrepancies.truncate(TOP_DISCREPANCIES_LIMIT);
+    discrepancies
+}
+
+fn build_operational_counts(
+    expected: &ReconciliationCounts,
+    actual: &ReconciliationCounts,
+) -> BTreeMap<String, ReconciliationCount> {
+    [
+        (
+            "active_patients",
+            expected.active_patients,
+            actual.active_patients,
+        ),
+        (
+            "responsible_parties",
+            expected.responsible_parties,
+            actual.responsible_parties,
+        ),
+        (
+            "active_coverages",
+            expected.active_coverages,
+            actual.active_coverages,
+        ),
+        (
+            "future_scheduled_appointments",
+            expected.future_scheduled_appointments,
+            actual.future_scheduled_appointments,
+        ),
+        ("open_claims", expected.open_claims, actual.open_claims),
+        (
+            "active_treatment_plans",
+            expected.active_treatment_plans,
+            actual.active_treatment_plans,
+        ),
+        ("perio_exams", expected.perio_exams, actual.perio_exams),
+        ("documents", expected.documents, actual.documents),
+    ]
+    .into_iter()
+    .map(|(name, exp, act)| (name.to_string(), ReconciliationCount::of(exp, act)))
+    .collect()
+}
+
+fn merge_tsv_exceptions(
+    expected: &BTreeMap<String, i64>,
+    db_path: &Path,
+) -> Result<BTreeMap<String, i64>, BundleError> {
+    let mut accounted = expected.clone();
+    let tsv_path = exception_report_path(db_path);
+    if tsv_path.is_file() {
+        for (category, count) in read_exception_tsv_counts(&tsv_path)? {
+            let entry = accounted.entry(category).or_insert(0);
+            if count > *entry {
+                *entry = count;
+            }
+        }
+    }
+    Ok(accounted)
 }
 
 pub fn write_reconciliation_reports(
@@ -369,22 +379,17 @@ fn derive_expected_from_bundle(
             row.debit_cents - row.credit_cents;
     }
 
-    let mut positive_ar_cents = 0;
-    let mut patient_credit_cents = 0;
-    let mut account_balances = Vec::new();
-    for (patient_source_id, balance_cents) in balances {
-        if balance_cents > 0 {
-            positive_ar_cents += balance_cents;
-        } else if balance_cents < 0 {
-            patient_credit_cents += -balance_cents;
-        }
-        if balance_cents != 0 {
-            account_balances.push(ExpectedAccountBalance {
+    let (positive_ar_cents, patient_credit_cents) = sum_ar_and_credit(balances.values());
+    let account_balances = balances
+        .into_iter()
+        .filter(|(_, balance)| *balance != 0)
+        .map(
+            |(patient_source_id, balance_cents)| ExpectedAccountBalance {
                 patient_source_id,
                 balance_cents,
-            });
-        }
-    }
+            },
+        )
+        .collect();
 
     let mut open_claims = 0;
     let mut open_claim_billed_cents = 0;

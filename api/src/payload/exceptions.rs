@@ -1,6 +1,6 @@
 use prakari::exceptions::{
-    DailyExceptionsFeed, ExceptionAction, ExceptionItem, ExceptionKind, ExceptionSeverity,
-    ExceptionTargetKind, ExceptionThreshold, ThresholdDirection, ThresholdUpdate,
+    DailyExceptionsFeed, ExceptionItem, ExceptionKind, ExceptionSeverity, ExceptionThreshold,
+    ThresholdUpdate,
 };
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
@@ -79,81 +79,11 @@ impl From<ExceptionSeverityPayload> for ExceptionSeverity {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
-#[serde(rename_all = "snake_case")]
-pub enum ThresholdDirectionPayload {
-    Lookahead,
-    Aging,
-}
+pub use prakari::exceptions::ThresholdDirection as ThresholdDirectionPayload;
 
-impl From<ThresholdDirection> for ThresholdDirectionPayload {
-    fn from(direction: ThresholdDirection) -> Self {
-        match direction {
-            ThresholdDirection::Lookahead => Self::Lookahead,
-            ThresholdDirection::Aging => Self::Aging,
-        }
-    }
-}
+pub use prakari::exceptions::ExceptionTargetKind as ExceptionTargetKindPayload;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
-#[serde(rename_all = "snake_case")]
-pub enum ExceptionTargetKindPayload {
-    Appointment,
-    LabCase,
-    Note,
-    Claim,
-    PaymentPlan,
-    Integration,
-    StaffTask,
-}
-
-impl From<ExceptionTargetKind> for ExceptionTargetKindPayload {
-    fn from(kind: ExceptionTargetKind) -> Self {
-        match kind {
-            ExceptionTargetKind::Appointment => Self::Appointment,
-            ExceptionTargetKind::LabCase => Self::LabCase,
-            ExceptionTargetKind::Note => Self::Note,
-            ExceptionTargetKind::Claim => Self::Claim,
-            ExceptionTargetKind::PaymentPlan => Self::PaymentPlan,
-            ExceptionTargetKind::Integration => Self::Integration,
-            ExceptionTargetKind::StaffTask => Self::StaffTask,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
-#[serde(rename_all = "snake_case")]
-pub enum ExceptionActionPayload {
-    ConfirmVisit,
-    OpenSchedule,
-    OpenChart,
-    SignNote,
-    OpenPatient,
-    VerifyCoverage,
-    OpenClaims,
-    OpenLedger,
-    OpenIntegrations,
-    OpenTasks,
-    CompleteTask,
-}
-
-impl From<ExceptionAction> for ExceptionActionPayload {
-    fn from(action: ExceptionAction) -> Self {
-        match action {
-            ExceptionAction::ConfirmVisit => Self::ConfirmVisit,
-            ExceptionAction::OpenSchedule => Self::OpenSchedule,
-            ExceptionAction::OpenChart => Self::OpenChart,
-            ExceptionAction::SignNote => Self::SignNote,
-            ExceptionAction::OpenPatient => Self::OpenPatient,
-            ExceptionAction::VerifyCoverage => Self::VerifyCoverage,
-            ExceptionAction::OpenClaims => Self::OpenClaims,
-            ExceptionAction::OpenLedger => Self::OpenLedger,
-            ExceptionAction::OpenIntegrations => Self::OpenIntegrations,
-            ExceptionAction::OpenTasks => Self::OpenTasks,
-            ExceptionAction::CompleteTask => Self::CompleteTask,
-        }
-    }
-}
+pub use prakari::exceptions::ExceptionAction as ExceptionActionPayload;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
 pub struct ExceptionThresholdPayload {
@@ -171,7 +101,7 @@ impl From<ExceptionThreshold> for ExceptionThresholdPayload {
     fn from(row: ExceptionThreshold) -> Self {
         ExceptionThresholdPayload {
             kind: row.kind.into(),
-            direction: row.direction.into(),
+            direction: row.direction,
             fyi_threshold: row.fyi_threshold,
             important_threshold: row.important_threshold,
             urgent_threshold: row.urgent_threshold,
@@ -233,7 +163,7 @@ impl From<ExceptionItem> for ExceptionItemPayload {
             kind: item.kind.into(),
             severity: item.severity.into(),
             summary: item.summary,
-            target_kind: item.target_kind.into(),
+            target_kind: item.target_kind,
             target_id: item.target_id,
             office_id: item.office_id,
             patient_id: item.patient_id,
@@ -241,7 +171,7 @@ impl From<ExceptionItem> for ExceptionItemPayload {
             chart_id: item.chart_id,
             age_days: item.age_days,
             count: item.count,
-            allowed_actions: item.allowed_actions.into_iter().map(Into::into).collect(),
+            allowed_actions: item.allowed_actions,
         }
     }
 }

@@ -1,62 +1,25 @@
 use alloc::vec::Vec;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum McpDeliveryState {
-    Pending,
-    Delivered,
-    Failed,
-    DeadLetter,
-}
-
-impl McpDeliveryState {
-    pub const ALL: [Self; 4] = [
-        Self::Pending,
-        Self::Delivered,
-        Self::Failed,
-        Self::DeadLetter,
-    ];
-
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Pending => "pending",
-            Self::Delivered => "delivered",
-            Self::Failed => "failed",
-            Self::DeadLetter => "dead_letter",
-        }
-    }
-
-    pub fn parse(text: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|state| state.as_str() == text)
+closed_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub enum McpDeliveryState {
+        Pending => "pending",
+        Delivered => "delivered",
+        Failed => "failed",
+        DeadLetter => "dead_letter",
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum McpDeliveryEvent {
-    Succeed,
-    RetryLater,
-    Exhaust,
-}
-
-impl McpDeliveryEvent {
-    pub const ALL: [Self; 3] = [Self::Succeed, Self::RetryLater, Self::Exhaust];
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum McpDeliveryAction {
-    Succeed,
-    RetryLater,
-    Exhaust,
-}
-
-impl McpDeliveryAction {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Succeed => "succeed",
-            Self::RetryLater => "retry_later",
-            Self::Exhaust => "exhaust",
-        }
+closed_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub enum McpDeliveryEvent {
+        Succeed => "succeed",
+        RetryLater => "retry_later",
+        Exhaust => "exhaust",
     }
 }
+
+pub type McpDeliveryAction = McpDeliveryEvent;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum McpDeliveryRefusal {
@@ -84,15 +47,8 @@ pub fn transition(
 }
 
 pub fn allowed_actions(state: McpDeliveryState) -> Vec<McpDeliveryAction> {
-    let mut actions = Vec::new();
-    for event in McpDeliveryEvent::ALL {
-        if transition(state, event).is_ok() {
-            actions.push(match event {
-                McpDeliveryEvent::Succeed => McpDeliveryAction::Succeed,
-                McpDeliveryEvent::RetryLater => McpDeliveryAction::RetryLater,
-                McpDeliveryEvent::Exhaust => McpDeliveryAction::Exhaust,
-            });
-        }
-    }
-    actions
+    McpDeliveryEvent::ALL
+        .into_iter()
+        .filter(|event| transition(state, *event).is_ok())
+        .collect()
 }

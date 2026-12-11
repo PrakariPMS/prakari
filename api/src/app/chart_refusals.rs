@@ -7,7 +7,7 @@ use prakari::plans;
 
 use super::claims::claim_refusal;
 use super::documents::document_refusal;
-use super::{ApiError, refusal, zone_failure};
+use super::{ApiError, IdempotencyMapping, map_common_command_error, refusal, zone_failure};
 
 const BUCCAL_BAND: [PerioSite; 3] = [
     PerioSite::DistoBuccal,
@@ -62,27 +62,20 @@ pub(super) fn undo_failure(
 }
 
 pub(super) fn chart_command_failure(failure: CommandError) -> ApiError {
-    match failure {
-        CommandError::SystemUser | CommandError::UnknownUser | CommandError::Deactivated => {
-            ApiError::Unauthenticated
-        }
-        CommandError::Forbidden { .. } => ApiError::Forbidden,
-        CommandError::IdempotencyKeyReused { .. } => refusal(
-            "idempotency_key_reused",
+    map_common_command_error(
+        failure,
+        IdempotencyMapping::Refused(
             "That entry was already submitted with different details. Try again.",
         ),
-        CommandError::OfflineClockSkewExceeded {
-            office_pc_id,
-            skew_ms,
-            limit_ms,
-        } => ApiError::offline_clock_skew_exceeded(office_pc_id, skew_ms, limit_ms),
-        CommandError::Clinical(failure) => clinical_command_failure(failure),
-        CommandError::Perio(failure) => perio_command_failure(failure),
-        CommandError::Claim(failure) => claim_refusal(failure),
-        CommandError::Zone(failure) => zone_failure(failure),
-        CommandError::Document(failure) => document_refusal(failure),
-        other => ApiError::internal(other),
-    }
+        |other| match other {
+            CommandError::Clinical(failure) => clinical_command_failure(failure),
+            CommandError::Perio(failure) => perio_command_failure(failure),
+            CommandError::Claim(failure) => claim_refusal(failure),
+            CommandError::Zone(failure) => zone_failure(failure),
+            CommandError::Document(failure) => document_refusal(failure),
+            other => ApiError::internal(other),
+        },
+    )
 }
 
 pub(super) fn clinical_command_failure(failure: ClinicalError) -> ApiError {
@@ -580,14 +573,14 @@ fn perio_command_failure(failure: PerioError) -> ApiError {
                     site.as_str()
                 ),
             };
-            ApiError::PerioSiteConflict {
+            ApiError::perio_site_conflict(
                 message,
                 tooth,
-                site: site.into(),
+                site,
                 committed_depth_mm,
                 attempted_depth_mm,
                 current_revision,
-            }
+            )
         }
         PerioError::Database(failure) => ApiError::internal(failure),
     }

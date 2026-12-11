@@ -30,11 +30,7 @@ pub enum SignInError {
     Database(rusqlite::Error),
 }
 
-impl From<rusqlite::Error> for SignInError {
-    fn from(failure: rusqlite::Error) -> Self {
-        SignInError::Database(failure)
-    }
-}
+crate::commands::command_error_impl!(db: SignInError);
 
 pub fn sign_in(db: &Db, user_id: &str) -> Result<User, SignInError> {
     if user_id == SYSTEM_USER_ID {

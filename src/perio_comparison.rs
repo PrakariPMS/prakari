@@ -1,5 +1,8 @@
 use std::collections::BTreeMap;
 
+use serde::Serialize;
+use ts_rs::TS;
+
 use crate::clinical::ClinicalError;
 use crate::commands::{self, CommandError, ReadTarget, Reader};
 use crate::dates::parse_date;
@@ -15,7 +18,9 @@ const VIEW_CHART: Access = Access {
     office_id: None,
 };
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(rename = "PerioDepthStatePayload")]
 pub enum DepthState {
     Measured,
     Under,

@@ -1,5 +1,6 @@
 <script lang="ts">
   import { untrack } from 'svelte';
+  import OverlayCard from './OverlayCard.svelte';
   import {
     QUICK_BUTTON_AREAS,
     SCHEDULE_ACTION_PRESETS,
@@ -104,31 +105,28 @@
 
 <svelte:window onkeydowncapture={onWindowKeyDown} />
 
-<div
-  class="scrim"
-  role="presentation"
-  onclick={(event) => {
-    if (event.target === event.currentTarget) onclose();
-  }}
+<OverlayCard
+  testid="quick-buttons-settings"
+  ariaLabel="Quick buttons settings"
+  width="640px"
+  zIndex={20}
+  variant="centered"
+  layout="modal"
+  modal
+  hideClose
+  {onclose}
 >
-  <div
-    class="modal"
-    role="dialog"
-    aria-modal="true"
-    aria-label="Quick buttons settings"
-    data-testid="quick-buttons-settings"
-  >
-    <header class="head">
-      <div>
-        <h2 class="title">Quick buttons</h2>
-        <p class="subtitle">
-          Configure <kbd>\1</kbd>–<kbd>\9</kbd> macros per focus. Saved per user on this browser.
-        </p>
-      </div>
-      <button type="button" class="btn" data-testid="quick-buttons-settings-close" onclick={onclose}>
-        Done
-      </button>
-    </header>
+  {#snippet heading()}
+    <h2 class="title">Quick buttons</h2>
+    <p class="subtitle">
+      Configure <kbd>\1</kbd>–<kbd>\9</kbd> macros per focus. Saved per user on this browser.
+    </p>
+  {/snippet}
+  {#snippet headerActions()}
+    <button type="button" class="btn" data-testid="quick-buttons-settings-close" onclick={onclose}>
+      Done
+    </button>
+  {/snippet}
 
     <div class="tabs" role="tablist" aria-label="Focus area">
       {#each QUICK_BUTTON_AREAS as tab (tab.id)}
@@ -234,43 +232,9 @@
       </button>
       <span class="foot-hint">Press <kbd>Esc</kbd> to close</span>
     </footer>
-  </div>
-</div>
+</OverlayCard>
 
 <style>
-  .scrim {
-    position: fixed;
-    z-index: 20;
-    inset: 0;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    padding: var(--space-4);
-    background: color-mix(in srgb, var(--ink) 45%, transparent);
-  }
-
-  .modal {
-    width: min(640px, 100%);
-    max-height: 85vh;
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-3);
-    padding: var(--space-4);
-    border: 1px solid var(--hairline);
-    border-radius: var(--radius-panel);
-    background: var(--surface);
-    color: var(--ink);
-    box-shadow: var(--shadow);
-    overflow: hidden;
-  }
-
-  .head {
-    display: flex;
-    align-items: flex-start;
-    justify-content: space-between;
-    gap: var(--space-3);
-  }
-
   .title {
     margin: 0;
     font-size: var(--text-lg);

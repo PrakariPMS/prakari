@@ -330,3 +330,49 @@ select:focus-visible {
   clip: rect(0 0 0 0);
   white-space: nowrap;
 }
+
+:where(.overlay-panel) h2 {
+  margin: 0;
+  font-size: var(--text-lg);
+  font-weight: 650;
+}
+
+:where(.overlay-panel) .muted {
+  color: var(--secondary);
+}
+
+.overlay-panel .keys {
+  margin: 16px 0 0;
+  font-size: var(--text-sm);
+}
+
+.overlay-panel .stale-notice {
+  margin: 0 0 var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--alert-border);
+  border-radius: var(--radius-card);
+  background: var(--alert-bg);
+  color: var(--alert);
+  font-weight: 500;
+}
+
+:where(.overlay-panel) table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+:where(.overlay-panel) th,
+:where(.overlay-panel) td {
+  padding: 6px 8px;
+  text-align: left;
+  border-bottom: 1px solid var(--hairline);
+}
+
+:where(.overlay-panel) th {
+  color: var(--secondary);
+  font-weight: 600;
+}
+
+:where(.overlay-panel) tr.highlighted td {
+  background: var(--hairline);
+}

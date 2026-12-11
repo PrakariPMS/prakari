@@ -1,7 +1,4 @@
-use alloc::string::String;
 use alloc::vec::Vec;
-
-use crate::sql_names::sql_names;
 
 pub const OPEN_STATUS: &str = "open";
 pub const SNOOZED_STATUS: &str = "snoozed";
@@ -33,36 +30,17 @@ pub const LAB_CASE_ENTITY_KIND: &str = "lab_case";
 pub const WEB_SUBMISSION_ENTITY_KIND: &str = "web_submission";
 pub const NONE_ENTITY_KIND: &str = "none";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum TaskState {
-    Open,
-    Snoozed,
-    Completed,
-    Cancelled,
+closed_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub enum TaskState: sql_list {
+        Open => OPEN_STATUS,
+        Snoozed => SNOOZED_STATUS,
+        Completed => COMPLETED_STATUS,
+        Cancelled => CANCELLED_STATUS,
+    }
 }
 
 impl TaskState {
-    pub const ALL: [TaskState; 4] = [Self::Open, Self::Snoozed, Self::Completed, Self::Cancelled];
-
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Open => OPEN_STATUS,
-            Self::Snoozed => SNOOZED_STATUS,
-            Self::Completed => COMPLETED_STATUS,
-            Self::Cancelled => CANCELLED_STATUS,
-        }
-    }
-
-    pub fn parse(stored: &str) -> Option<Self> {
-        match stored {
-            OPEN_STATUS => Some(Self::Open),
-            SNOOZED_STATUS => Some(Self::Snoozed),
-            COMPLETED_STATUS => Some(Self::Completed),
-            CANCELLED_STATUS => Some(Self::Cancelled),
-            _ => None,
-        }
-    }
-
     pub const fn is_active(self) -> bool {
         match self {
             Self::Open | Self::Snoozed => true,
@@ -90,40 +68,20 @@ impl TaskState {
             Self::Open | Self::Snoozed => false,
         }
     }
-
-    pub fn sql_list(predicate: fn(Self) -> bool) -> String {
-        sql_names(&Self::ALL, predicate, Self::as_str)
-    }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum TaskEvent {
-    Assign,
-    Snooze,
-    Reopen,
-    Complete,
-    Cancel,
+closed_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub enum TaskEvent {
+        Assign => ASSIGN_ACTION,
+        Snooze => SNOOZE_ACTION,
+        Reopen => REOPEN_ACTION,
+        Complete => COMPLETE_ACTION,
+        Cancel => CANCEL_ACTION,
+    }
 }
 
 impl TaskEvent {
-    pub const ALL: [TaskEvent; 5] = [
-        Self::Assign,
-        Self::Snooze,
-        Self::Reopen,
-        Self::Complete,
-        Self::Cancel,
-    ];
-
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Assign => ASSIGN_ACTION,
-            Self::Snooze => SNOOZE_ACTION,
-            Self::Reopen => REOPEN_ACTION,
-            Self::Complete => COMPLETE_ACTION,
-            Self::Cancel => CANCEL_ACTION,
-        }
-    }
-
     pub const fn event_type_str(self) -> &'static str {
         match self {
             Self::Assign => ASSIGNED_EVENT_TYPE,
@@ -133,137 +91,40 @@ impl TaskEvent {
             Self::Cancel => CANCELLED_EVENT_TYPE,
         }
     }
+}
 
-    pub fn parse(stored: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|event| event.as_str() == stored)
+pub type TaskAction = TaskEvent;
+
+closed_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub enum TaskPriority {
+        Fyi => FYI_PRIORITY,
+        Important => IMPORTANT_PRIORITY,
+        Urgent => URGENT_PRIORITY,
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum TaskAction {
-    Assign,
-    Snooze,
-    Reopen,
-    Complete,
-    Cancel,
-}
-
-impl TaskAction {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Assign => ASSIGN_ACTION,
-            Self::Snooze => SNOOZE_ACTION,
-            Self::Reopen => REOPEN_ACTION,
-            Self::Complete => COMPLETE_ACTION,
-            Self::Cancel => CANCEL_ACTION,
-        }
-    }
-
-    const fn from_event(event: TaskEvent) -> Self {
-        match event {
-            TaskEvent::Assign => Self::Assign,
-            TaskEvent::Snooze => Self::Snooze,
-            TaskEvent::Reopen => Self::Reopen,
-            TaskEvent::Complete => Self::Complete,
-            TaskEvent::Cancel => Self::Cancel,
-        }
+closed_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub enum TaskEntityKind {
+        Patient => PATIENT_ENTITY_KIND,
+        Appointment => APPOINTMENT_ENTITY_KIND,
+        Claim => CLAIM_ENTITY_KIND,
+        TreatmentPlan => TREATMENT_PLAN_ENTITY_KIND,
+        LabCase => LAB_CASE_ENTITY_KIND,
+        WebSubmission => WEB_SUBMISSION_ENTITY_KIND,
+        None => NONE_ENTITY_KIND,
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum TaskPriority {
-    Fyi,
-    Important,
-    Urgent,
-}
-
-impl TaskPriority {
-    pub const ALL: [TaskPriority; 3] = [Self::Fyi, Self::Important, Self::Urgent];
-
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Fyi => FYI_PRIORITY,
-            Self::Important => IMPORTANT_PRIORITY,
-            Self::Urgent => URGENT_PRIORITY,
-        }
-    }
-
-    pub fn parse(stored: &str) -> Option<Self> {
-        match stored {
-            FYI_PRIORITY => Some(Self::Fyi),
-            IMPORTANT_PRIORITY => Some(Self::Important),
-            URGENT_PRIORITY => Some(Self::Urgent),
-            _ => None,
-        }
+closed_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum TaskRefusal: error {
+        AlreadyOpen => "task is already open",
+        AlreadyCompleted => "task is already completed",
+        AlreadyCancelled => "task is already cancelled",
     }
 }
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum TaskEntityKind {
-    Patient,
-    Appointment,
-    Claim,
-    TreatmentPlan,
-    LabCase,
-    WebSubmission,
-    None,
-}
-
-impl TaskEntityKind {
-    pub const ALL: [TaskEntityKind; 7] = [
-        Self::Patient,
-        Self::Appointment,
-        Self::Claim,
-        Self::TreatmentPlan,
-        Self::LabCase,
-        Self::WebSubmission,
-        Self::None,
-    ];
-
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Patient => PATIENT_ENTITY_KIND,
-            Self::Appointment => APPOINTMENT_ENTITY_KIND,
-            Self::Claim => CLAIM_ENTITY_KIND,
-            Self::TreatmentPlan => TREATMENT_PLAN_ENTITY_KIND,
-            Self::LabCase => LAB_CASE_ENTITY_KIND,
-            Self::WebSubmission => WEB_SUBMISSION_ENTITY_KIND,
-            Self::None => NONE_ENTITY_KIND,
-        }
-    }
-
-    pub fn parse(stored: &str) -> Option<Self> {
-        match stored {
-            PATIENT_ENTITY_KIND => Some(Self::Patient),
-            APPOINTMENT_ENTITY_KIND => Some(Self::Appointment),
-            CLAIM_ENTITY_KIND => Some(Self::Claim),
-            TREATMENT_PLAN_ENTITY_KIND => Some(Self::TreatmentPlan),
-            LAB_CASE_ENTITY_KIND => Some(Self::LabCase),
-            WEB_SUBMISSION_ENTITY_KIND => Some(Self::WebSubmission),
-            NONE_ENTITY_KIND => Some(Self::None),
-            _ => None,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TaskRefusal {
-    AlreadyOpen,
-    AlreadyCompleted,
-    AlreadyCancelled,
-}
-
-impl core::fmt::Display for TaskRefusal {
-    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        formatter.write_str(match self {
-            Self::AlreadyOpen => "task is already open",
-            Self::AlreadyCompleted => "task is already completed",
-            Self::AlreadyCancelled => "task is already cancelled",
-        })
-    }
-}
-
-impl core::error::Error for TaskRefusal {}
 
 pub fn transition(state: TaskState, event: TaskEvent) -> Result<TaskState, TaskRefusal> {
     use TaskEvent::{Assign, Cancel, Complete, Reopen, Snooze};
@@ -290,6 +151,5 @@ pub fn allowed_actions(state: TaskState) -> Vec<TaskAction> {
     TaskEvent::ALL
         .into_iter()
         .filter(|event| transition(state, *event).is_ok())
-        .map(TaskAction::from_event)
         .collect()
 }

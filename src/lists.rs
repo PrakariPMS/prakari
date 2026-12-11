@@ -148,17 +148,8 @@ pub enum ListError {
     Database(rusqlite::Error),
 }
 
-impl From<ZoneError> for ListError {
-    fn from(failure: ZoneError) -> Self {
-        ListError::Zone(failure)
-    }
-}
-
-impl From<rusqlite::Error> for ListError {
-    fn from(failure: rusqlite::Error) -> Self {
-        ListError::Database(failure)
-    }
-}
+crate::commands::command_error_impl!(zone_wrap: ListError);
+crate::commands::command_error_impl!(db: ListError);
 
 impl From<ListError> for CommandError {
     fn from(failure: ListError) -> Self {

@@ -9,9 +9,10 @@ use crate::db::Db;
 use crate::local_time;
 use crate::permissions::{self, Permission};
 
+use super::common::{office_label, provider_label as lookup_provider_label};
 use super::model::{
-    AppliedFilter, Cell, Column, ColumnKind, DefaultPeriod, Definition, Filter, GroupByOption,
-    Period, Report, ReportDef, ReportError, ReportGroup, ReportRequest, Row,
+    AppliedFilter, Cell, Column, DefaultPeriod, Definition, Filter, GroupByOption, Period, Report,
+    ReportDef, ReportError, ReportGroup, ReportRequest, Row,
 };
 use super::{
     DISCOUNT_LINES, LineSelection, PRODUCTION_LINES, ReportScope, SelectedLine, WRITE_OFF_LINES,
@@ -206,7 +207,7 @@ impl Grouping {
             Grouping::OfficeProvider => ("office_provider", "Location · Provider"),
             Grouping::Consolidated => ("scope", "Scope"),
         };
-        text_column(key, label, false)
+        Column::text(key, label)
     }
 
     fn key_of(self, figure: &Figure) -> String {
@@ -305,18 +306,6 @@ impl Token {
     }
 }
 
-fn office_label(db: &Db, office_id: &str) -> rusqlite::Result<String> {
-    let name: Option<String> = db
-        .conn()
-        .query_row(
-            "SELECT name FROM office WHERE id = ?1",
-            [office_id],
-            |row| row.get(0),
-        )
-        .optional()?;
-    Ok(name.unwrap_or_else(|| office_id.to_string()))
-}
-
 fn provider_exists(db: &Db, key: &str) -> rusqlite::Result<bool> {
     db.conn().query_row(
         "SELECT EXISTS (SELECT 1 FROM provider WHERE id = ?1)",
@@ -326,38 +315,14 @@ fn provider_exists(db: &Db, key: &str) -> rusqlite::Result<bool> {
 }
 
 fn provider_label(db: &Db, key: &str) -> rusqlite::Result<String> {
-    let name: Option<String> = db
-        .conn()
-        .query_row("SELECT name FROM provider WHERE id = ?1", [key], |row| {
-            row.get(0)
-        })
-        .optional()?;
-    Ok(name.unwrap_or_else(|| NO_PROVIDER_LABEL.to_string()))
-}
-
-fn text_column(key: &str, label: &str, phi: bool) -> Column {
-    column(key, label, ColumnKind::Text, None, phi)
-}
-
-fn money_column(key: &str, label: &str, basis: &str) -> Column {
-    column(key, label, ColumnKind::Money, Some(basis), false)
-}
-
-fn column(key: &str, label: &str, kind: ColumnKind, basis: Option<&str>, phi: bool) -> Column {
-    Column {
-        key: key.to_string(),
-        label: label.to_string(),
-        kind,
-        basis: basis.map(str::to_string),
-        phi,
-    }
+    lookup_provider_label(db, key, NO_PROVIDER_LABEL)
 }
 
 fn money_columns(gross: &str, adjustments: &str, net: &str) -> Vec<Column> {
     vec![
-        money_column("gross", gross, GROSS_BASIS),
-        money_column("adjustments", adjustments, ADJUSTMENT_BASIS),
-        money_column("net", net, NET_BASIS),
+        Column::money("gross", gross, GROSS_BASIS),
+        Column::money("adjustments", adjustments, ADJUSTMENT_BASIS),
+        Column::money("net", net, NET_BASIS),
     ]
 }
 
@@ -556,14 +521,12 @@ fn summary(
         .chain(money_cells(sums(&all)))
         .collect();
     if show_transfers {
-        cols.push(column(
+        cols.push(Column::count(
             "transfer_patients",
             "Transfer patients",
-            ColumnKind::Count,
             Some("distinct patients whose home location differs from service location"),
-            false,
         ));
-        cols.push(money_column(
+        cols.push(Column::money(
             "transfer_net",
             "Transfer net",
             "net production from inter-location visits (subset of Net, never double-counted)",
@@ -678,10 +641,10 @@ fn drill(db: &Db, report: &mut Report, token: &Token, figures: &[Figure]) -> rus
         },
     ]);
     report.columns = vec![
-        text_column("patient", "Patient", true),
-        column("date", "Service date", ColumnKind::Date, None, false),
-        text_column("code", "Code", false),
-        text_column("tooth", "Tooth", false),
+        Column::phi_text("patient", "Patient"),
+        Column::date("date", "Service date"),
+        Column::text("code", "Code"),
+        Column::text("tooth", "Tooth"),
     ];
     report
         .columns

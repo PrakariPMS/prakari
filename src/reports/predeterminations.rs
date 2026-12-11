@@ -10,8 +10,8 @@ use crate::local_time;
 use crate::permissions::Permission;
 
 use super::model::{
-    AppliedFilter, Cell, Column, ColumnKind, DefaultPeriod, Definition, Filter, GroupByOption,
-    Report, ReportDef, ReportError, ReportGroup, ReportRequest, Row,
+    AppliedFilter, Cell, Column, DefaultPeriod, Definition, Filter, GroupByOption, Report,
+    ReportDef, ReportError, ReportGroup, ReportRequest, Row,
 };
 
 const NAME: &str = "predeterminations";
@@ -135,42 +135,16 @@ fn by_urgency(left: &OutstandingRequest, right: &OutstandingRequest) -> Ordering
         .then_with(|| left.request_id.cmp(&right.request_id))
 }
 
-fn column(key: &str, label: &str, kind: ColumnKind, basis: Option<&str>, phi: bool) -> Column {
-    Column {
-        key: key.to_string(),
-        label: label.to_string(),
-        kind,
-        basis: basis.map(str::to_string),
-        phi,
-    }
-}
-
-fn text_column(key: &str, label: &str, phi: bool) -> Column {
-    column(key, label, ColumnKind::Text, None, phi)
-}
-
 fn columns() -> Vec<Column> {
     vec![
-        text_column("patient", "Patient", true),
-        text_column("payer", "Payer", false),
-        text_column("plan", "Plan", false),
-        column("sent", "Sent", ColumnKind::Date, None, false),
-        column(
-            "days_outstanding",
-            "Days outstanding",
-            ColumnKind::Count,
-            None,
-            false,
-        ),
-        column("turnaround", "Turnaround", ColumnKind::Count, None, false),
-        column(
-            "amount",
-            "Amount",
-            ColumnKind::Money,
-            Some(AMOUNT_BASIS),
-            false,
-        ),
-        text_column("status", "Status", false),
+        Column::phi_text("patient", "Patient"),
+        Column::text("payer", "Payer"),
+        Column::text("plan", "Plan"),
+        Column::date("sent", "Sent"),
+        Column::count("days_outstanding", "Days outstanding", None),
+        Column::count("turnaround", "Turnaround", None),
+        Column::money("amount", "Amount", AMOUNT_BASIS),
+        Column::text("status", "Status"),
     ]
 }
 
@@ -269,24 +243,12 @@ fn override_entries(db: &Db) -> rusqlite::Result<Vec<OverrideEntry>> {
 
 fn exception_columns() -> Vec<Column> {
     vec![
-        text_column("patient", "Patient", true),
-        column("booked_on", "Date booked", ColumnKind::Date, None, false),
-        column(
-            "planned_total",
-            "Planned total",
-            ColumnKind::Money,
-            Some(PLANNED_TOTAL_BASIS),
-            false,
-        ),
-        column(
-            "threshold",
-            "Threshold",
-            ColumnKind::Money,
-            Some(THRESHOLD_BASIS),
-            false,
-        ),
-        text_column("reason", "Override reason", false),
-        text_column("authorized_by", "Authorized by", false),
+        Column::phi_text("patient", "Patient"),
+        Column::date("booked_on", "Date booked"),
+        Column::money("planned_total", "Planned total", PLANNED_TOTAL_BASIS),
+        Column::money("threshold", "Threshold", THRESHOLD_BASIS),
+        Column::text("reason", "Override reason"),
+        Column::text("authorized_by", "Authorized by"),
     ]
 }
 

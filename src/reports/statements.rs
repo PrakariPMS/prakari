@@ -8,10 +8,9 @@ use crate::db::Db;
 use crate::patients::display_name;
 use crate::receipts::{self, ACCOUNTS_RECEIVABLE, OFFICE_CHART_ROLE, OpenReceivable};
 
-use super::ar_aging::in_scope;
+use super::common::office_in_scope;
 use super::model::{
-    AppliedFilter, Cell, Column, ColumnKind, Definition, Filter, Report, ReportError,
-    ReportRequest, Row,
+    AppliedFilter, Cell, Column, Definition, Filter, Report, ReportError, ReportRequest, Row,
 };
 
 pub(super) const VIEW: &str = "statements";
@@ -38,7 +37,7 @@ fn accounts(
     let mut accounts: BTreeMap<String, Account> = BTreeMap::new();
     for item in receivables
         .iter()
-        .filter(|item| in_scope(&item.office_id, held, office_id))
+        .filter(|item| office_in_scope(&item.office_id, held, office_id))
     {
         let account = accounts
             .entry(item.responsible_person_id.clone())
@@ -131,32 +130,11 @@ pub(super) fn contributing_patients(
 }
 
 fn columns() -> Vec<Column> {
-    [
-        ("account", "Account", ColumnKind::Text, None, true),
-        (
-            "patient_owes",
-            "Patient owes",
-            ColumnKind::Money,
-            Some(OWES_BASIS),
-            false,
-        ),
-        (
-            "oldest_charge",
-            "Oldest charge",
-            ColumnKind::Date,
-            None,
-            false,
-        ),
+    vec![
+        Column::phi_text("account", "Account"),
+        Column::money("patient_owes", "Patient owes", OWES_BASIS),
+        Column::date("oldest_charge", "Oldest charge"),
     ]
-    .into_iter()
-    .map(|(key, label, kind, basis, phi)| Column {
-        key: key.to_string(),
-        label: label.to_string(),
-        kind,
-        basis: basis.map(str::to_string),
-        phi,
-    })
-    .collect()
 }
 
 fn definitions() -> Vec<Definition> {

@@ -36,20 +36,7 @@ pub enum AdjustmentError {
     Database(rusqlite::Error),
 }
 
-impl From<rusqlite::Error> for AdjustmentError {
-    fn from(failure: rusqlite::Error) -> Self {
-        AdjustmentError::Database(failure)
-    }
-}
-
-impl From<ZoneError> for AdjustmentError {
-    fn from(failure: ZoneError) -> Self {
-        match failure {
-            ZoneError::Database(inner) => AdjustmentError::Database(inner),
-            other => AdjustmentError::Zone(other),
-        }
-    }
-}
+crate::commands::command_error_impl!(AdjustmentError => Adjustment, zone: zone, into: [Zone, Journal]);
 
 impl From<JournalError> for AdjustmentError {
     fn from(failure: JournalError) -> Self {
@@ -57,17 +44,6 @@ impl From<JournalError> for AdjustmentError {
             JournalError::Database(inner) => AdjustmentError::Database(inner),
             JournalError::Zone(inner) => AdjustmentError::from(inner),
             other => AdjustmentError::Journal(other),
-        }
-    }
-}
-
-impl From<AdjustmentError> for CommandError {
-    fn from(failure: AdjustmentError) -> Self {
-        match failure {
-            AdjustmentError::Database(inner) => CommandError::Database(inner),
-            AdjustmentError::Zone(inner) => CommandError::from(inner),
-            AdjustmentError::Journal(inner) => inner.into(),
-            other => CommandError::Adjustment(other),
         }
     }
 }

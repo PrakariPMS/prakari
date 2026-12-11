@@ -20,11 +20,7 @@ pub enum ClockBehind {
     Database(rusqlite::Error),
 }
 
-impl From<rusqlite::Error> for ClockBehind {
-    fn from(failure: rusqlite::Error) -> Self {
-        Self::Database(failure)
-    }
-}
+crate::commands::command_error_impl!(db: ClockBehind);
 
 impl fmt::Display for ClockBehind {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -52,11 +48,7 @@ pub enum AcceptClockError {
     Command(CommandError),
 }
 
-impl From<rusqlite::Error> for AcceptClockError {
-    fn from(failure: rusqlite::Error) -> Self {
-        Self::Database(failure)
-    }
-}
+crate::commands::command_error_impl!(db: AcceptClockError);
 
 impl From<CommandError> for AcceptClockError {
     fn from(failure: CommandError) -> Self {

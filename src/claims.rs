@@ -400,11 +400,7 @@ pub enum ClaimError {
     Database(rusqlite::Error),
 }
 
-impl From<rusqlite::Error> for ClaimError {
-    fn from(failure: rusqlite::Error) -> Self {
-        ClaimError::Database(failure)
-    }
-}
+crate::commands::command_error_impl!(ClaimError => Claim, into: [Receipt, Journal]);
 
 impl From<ReceiptError> for ClaimError {
     fn from(failure: ReceiptError) -> Self {
@@ -432,17 +428,6 @@ impl From<ClaimRefusal> for ClaimError {
             ClaimRefusal::LinkedClaim => ClaimError::LinkedClaim,
             ClaimRefusal::AlreadyClosed => ClaimError::AlreadyClosed,
             ClaimRefusal::AlreadyDiscarded => ClaimError::AlreadyDiscarded,
-        }
-    }
-}
-
-impl From<ClaimError> for CommandError {
-    fn from(failure: ClaimError) -> Self {
-        match failure {
-            ClaimError::Database(failure) => CommandError::Database(failure),
-            ClaimError::Receipt(failure) => failure.into(),
-            ClaimError::Journal(failure) => failure.into(),
-            other => CommandError::Claim(other),
         }
     }
 }

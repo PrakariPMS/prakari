@@ -1,6 +1,6 @@
 use axum::Json;
-use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, State};
+use axum::routing::{get, post};
 use chrono::NaiveDate;
 use prakari::commands::{CommandError, CommandRequest, Reader};
 use prakari::dates::{date_text, local_datetime_text, parse_date, parse_local_datetime};
@@ -16,7 +16,8 @@ use prakari::sha256::sha256_hex;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    ApiError, AppState, Authenticated, OfficeQuery, Params, ReplacementVisit, payload_hash, refusal,
+    ApiError, ApiRoutes, AppState, Authenticated, IdempotencyMapping, OfficeQuery, Params,
+    ReplacementVisit, StrictJson, map_common_command_error, refusal, require_idempotency_key,
 };
 use crate::payload::{
     BookAppointmentRequest, BookedAppointmentPayload, BookingAppointmentTypePayload,
@@ -26,11 +27,32 @@ use crate::payload::{
     ReservationConflictPayload, ShiftProviderDayRequest, ShiftedDayPayload,
 };
 
+pub(super) fn routes() -> ApiRoutes {
+    ApiRoutes::new()
+        .query_route("/day-book", get(read_day_book))
+        .query_route("/schedule/gap-candidates", get(read_gap_candidates))
+        .query_route("/schedule/month-openings", get(read_month_openings))
+        .query_route("/appointment-types", get(list_appointment_types))
+        .query_route("/booking-providers", get(read_booking_providers))
+        .query_route("/booking-openings", get(read_booking_openings))
+        .route("/appointments", post(post_appointment))
+        .route(
+            "/appointments/{appointment_id}/reschedule",
+            post(post_reschedule),
+        )
+        .query_route(
+            "/appointments/{appointment_id}/move-check",
+            get(read_move_check),
+        )
+        .route("/appointments/{appointment_id}/rebook", post(post_rebook))
+        .route("/appointments/{appointment_id}/shift", post(post_shift))
+}
+
 const RECALL_FROM: &str = "recall";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct DayBookQuery {
+struct DayBookQuery {
     office_id: String,
     date: String,
 }
@@ -46,29 +68,23 @@ fn day_book_failure(failure: DayBookError) -> ApiError {
     }
 }
 
-pub(super) async fn read_day_book(
+async fn read_day_book(
     State(app): State<AppState>,
     caller: Authenticated,
     Params(query): Params<DayBookQuery>,
 ) -> Result<Json<DayBookPayload>, ApiError> {
     let date = parse_date(&query.date).ok_or(ApiError::InvalidDate)?;
     let book = app
-        .store
-        .call(move |db| {
-            let reader = Reader {
-                user_id: &caller.user_id,
-            };
-            day_book::day_book(db, &reader, &query.office_id, date)
+        .run_read(caller, move |db, reader| {
+            day_book::day_book(db, reader, &query.office_id, date).map_err(day_book_failure)
         })
-        .await
-        .map_err(ApiError::internal)?
-        .map_err(day_book_failure)?;
+        .await?;
     Ok(Json(book.into()))
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct GapCandidatesHttpQuery {
+struct GapCandidatesHttpQuery {
     office_id: String,
     date: String,
     operatory_id: String,
@@ -78,27 +94,27 @@ pub(super) struct GapCandidatesHttpQuery {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct MonthOpeningsHttpQuery {
+struct MonthOpeningsHttpQuery {
     office_id: String,
     month: String,
 }
 
 fn schedule_read_failure(failure: CommandError) -> ApiError {
-    match failure {
-        CommandError::SystemUser | CommandError::UnknownUser | CommandError::Deactivated => {
-            ApiError::Unauthenticated
-        }
-        CommandError::Forbidden { .. } => ApiError::Forbidden,
-        CommandError::Zone(ZoneError::UnknownOffice | ZoneError::UnknownPractice) => {
-            ApiError::NotFound
-        }
-        CommandError::Booking(BookingError::OperatoryNotAtOffice | BookingError::UnknownOffice) => {
-            ApiError::NotFound
-        }
-        CommandError::Booking(BookingError::LocalTime(_)) => ApiError::InvalidDate,
-        CommandError::Booking(BookingError::InvalidSearch) => ApiError::InvalidQuery,
-        other => ApiError::internal(other),
-    }
+    map_common_command_error(
+        failure,
+        IdempotencyMapping::Unexpected,
+        |other| match other {
+            CommandError::Zone(ZoneError::UnknownOffice | ZoneError::UnknownPractice) => {
+                ApiError::NotFound
+            }
+            CommandError::Booking(
+                BookingError::OperatoryNotAtOffice | BookingError::UnknownOffice,
+            ) => ApiError::NotFound,
+            CommandError::Booking(BookingError::LocalTime(_)) => ApiError::InvalidDate,
+            CommandError::Booking(BookingError::InvalidSearch) => ApiError::InvalidQuery,
+            other => ApiError::internal(other),
+        },
+    )
 }
 
 fn parse_year_month(text: &str) -> Option<(i32, u32)> {
@@ -115,7 +131,7 @@ fn parse_year_month(text: &str) -> Option<(i32, u32)> {
     NaiveDate::from_ymd_opt(year, month, 1).map(|_| (year, month))
 }
 
-pub(super) async fn read_gap_candidates(
+async fn read_gap_candidates(
     State(app): State<AppState>,
     caller: Authenticated,
     Params(query): Params<GapCandidatesHttpQuery>,
@@ -129,30 +145,25 @@ pub(super) async fn read_gap_candidates(
     let duration_minutes = visit_minutes(query.duration_minutes.trim())?;
     let start_local = query.start_local.trim().to_string();
     let rows = app
-        .store
-        .call(move |db| {
-            let reader = Reader {
-                user_id: &caller.user_id,
-            };
+        .run_read(caller, move |db, reader| {
             day_book::matching_gap_candidates(
                 db,
-                &reader,
+                reader,
                 &office_id,
                 date,
                 &operatory_id,
                 &start_local,
                 duration_minutes,
             )
+            .map_err(schedule_read_failure)
         })
-        .await
-        .map_err(ApiError::internal)?
-        .map_err(schedule_read_failure)?;
+        .await?;
     Ok(Json(
         rows.into_iter().map(GapCandidatePayload::from).collect(),
     ))
 }
 
-pub(super) async fn read_month_openings(
+async fn read_month_openings(
     State(app): State<AppState>,
     caller: Authenticated,
     Params(query): Params<MonthOpeningsHttpQuery>,
@@ -165,16 +176,11 @@ pub(super) async fn read_month_openings(
     let (year, month) = parse_year_month(&month_text).ok_or(ApiError::InvalidDate)?;
     let office_for_call = office_id.clone();
     let days = app
-        .store
-        .call(move |db| {
-            let reader = Reader {
-                user_id: &caller.user_id,
-            };
-            day_book::month_open_slot_counts(db, &reader, &office_for_call, year, month)
+        .run_read(caller, move |db, reader| {
+            day_book::month_open_slot_counts(db, reader, &office_for_call, year, month)
+                .map_err(schedule_read_failure)
         })
-        .await
-        .map_err(ApiError::internal)?
-        .map_err(schedule_read_failure)?;
+        .await?;
     Ok(Json(MonthOpeningsPayload {
         office_id,
         month: month_text,
@@ -184,7 +190,7 @@ pub(super) async fn read_month_openings(
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct BookingProvidersHttpQuery {
+struct BookingProvidersHttpQuery {
     office_id: String,
     date: String,
     appointment_type_id: String,
@@ -193,7 +199,7 @@ pub(super) struct BookingProvidersHttpQuery {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct BookingOpeningsHttpQuery {
+struct BookingOpeningsHttpQuery {
     office_id: String,
     appointment_type_id: String,
     patient_id: String,
@@ -210,7 +216,7 @@ pub(super) struct BookingOpeningsHttpQuery {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct MoveCheckHttpQuery {
+struct MoveCheckHttpQuery {
     starts_local: String,
     minutes: String,
     operatory_id: String,
@@ -233,16 +239,17 @@ pub(super) fn booking_refusal(db: &Db, reader: &Reader, failure: BookingError) -
         BookingError::InvalidSearch => ApiError::InvalidQuery,
         BookingError::SlotNoLongerFree { conflicts } => {
             match conflict_payloads(db, reader, conflicts) {
-                Ok(conflicts) => ApiError::SlotConflict {
-                    conflicts,
-                    message: "That time is no longer free.".to_string(),
+                Ok(conflicts) => ApiError::slot_conflict(crate::payload::SlotConflictPayload {
+                    error: String::new(),
+                    message: Some("That time is no longer free.".to_string()),
                     role: None,
                     override_allowed: false,
+                    conflicts,
                     other_office_id: None,
                     other_office_name: None,
                     travel_minutes: None,
                     travel_required: None,
-                },
+                }),
                 Err(failure) => failure,
             }
         }
@@ -315,16 +322,17 @@ pub(super) fn booking_refusal(db: &Db, reader: &Reader, failure: BookingError) -
                 }
             };
             match conflict_payloads(db, reader, conflicts) {
-                Ok(conflicts) => ApiError::SlotConflict {
-                    conflicts,
-                    message,
+                Ok(conflicts) => ApiError::slot_conflict(crate::payload::SlotConflictPayload {
+                    error: String::new(),
+                    message: Some(message),
                     role: Some(role.into()),
                     override_allowed: overridable,
+                    conflicts,
                     other_office_id: None,
                     other_office_name: None,
                     travel_minutes: None,
                     travel_required: None,
-                },
+                }),
                 Err(failure) => failure,
             }
         }
@@ -347,16 +355,17 @@ pub(super) fn booking_refusal(db: &Db, reader: &Reader, failure: BookingError) -
                 format!("{provider_name} is scheduled at {other_office_name}.")
             };
             match conflict_payloads(db, reader, conflicts) {
-                Ok(conflicts) => ApiError::SlotConflict {
-                    conflicts,
-                    message,
+                Ok(conflicts) => ApiError::slot_conflict(crate::payload::SlotConflictPayload {
+                    error: String::new(),
+                    message: Some(message),
                     role: Some(role.into()),
                     override_allowed: !travel_required,
+                    conflicts,
                     other_office_id: Some(other_office_id),
                     other_office_name: Some(other_office_name),
                     travel_minutes: Some(travel_minutes),
                     travel_required: Some(travel_required),
-                },
+                }),
                 Err(failure) => failure,
             }
         }
@@ -368,8 +377,8 @@ pub(super) fn booking_refusal(db: &Db, reader: &Reader, failure: BookingError) -
             planned_total_cents,
             threshold_cents,
             overridable,
-        } => ApiError::PredeterminationRequired {
-            message: format!(
+        } => ApiError::predetermination_required(
+            format!(
                 "Planned treatment ({}) exceeds the practice's {} predetermination rule. A manager override with a reason is required.",
                 dollars_commas(planned_total_cents),
                 dollars_commas(threshold_cents),
@@ -377,7 +386,7 @@ pub(super) fn booking_refusal(db: &Db, reader: &Reader, failure: BookingError) -
             planned_total_cents,
             threshold_cents,
             overridable,
-        },
+        ),
         BookingError::PredeterminationOverrideReasonTooShort => refusal(
             "reason_too_short",
             "Enter an override reason of at least 10 characters.",
@@ -388,8 +397,8 @@ pub(super) fn booking_refusal(db: &Db, reader: &Reader, failure: BookingError) -
             window_months,
             release_hours,
             overridable,
-        } => ApiError::ReliabilityRestricted {
-            message: match release_hours {
+        } => ApiError::reliability_restricted(
+            match release_hours {
                 Some(hours) => format!(
                     "Prime-time booking restricted: patient has {effective_misses} effective missed visits in the last {window_months} months (policy limit {restrict_threshold}). Standard prime-time slots open within {hours} hours unless an override is recorded."
                 ),
@@ -401,8 +410,8 @@ pub(super) fn booking_refusal(db: &Db, reader: &Reader, failure: BookingError) -
             restrict_threshold,
             window_months,
             release_hours,
-            override_allowed: overridable,
-        },
+            overridable,
+        ),
         BookingError::ReliabilityOverrideReasonRequired => refusal(
             "reason_required",
             "Enter a reason to override the reliability restriction.",
@@ -540,10 +549,11 @@ fn reason_text(db: &Db, reader: &Reader, reason: ShiftReason) -> Result<String, 
         )),
         ShiftReason::AfterMidnight => Ok("it would end after midnight".to_string()),
         ShiftReason::Refused(cause) => match booking_refusal(db, reader, *cause) {
-            ApiError::Refused { message, .. } | ApiError::SlotConflict { message, .. } => {
-                Ok(message.trim_end_matches('.').to_string())
-            }
-            other => Err(other),
+            ApiError::Refused { message, .. } => Ok(message.trim_end_matches('.').to_string()),
+            other => match other.slot_conflict_message() {
+                Some(message) => Ok(message.trim_end_matches('.').to_string()),
+                None => Err(other),
+            },
         },
     }
 }
@@ -644,20 +654,10 @@ fn replacement_refusal(db: &Db, reader: &Reader, appointment_id: &str) -> ApiErr
 }
 
 pub(super) fn booking_failure(db: &Db, reader: &Reader, failure: CommandError) -> ApiError {
-    match failure {
-        CommandError::SystemUser | CommandError::UnknownUser | CommandError::Deactivated => {
-            ApiError::Unauthenticated
-        }
-        CommandError::Forbidden { .. } => ApiError::Forbidden,
-        CommandError::IdempotencyKeyReused { .. } => ApiError::Conflict("idempotency_key_reused"),
-        CommandError::OfflineClockSkewExceeded {
-            office_pc_id,
-            skew_ms,
-            limit_ms,
-        } => ApiError::offline_clock_skew_exceeded(office_pc_id, skew_ms, limit_ms),
+    map_common_command_error(failure, IdempotencyMapping::Conflict, |other| match other {
         CommandError::Booking(failure) => booking_refusal(db, reader, failure),
         other => ApiError::internal(other),
-    }
+    })
 }
 
 fn provider_choice(text: &str) -> Result<ProviderChoice<'_>, ApiError> {
@@ -698,54 +698,44 @@ fn visit_minutes(text: &str) -> Result<i64, ApiError> {
     text.parse::<i64>().map_err(|_| ApiError::InvalidQuery)
 }
 
-pub(super) async fn list_appointment_types(
+async fn list_appointment_types(
     State(app): State<AppState>,
     caller: Authenticated,
     Params(query): Params<OfficeQuery>,
 ) -> Result<Json<Vec<BookingAppointmentTypePayload>>, ApiError> {
     let types = app
-        .store
-        .call(move |db| {
-            let reader = Reader {
-                user_id: &caller.user_id,
-            };
-            schedule::appointment_types(db, &reader, &query.office_id)
+        .run_read(caller, move |db, reader| {
+            schedule::appointment_types(db, reader, &query.office_id)
                 .map(|types| types.into_iter().map(Into::into).collect())
-                .map_err(|failure| booking_failure(db, &reader, failure))
+                .map_err(|failure| booking_failure(db, reader, failure))
         })
-        .await
-        .map_err(ApiError::internal)??;
+        .await?;
     Ok(Json(types))
 }
 
-pub(super) async fn read_booking_providers(
+async fn read_booking_providers(
     State(app): State<AppState>,
     caller: Authenticated,
     Params(query): Params<BookingProvidersHttpQuery>,
 ) -> Result<Json<BookingProvidersPayload>, ApiError> {
     let on = parse_date(&query.date).ok_or(ApiError::InvalidDate)?;
     let listed = app
-        .store
-        .call(move |db| {
-            let reader = Reader {
-                user_id: &caller.user_id,
-            };
+        .run_read(caller, move |db, reader| {
             let providers = BookingProviderQuery {
                 office_id: &query.office_id,
                 on,
                 appointment_type_id: &query.appointment_type_id,
                 patient_id: &query.patient_id,
             };
-            schedule::booking_providers(db, &reader, &providers)
+            schedule::booking_providers(db, reader, &providers)
                 .map(BookingProvidersPayload::from)
-                .map_err(|failure| booking_failure(db, &reader, failure))
+                .map_err(|failure| booking_failure(db, reader, failure))
         })
-        .await
-        .map_err(ApiError::internal)??;
+        .await?;
     Ok(Json(listed))
 }
 
-pub(super) async fn read_booking_openings(
+async fn read_booking_openings(
     State(app): State<AppState>,
     caller: Authenticated,
     Params(query): Params<BookingOpeningsHttpQuery>,
@@ -753,13 +743,9 @@ pub(super) async fn read_booking_openings(
     let window = opening_window(&query)?;
     let minutes = visit_minutes(&query.minutes)?;
     let openings = app
-        .store
-        .call(move |db| {
+        .run_read(caller, move |db, reader| {
             let provider = provider_choice(&query.provider)?;
             let exam_dentist = exam_dentist_choice(query.exam_dentist.as_deref())?;
-            let reader = Reader {
-                user_id: &caller.user_id,
-            };
             let Some((from, through)) = window else {
                 let recall = RecallOpeningsQuery {
                     office_id: &query.office_id,
@@ -769,9 +755,9 @@ pub(super) async fn read_booking_openings(
                     provider,
                     exam_dentist,
                 };
-                return schedule::recall_openings(db, &reader, &recall)
+                return schedule::recall_openings(db, reader, &recall)
                     .map(BookingOpeningsPayload::from)
-                    .map_err(|failure| booking_failure(db, &reader, failure));
+                    .map_err(|failure| booking_failure(db, reader, failure));
             };
             let search = BookingOpeningsQuery {
                 office_id: &query.office_id,
@@ -784,12 +770,11 @@ pub(super) async fn read_booking_openings(
                 exam_dentist,
                 except_appointment_id: query.appointment_id.as_deref(),
             };
-            schedule::booking_openings(db, &reader, &search)
+            schedule::booking_openings(db, reader, &search)
                 .map(BookingOpeningsPayload::from)
-                .map_err(|failure| booking_failure(db, &reader, failure))
+                .map_err(|failure| booking_failure(db, reader, failure))
         })
-        .await
-        .map_err(ApiError::internal)??;
+        .await?;
     Ok(Json(openings))
 }
 
@@ -847,24 +832,21 @@ fn reschedule_request_hash(
     Ok(sha256_hex(text.as_bytes()))
 }
 
-pub(super) async fn post_reschedule(
+async fn post_reschedule(
     State(app): State<AppState>,
     caller: Authenticated,
     Path(appointment_id): Path<String>,
-    body: Result<Json<RescheduleAppointmentRequest>, JsonRejection>,
+    StrictJson(body): StrictJson<RescheduleAppointmentRequest>,
 ) -> Result<Json<BookedAppointmentPayload>, ApiError> {
-    let Json(body) = body.map_err(|_| ApiError::MalformedBody)?;
-    if body.idempotency_key.is_empty() {
-        return Err(ApiError::EmptyIdempotencyKey);
-    }
-    let user_id = caller.user_id;
+    require_idempotency_key(&body.idempotency_key)?;
+    let request_hash = reschedule_request_hash(&appointment_id, &body)?;
     let booked = app
-        .store
-        .call(move |db| {
-            let reader = Reader { user_id: &user_id };
-            let request_hash = reschedule_request_hash(&appointment_id, &body)?;
+        .run_call(move |db| {
+            let reader = Reader {
+                user_id: &caller.user_id,
+            };
             let request = CommandRequest {
-                user_id: &user_id,
+                user_id: &caller.user_id,
                 idempotency_key: &body.idempotency_key,
                 request_hash: &request_hash,
             };
@@ -892,42 +874,36 @@ pub(super) async fn post_reschedule(
             .map(BookedAppointmentPayload::from)
             .map_err(|failure| booking_failure(db, &reader, failure))
         })
-        .await
-        .map_err(ApiError::internal)??;
+        .await?;
     Ok(Json(booked))
 }
 
-pub(super) async fn post_shift(
+async fn post_shift(
     State(app): State<AppState>,
     caller: Authenticated,
     Path(appointment_id): Path<String>,
-    body: Result<Json<ShiftProviderDayRequest>, JsonRejection>,
+    StrictJson(body): StrictJson<ShiftProviderDayRequest>,
 ) -> Result<Json<ShiftedDayPayload>, ApiError> {
-    let Json(body) = body.map_err(|_| ApiError::MalformedBody)?;
-    if body.idempotency_key.is_empty() {
-        return Err(ApiError::EmptyIdempotencyKey);
-    }
-    let user_id = caller.user_id;
+    let key = body.idempotency_key.clone();
     let shifted = app
-        .store
-        .call(move |db| {
-            let reader = Reader { user_id: &user_id };
-            let request_hash = payload_hash(&(&appointment_id, &body))?;
-            let request = CommandRequest {
-                user_id: &user_id,
-                idempotency_key: &body.idempotency_key,
-                request_hash: &request_hash,
-            };
-            let shift = ProviderShift {
-                minutes: body.minutes,
-                until_local: body.until_local.as_deref(),
-            };
-            schedule::shift_provider_day(db, &request, &appointment_id, &shift)
-                .map(ShiftedDayPayload::from)
-                .map_err(|failure| booking_failure(db, &reader, failure))
-        })
-        .await
-        .map_err(ApiError::internal)??;
+        .run_command(
+            caller,
+            key,
+            AppState::hash(&(&appointment_id, &body)),
+            move |db, request| {
+                let reader = Reader {
+                    user_id: request.user_id,
+                };
+                let shift = ProviderShift {
+                    minutes: body.minutes,
+                    until_local: body.until_local.as_deref(),
+                };
+                schedule::shift_provider_day(db, request, &appointment_id, &shift)
+                    .map(ShiftedDayPayload::from)
+                    .map_err(|failure| booking_failure(db, &reader, failure))
+            },
+        )
+        .await?;
     Ok(Json(shifted))
 }
 
@@ -951,24 +927,21 @@ fn rebook_request_hash(
     Ok(sha256_hex(format!("rebook\n{text}").as_bytes()))
 }
 
-pub(super) async fn post_rebook(
+async fn post_rebook(
     State(app): State<AppState>,
     caller: Authenticated,
     Path(appointment_id): Path<String>,
-    body: Result<Json<RebookAppointmentRequest>, JsonRejection>,
+    StrictJson(body): StrictJson<RebookAppointmentRequest>,
 ) -> Result<Json<BookedAppointmentPayload>, ApiError> {
-    let Json(body) = body.map_err(|_| ApiError::MalformedBody)?;
-    if body.idempotency_key.is_empty() {
-        return Err(ApiError::EmptyIdempotencyKey);
-    }
-    let user_id = caller.user_id;
+    require_idempotency_key(&body.idempotency_key)?;
+    let request_hash = rebook_request_hash(&appointment_id, &body)?;
     let booked = app
-        .store
-        .call(move |db| {
-            let reader = Reader { user_id: &user_id };
-            let request_hash = rebook_request_hash(&appointment_id, &body)?;
+        .run_call(move |db| {
+            let reader = Reader {
+                user_id: &caller.user_id,
+            };
             let request = CommandRequest {
-                user_id: &user_id,
+                user_id: &caller.user_id,
                 idempotency_key: &body.idempotency_key,
                 request_hash: &request_hash,
             };
@@ -994,38 +967,32 @@ pub(super) async fn post_rebook(
             .map(BookedAppointmentPayload::from)
             .map_err(|failure| booking_failure(db, &reader, failure))
         })
-        .await
-        .map_err(ApiError::internal)??;
+        .await?;
     Ok(Json(booked))
 }
 
-pub(super) async fn read_move_check(
+async fn read_move_check(
     State(app): State<AppState>,
     caller: Authenticated,
     Path(appointment_id): Path<String>,
     Params(query): Params<MoveCheckHttpQuery>,
 ) -> Result<Json<MoveCheckPayload>, ApiError> {
     let minutes = visit_minutes(&query.minutes)?;
-    app.store
-        .call(move |db| {
-            let reader = Reader {
-                user_id: &caller.user_id,
-            };
-            let move_to = TypedMove {
-                starts_local: &query.starts_local,
-                minutes,
-                operatory_id: &query.operatory_id,
-                provider_id: &query.provider_id,
-                exam_dentist_id: query.exam_dentist_id.as_deref(),
-                double_booking_override: None,
-            };
-            schedule::check_move(db, &reader, &appointment_id, &move_to)
-                .map(|()| MoveCheckPayload { free: true })
-                .map_err(|failure| booking_failure(db, &reader, failure))
-        })
-        .await
-        .map_err(ApiError::internal)?
-        .map(Json)
+    app.run_read(caller, move |db, reader| {
+        let move_to = TypedMove {
+            starts_local: &query.starts_local,
+            minutes,
+            operatory_id: &query.operatory_id,
+            provider_id: &query.provider_id,
+            exam_dentist_id: query.exam_dentist_id.as_deref(),
+            double_booking_override: None,
+        };
+        schedule::check_move(db, reader, &appointment_id, &move_to)
+            .map(|()| MoveCheckPayload { free: true })
+            .map_err(|failure| booking_failure(db, reader, failure))
+    })
+    .await
+    .map(Json)
 }
 
 fn booking_request_hash(body: &BookAppointmentRequest) -> Result<String, ApiError> {
@@ -1047,23 +1014,20 @@ fn booking_request_hash(body: &BookAppointmentRequest) -> Result<String, ApiErro
     Ok(sha256_hex(text.as_bytes()))
 }
 
-pub(super) async fn post_appointment(
+async fn post_appointment(
     State(app): State<AppState>,
     caller: Authenticated,
-    body: Result<Json<BookAppointmentRequest>, JsonRejection>,
+    StrictJson(body): StrictJson<BookAppointmentRequest>,
 ) -> Result<Json<BookedAppointmentPayload>, ApiError> {
-    let Json(body) = body.map_err(|_| ApiError::MalformedBody)?;
-    if body.idempotency_key.is_empty() {
-        return Err(ApiError::EmptyIdempotencyKey);
-    }
-    let user_id = caller.user_id;
+    require_idempotency_key(&body.idempotency_key)?;
+    let request_hash = booking_request_hash(&body)?;
     let booked = app
-        .store
-        .call(move |db| {
-            let reader = Reader { user_id: &user_id };
-            let request_hash = booking_request_hash(&body)?;
+        .run_call(move |db| {
+            let reader = Reader {
+                user_id: &caller.user_id,
+            };
             let request = CommandRequest {
-                user_id: &user_id,
+                user_id: &caller.user_id,
                 idempotency_key: &body.idempotency_key,
                 request_hash: &request_hash,
             };
@@ -1094,8 +1058,7 @@ pub(super) async fn post_appointment(
             .map(BookedAppointmentPayload::from)
             .map_err(|failure| booking_failure(db, &reader, failure))
         })
-        .await
-        .map_err(ApiError::internal)??;
+        .await?;
     Ok(Json(booked))
 }
 

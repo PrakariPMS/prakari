@@ -278,20 +278,80 @@ pub enum CommandError {
     },
 }
 
-impl From<rusqlite::Error> for CommandError {
-    fn from(failure: rusqlite::Error) -> Self {
-        CommandError::Database(failure)
-    }
-}
-
-impl From<ZoneError> for CommandError {
-    fn from(failure: ZoneError) -> Self {
-        match failure {
-            ZoneError::Database(failure) => CommandError::Database(failure),
-            other => CommandError::Zone(other),
+macro_rules! command_error_impl {
+    (db: $err:ty $(,)?) => {
+        impl From<rusqlite::Error> for $err {
+            fn from(failure: rusqlite::Error) -> Self {
+                Self::Database(failure)
+            }
         }
-    }
+    };
+
+    (zone: $err:ty $(,)?) => {
+        impl From<crate::local_time::ZoneError> for $err {
+            fn from(failure: crate::local_time::ZoneError) -> Self {
+                match failure {
+                    crate::local_time::ZoneError::Database(inner) => Self::Database(inner),
+                    other => Self::Zone(other),
+                }
+            }
+        }
+    };
+
+    (zone_wrap: $err:ty $(,)?) => {
+        impl From<crate::local_time::ZoneError> for $err {
+            fn from(failure: crate::local_time::ZoneError) -> Self {
+                Self::Zone(failure)
+            }
+        }
+    };
+
+    (zone_office: $err:ty $(,)?) => {
+        impl From<crate::local_time::ZoneError> for $err {
+            fn from(failure: crate::local_time::ZoneError) -> Self {
+                match failure {
+                    crate::local_time::ZoneError::Database(inner) => Self::Database(inner),
+                    crate::local_time::ZoneError::UnknownOffice => Self::UnknownOffice,
+                    other => Self::Zone(other),
+                }
+            }
+        }
+    };
+
+    (direct: $err:ty => $variant:ident $(,)?) => {
+        impl From<$err> for crate::commands::CommandError {
+            fn from(failure: $err) -> Self {
+                crate::commands::CommandError::$variant(failure)
+            }
+        }
+    };
+
+    (
+        $err:ident => $variant:ident
+        $(, zone: $zone_mode:ident)?
+        $(, into: [$($into_var:ident),+ $(,)?])?
+        $(, boxed_into: [$($box_var:ident),+ $(,)?])?
+        $(,)?
+    ) => {
+        crate::commands::command_error_impl!(db: $err);
+        $(crate::commands::command_error_impl!($zone_mode: $err);)?
+
+        impl From<$err> for crate::commands::CommandError {
+            fn from(failure: $err) -> Self {
+                match failure {
+                    $err::Database(inner) => crate::commands::CommandError::Database(inner),
+                    $($($err::$into_var(inner) => inner.into(),)+)?
+                    $($($err::$box_var(inner) => (*inner).into(),)+)?
+                    other => crate::commands::CommandError::$variant(other),
+                }
+            }
+        }
+    };
 }
+pub(crate) use command_error_impl;
+
+command_error_impl!(db: CommandError);
+command_error_impl!(zone: CommandError);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum FailureOutcome {
@@ -319,11 +379,7 @@ enum EntryError {
     Database(rusqlite::Error),
 }
 
-impl From<rusqlite::Error> for EntryError {
-    fn from(failure: rusqlite::Error) -> Self {
-        Self::Database(failure)
-    }
-}
+command_error_impl!(db: EntryError);
 
 pub fn run_chart_entry<T>(
     db: &Db,

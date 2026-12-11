@@ -20,14 +20,15 @@ use api::hosted_replication::{
 };
 use api::startup;
 use axum::Router;
-use axum::body::{Body, to_bytes};
-use axum::http::{Method, Request, StatusCode, header};
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
 use chrono::{DateTime, FixedOffset, NaiveDate, NaiveDateTime};
 use prakari::backup::{self, Scheduler, SnapshotSchedule};
 use prakari::db::{Clock, Db};
 use prakari::demo::{DEMO_MANAGER_USER_ID, DEMO_OFFICE_ID, DEMO_USER_ID};
 use serde_json::{Value, json};
-use tower::ServiceExt;
+
+use crate::common::{self, get as get_with_cookie, sign_in};
 
 const TEST_BUCKET: &str = "prakari-hosted-backups";
 const TEST_REGION: &str = "us-west-2";
@@ -142,44 +143,13 @@ impl ReplicationProbe for FakeProbe {
 }
 
 async fn send(app: &Router, request: Request<Body>) -> (StatusCode, Value, Option<String>) {
-    let response = app.clone().oneshot(request).await.unwrap();
-    let status = response.status();
-    let cookie = response.headers().get(header::SET_COOKIE).map(|value| {
-        value
-            .to_str()
-            .unwrap()
-            .split(';')
-            .next()
-            .unwrap()
-            .to_string()
-    });
-    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-    let json = if body.is_empty() {
+    let reply = common::send(app, request).await;
+    let json = if reply.body.is_empty() {
         Value::Null
     } else {
-        serde_json::from_slice(&body).unwrap()
+        reply.json()
     };
-    (status, json, cookie)
-}
-
-async fn sign_in(app: &Router, user_id: &str) -> String {
-    let request = Request::builder()
-        .method(Method::POST)
-        .uri("/api/session")
-        .header(header::CONTENT_TYPE, "application/json")
-        .body(Body::from(json!({ "user_id": user_id }).to_string()))
-        .unwrap();
-    let (status, _, cookie) = send(app, request).await;
-    assert_eq!(status, StatusCode::OK);
-    cookie.unwrap()
-}
-
-fn get_with_cookie(uri: &str, cookie: Option<&str>) -> Request<Body> {
-    let mut builder = Request::builder().method(Method::GET).uri(uri);
-    if let Some(cookie) = cookie {
-        builder = builder.header(header::COOKIE, cookie);
-    }
-    builder.body(Body::empty()).unwrap()
+    (reply.status, json, reply.cookie_pair())
 }
 
 #[test]

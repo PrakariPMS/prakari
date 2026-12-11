@@ -1,25 +1,10 @@
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DeliveryState {
-    Pending,
-    Sent,
-    Failed,
-    Unknown,
-}
-
-impl DeliveryState {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Pending => "pending",
-            Self::Sent => "sent",
-            Self::Failed => "failed",
-            Self::Unknown => "unknown",
-        }
-    }
-
-    pub fn parse(value: &str) -> Option<Self> {
-        [Self::Pending, Self::Sent, Self::Failed, Self::Unknown]
-            .into_iter()
-            .find(|state| state.as_str() == value)
+closed_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum DeliveryState {
+        Pending => "pending",
+        Sent => "sent",
+        Failed => "failed",
+        Unknown => "unknown",
     }
 }
 

@@ -1,6 +1,6 @@
 use axum::Json;
-use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, State};
+use axum::routing::post;
 use prakari::chart_events;
 use prakari::chart_state::{self};
 use prakari::clinical::{self};
@@ -20,8 +20,14 @@ use prakari::plans;
 use prakari::sha256::sha256_hex;
 
 use super::chart_refusals::{chart_command_failure, undo_failure};
-use super::{ApiError, AppState, Authenticated, refusal};
+use super::{
+    ApiError, ApiRoutes, AppState, Authenticated, StrictJson, refusal, require_idempotency_key,
+};
 use crate::payload::{self, ChartCommandRequest, ChartCommandResult, PerioWrittenPayload};
+
+pub(super) fn routes() -> ApiRoutes {
+    ApiRoutes::new().route("/charts/{chart_id}/commands", post(post_chart_command))
+}
 
 const RECORD_FINDING: &str = "record_finding";
 const SAVE_PLAN_VERSION: &str = "save_plan_version";
@@ -1052,23 +1058,18 @@ fn run_chart_entry(
     combine_entry(recorded)
 }
 
-pub(super) async fn post_chart_command(
+async fn post_chart_command(
     State(app): State<AppState>,
     Path(chart_id): Path<String>,
     caller: Authenticated,
-    body: Result<Json<ChartCommandRequest>, JsonRejection>,
+    StrictJson(body): StrictJson<ChartCommandRequest>,
 ) -> Result<Json<ChartCommandResult>, ApiError> {
-    let Json(body) = body.map_err(|_| ApiError::MalformedBody)?;
-    if body.idempotency_key.is_empty() {
-        return Err(ApiError::EmptyIdempotencyKey);
-    }
+    require_idempotency_key(&body.idempotency_key)?;
     let user_id = caller.user_id;
     let idempotency_key = body.idempotency_key;
     let commands = body.commands;
     let result = app
-        .store
-        .call(move |db| run_chart_entry(db, &chart_id, &user_id, &idempotency_key, &commands))
-        .await
-        .map_err(ApiError::internal)??;
+        .run_call(move |db| run_chart_entry(db, &chart_id, &user_id, &idempotency_key, &commands))
+        .await?;
     Ok(Json(result))
 }

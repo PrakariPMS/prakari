@@ -1,6 +1,8 @@
 use chrono::{Duration, NaiveDate, NaiveDateTime};
 use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ToSql, ToSqlOutput, ValueRef};
 use rusqlite::{OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+use ts_rs::TS;
 
 use crate::claims::{self, ClaimError};
 use crate::commands::{self, CommandError, CommandRequest, ReadOutcome, ReadTarget, Reader};
@@ -187,11 +189,7 @@ pub enum OutboxError {
     Database(rusqlite::Error),
 }
 
-impl From<rusqlite::Error> for OutboxError {
-    fn from(failure: rusqlite::Error) -> Self {
-        OutboxError::Database(failure)
-    }
-}
+crate::commands::command_error_impl!(db: OutboxError);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NewInboxMessage<'a> {
@@ -730,7 +728,9 @@ fn backoff(attempts: i64) -> Duration {
     Duration::seconds(BASE_BACKOFF_SECONDS << doublings)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(rename = "BatchMessageChannelPayload")]
 pub enum MessagingChannel {
     Sms,
     Email,
@@ -778,7 +778,9 @@ impl FromSql for MessagingChannel {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(rename = "BatchMessagePurposePayload")]
 pub enum MessagingPurpose {
     AppointmentReminders,
     Recall,
@@ -962,30 +964,7 @@ pub enum MessagingError {
     Database(rusqlite::Error),
 }
 
-impl From<rusqlite::Error> for MessagingError {
-    fn from(failure: rusqlite::Error) -> Self {
-        MessagingError::Database(failure)
-    }
-}
-
-impl From<ZoneError> for MessagingError {
-    fn from(failure: ZoneError) -> Self {
-        match failure {
-            ZoneError::Database(database) => MessagingError::Database(database),
-            other => MessagingError::Zone(other),
-        }
-    }
-}
-
-impl From<MessagingError> for CommandError {
-    fn from(failure: MessagingError) -> Self {
-        match failure {
-            MessagingError::Database(database) => CommandError::Database(database),
-            MessagingError::Zone(zone) => CommandError::Zone(zone),
-            other => CommandError::Messaging(other),
-        }
-    }
-}
+crate::commands::command_error_impl!(MessagingError => Messaging, zone: zone, into: [Zone]);
 
 fn require_active_person(db: &Db, person_id: &str) -> Result<Option<NaiveDate>, MessagingError> {
     let found: Option<(Option<NaiveDate>, String)> = db

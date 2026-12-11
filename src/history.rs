@@ -1,5 +1,7 @@
 use chrono::{NaiveDate, NaiveDateTime};
 use rusqlite::{OptionalExtension, params};
+use serde::Serialize;
+use ts_rs::TS;
 
 use crate::chart_events::{self, NewEvent, Provenance, StreamType};
 use crate::clinical::{
@@ -395,7 +397,9 @@ pub(crate) struct EntryStart<'a> {
     pub(crate) source_event_id: Option<&'a str>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(rename = "HistoryEntryActionPayload")]
 pub enum EntryAction {
     Revise,
     EnterInError,

@@ -1,7 +1,7 @@
 use super::InsurerMethodPayload;
 use prakari::claims::InsurerPaymentMethod;
 use prakari::dates::date_text;
-use prakari::remittance::{PaymentMethod, ProviderAdjustment};
+use prakari::remittance::ProviderAdjustment;
 use prakari::remittance_import::{
     EobLineProposal, Imported, ImportedRemittance, Outcome, Proposal,
 };
@@ -14,13 +14,7 @@ pub struct ImportRemittanceRequest {
     pub text: String,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, TS)]
-#[serde(rename_all = "snake_case")]
-pub enum RemittanceMethodPayload {
-    Check,
-    Eft,
-    NoPayment,
-}
+pub use prakari::remittance::PaymentMethod as RemittanceMethodPayload;
 
 #[derive(Debug, Clone, Serialize, TS)]
 pub struct ProviderAdjustmentPayload {
@@ -94,16 +88,6 @@ pub struct RemittancePayload {
 #[derive(Debug, Clone, Serialize, TS)]
 pub struct ImportedRemittancesPayload {
     pub remittances: Vec<RemittancePayload>,
-}
-
-impl From<PaymentMethod> for RemittanceMethodPayload {
-    fn from(method: PaymentMethod) -> Self {
-        match method {
-            PaymentMethod::Check => RemittanceMethodPayload::Check,
-            PaymentMethod::Eft => RemittanceMethodPayload::Eft,
-            PaymentMethod::NoPayment => RemittanceMethodPayload::NoPayment,
-        }
-    }
 }
 
 impl From<ProviderAdjustment> for ProviderAdjustmentPayload {
@@ -183,7 +167,7 @@ impl From<ImportedRemittance> for RemittancePayload {
             trace: remittance.trace,
             payer_name: remittance.payer_name,
             payer_id: remittance.payer_id,
-            method: remittance.method.into(),
+            method: remittance.method,
             total_cents: remittance.total_cents,
             paid_on: date_text(remittance.paid_on),
             provider_adjustments: remittance

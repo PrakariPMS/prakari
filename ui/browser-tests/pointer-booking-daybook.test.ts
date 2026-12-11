@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { after, beforeEach, describe, it } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import { contrastRatio, minimumRatio, type Rgb } from '../src/design-rules.ts';
 import type { BookingAppointmentTypePayload } from '../src/lib/api/types.ts';
 import { tintFor } from '../src/lib/layout.ts';
@@ -30,7 +31,7 @@ describe('booking', () => {
   async function typeMenuFilter(page: Browser, text: string) {
     let value = '';
     for (const character of text) {
-      await page.run(['press', character]);
+      await page.press(character);
       value += character;
       await expect(page.getByTestId('menu-filter')).toHaveValue(value);
     }
@@ -38,31 +39,31 @@ describe('booking', () => {
 
   async function choosePatient(page: Browser, name: string) {
     await page.getByTestId('date-label').click();
-    await page.run(['press', '/']);
+    await page.press('/');
     await expect(page.getByTestId('menu-title')).toHaveText('Find patient');
     await typeMenuFilter(page, name);
     await expect(menu(page).getByRole('button', { name: new RegExp(name) })).toBeVisible();
-    await page.run(['press', 'Enter']);
+    await page.press('Enter');
     const book = page.getByTestId('menu-row-patient.book');
     await expect(book).toBeVisible();
     await expect(book).not.toHaveClass(/dimmed/);
-    await page.run(['press', 'b']);
+    await page.press('b');
     await expect(page.getByTestId('menu-title')).toHaveText('Appointment type');
   }
 
   test('slash, a name, and b books the preferred opening and undo removes it', async ({ page }) => {
     await signIn(page);
     await choosePatient(page, 'Ashdown');
-    await page.run(['press', 'r']);
+    await page.press('r');
     await expect(page.getByTestId('menu-row-preferred')).toContainText('Hannah Brooks');
     await expect(page.getByTestId('menu-row-first_available')).toBeVisible();
-    await page.run(['press', 'Enter']);
+    await page.press('Enter');
     await expect(page.getByTestId('menu-title')).toHaveText('Length');
-    await page.run(['press', 'Enter']);
+    await page.press('Enter');
     await expect(page.getByTestId('menu-title')).toHaveText('Opening');
     const slot = page.locator('[data-testid^="menu-row-slot:"]').first();
     await expect(slot).toHaveText(/\d{4}-\d{2}-\d{2} \d{2}:\d{2} · .+ · .+/);
-    await page.run(['press', 'Enter']);
+    await page.press('Enter');
     await expect(page.getByTestId('panel-name')).toHaveText('Wren Ashdown');
     await expect(page.getByRole('button', { name: /^Wren Ashdown,/ })).toHaveAttribute('aria-pressed', 'true');
     await expect(page.getByTestId('appointment-toast')).toContainText('Booked Wren Ashdown.');
@@ -73,16 +74,16 @@ describe('booking', () => {
   test('a ten minute hygiene visit says the dentist exam does not fit', async ({ page }) => {
     await signIn(page);
     await choosePatient(page, 'Ashdown');
-    await page.run(['press', 'h']);
+    await page.press('h');
     await expect(page.getByTestId('menu-title')).toHaveText('Provider');
-    await page.run(['press', 'Enter']);
+    await page.press('Enter');
     await expect(page.getByTestId('menu-title')).toHaveText('Dentist exam');
-    await page.run(['press', 'Enter']);
+    await page.press('Enter');
     await expect(page.getByTestId('menu-title')).toHaveText('Length');
-    await page.run(['press', 'o']);
+    await page.press('o');
     await typeMenuFilter(page, '10');
     await expect(page.getByTestId('menu-filter')).toHaveValue('10');
-    await page.run(['press', 'Enter']);
+    await page.press('Enter');
     await expect(page.getByTestId('appointment-toast')).toContainText(
       'The dentist exam does not fit in this visit.',
     );
@@ -198,23 +199,23 @@ describe('patient-search', () => {
         };
       `);
       await page.getByTestId('date-label').click();
-      await page.run(['press', '/']);
+      await page.press('/');
       await expect(page.getByTestId('menu-title')).toHaveText('Find patient');
-      await page.run(['wait', '400']);
+      await delay(400);
       await expect(page.getByText('The list could not be loaded.', { exact: true })).toHaveCount(0);
       await expect(page.getByText('No matches', { exact: true })).toBeVisible();
       assert.deepEqual((await page.evalScript('globalThis.__peopleQueries')).result, []);
-      await page.run(['press', 'A']);
+      await page.press('A');
       await expect(page.getByTestId('menu-filter')).toHaveValue('A');
       const match = page.getByRole('dialog', { name: 'Command menu' }).getByRole('button', { name: /Wren Ashdown/ });
       await expect(match).toBeVisible();
       assert.deepEqual((await page.evalScript('globalThis.__peopleQueries')).result, ['A']);
-      for (const character of 'shdown') await page.run(['press', character]);
+      for (const character of 'shdown') await page.press(character);
       await expect(page.getByTestId('menu-filter')).toHaveValue('Ashdown');
       await expect(match).toBeVisible();
-      await page.run(['press', 'Escape']);
+      await page.press('Escape');
       await expect(page.getByTestId('menu-filter')).toHaveValue('');
-      await page.run(['wait', '400']);
+      await delay(400);
       await expect(page.getByText('No matches', { exact: true })).toBeVisible();
       await expect(page.getByText('The list could not be loaded.', { exact: true })).toHaveCount(0);
       assert.equal((await page.evalScript('globalThis.__peopleQueries.includes("")')).result, false);

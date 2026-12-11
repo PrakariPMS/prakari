@@ -1,68 +1,79 @@
 use axum::Json;
-use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, State};
 use axum::http::{Extensions, StatusCode};
 use axum::response::{IntoResponse, Response};
-use prakari::commands::{CommandError, CommandRequest, Reader};
+use axum::routing::{get, post};
+use prakari::commands::CommandError;
 use prakari::dates::parse_date;
 use prakari::documents;
 use prakari::forms::{self, FormError, FormFiling, HipaaRefusal};
 
 use super::documents::{document_refusal, stored_file_response, with_document_security_headers};
 use super::sign_in::peer_ip;
-use super::{ApiError, AppState, Authenticated, payload_hash, refusal, zone_failure};
+use super::{
+    ApiError, ApiRoutes, AppState, Authenticated, IdempotencyMapping, StrictJson,
+    map_common_command_error, refusal, require_idempotency_key, zone_failure,
+};
 use crate::payload::{
     FileSignedFormRequest, FiledFormPayload, PatientFormsPayload, RecordHipaaRefusalRequest,
     RecordedHipaaRefusalPayload,
 };
 
-pub(super) async fn read_patient_forms(
+pub(super) fn routes() -> ApiRoutes {
+    ApiRoutes::new()
+        .route(
+            "/patients/{patient_id}/forms",
+            get(read_patient_forms).post(post_signed_form),
+        )
+        .route(
+            "/patients/{patient_id}/forms/hipaa-refusal",
+            post(post_hipaa_refusal),
+        )
+        .route(
+            "/patients/{patient_id}/forms/files",
+            get(read_unfiled_form_files),
+        )
+        .route(
+            "/patients/{patient_id}/forms/{form_signature_id}/file",
+            get(read_signed_form_file),
+        )
+}
+
+async fn read_patient_forms(
     State(app): State<AppState>,
     Path(patient_id): Path<String>,
     caller: Authenticated,
 ) -> Result<Json<PatientFormsPayload>, ApiError> {
     let summary = app
-        .store
-        .call(move |db| {
-            let reader = Reader {
-                user_id: &caller.user_id,
-            };
-            forms::patient_forms(db, &reader, &patient_id)
+        .run_read(caller, move |db, reader| {
+            forms::patient_forms(db, reader, &patient_id)
                 .map(PatientFormsPayload::from)
                 .map_err(form_failure)
         })
-        .await
-        .map_err(ApiError::internal)??;
+        .await?;
     Ok(Json(summary))
 }
 
-pub(super) async fn read_unfiled_form_files(
+async fn read_unfiled_form_files(
     State(app): State<AppState>,
     Path(patient_id): Path<String>,
     caller: Authenticated,
 ) -> Result<Json<Vec<String>>, ApiError> {
     let pending = app
-        .store
-        .call(move |db| {
-            let reader = Reader {
-                user_id: &caller.user_id,
-            };
-            documents::prepare_unfiled_form_files(db, &reader, &patient_id).map_err(form_failure)
+        .run_read(caller, move |db, reader| {
+            documents::prepare_unfiled_form_files(db, reader, &patient_id).map_err(form_failure)
         })
-        .await
-        .map_err(ApiError::internal)??;
+        .await?;
     let scanned = tokio::task::spawn_blocking(move || pending.scan_disk())
         .await
         .map_err(ApiError::internal)?;
     let files = app
-        .store
-        .call(move |db| scanned.finish(db).map_err(form_failure))
-        .await
-        .map_err(ApiError::internal)??;
+        .run_call(move |db| scanned.finish(db).map_err(form_failure))
+        .await?;
     Ok(Json(files))
 }
 
-pub(super) async fn read_signed_form_file(
+async fn read_signed_form_file(
     State(app): State<AppState>,
     Path((patient_id, form_signature_id)): Path<(String, String)>,
     caller: Result<Authenticated, ApiError>,
@@ -83,145 +94,121 @@ async fn signed_form_file_response(
 ) -> Result<Response, ApiError> {
     let caller = caller?;
     let pending = app
-        .store
-        .call(move |db| {
-            let reader = Reader {
-                user_id: &caller.user_id,
-            };
-            documents::prepare_signed_form_file(db, &reader, &patient_id, &form_signature_id)
+        .run_read(caller, move |db, reader| {
+            documents::prepare_signed_form_file(db, reader, &patient_id, &form_signature_id)
                 .map_err(form_failure)
         })
-        .await
-        .map_err(ApiError::internal)??;
+        .await?;
     let loaded = tokio::task::spawn_blocking(move || pending.read_from_disk())
         .await
         .map_err(ApiError::internal)?;
     let file = app
-        .store
-        .call(move |db| loaded.finish(db).map_err(form_failure))
-        .await
-        .map_err(ApiError::internal)??;
+        .run_call(move |db| loaded.finish(db).map_err(form_failure))
+        .await?;
     stored_file_response(file)
 }
 
-pub(super) async fn post_signed_form(
+async fn post_signed_form(
     State(app): State<AppState>,
     extensions: Extensions,
     caller: Authenticated,
     Path(patient_id): Path<String>,
-    body: Result<Json<FileSignedFormRequest>, JsonRejection>,
+    StrictJson(body): StrictJson<FileSignedFormRequest>,
 ) -> Result<(StatusCode, Json<FiledFormPayload>), ApiError> {
-    let Json(body) = body.map_err(|_| ApiError::MalformedBody)?;
-    if body.idempotency_key.is_empty() {
-        return Err(ApiError::EmptyIdempotencyKey);
-    }
+    require_idempotency_key(&body.idempotency_key)?;
     let signed_on = parse_date(&body.signed_on).ok_or(ApiError::MalformedBody)?;
     let filed_from = peer_ip(&app, &extensions).to_string();
-    let user_id = caller.user_id;
+    let key = body.idempotency_key.clone();
     let filed = app
-        .store
-        .call(move |db| {
-            let request_hash = payload_hash(&(&patient_id, &body))?;
-            let request = CommandRequest {
-                user_id: &user_id,
-                idempotency_key: &body.idempotency_key,
-                request_hash: &request_hash,
-            };
-            let filing = FormFiling {
-                patient_id: &patient_id,
-                relative_path: &body.relative_path,
-                form_type: body.form_type.into(),
-                signer_name: &body.signer_name,
-                signer_person_id: body.signer_person_id.as_deref(),
-                signed_on,
-                filed_from: &filed_from,
-            };
-            forms::file_signed_form(db, &request, &filing)
-                .map(FiledFormPayload::from)
-                .map_err(form_failure)
-        })
-        .await
-        .map_err(ApiError::internal)??;
+        .run_command(
+            caller,
+            key,
+            AppState::hash(&(&patient_id, &body)),
+            move |db, request| {
+                let filing = FormFiling {
+                    patient_id: &patient_id,
+                    relative_path: &body.relative_path,
+                    form_type: body.form_type.into(),
+                    signer_name: &body.signer_name,
+                    signer_person_id: body.signer_person_id.as_deref(),
+                    signed_on,
+                    filed_from: &filed_from,
+                };
+                forms::file_signed_form(db, request, &filing)
+                    .map(FiledFormPayload::from)
+                    .map_err(form_failure)
+            },
+        )
+        .await?;
     Ok((StatusCode::CREATED, Json(filed)))
 }
 
-pub(super) async fn post_hipaa_refusal(
+async fn post_hipaa_refusal(
     State(app): State<AppState>,
     extensions: Extensions,
     caller: Authenticated,
     Path(patient_id): Path<String>,
-    body: Result<Json<RecordHipaaRefusalRequest>, JsonRejection>,
+    StrictJson(body): StrictJson<RecordHipaaRefusalRequest>,
 ) -> Result<(StatusCode, Json<RecordedHipaaRefusalPayload>), ApiError> {
-    let Json(body) = body.map_err(|_| ApiError::MalformedBody)?;
-    if body.idempotency_key.is_empty() {
-        return Err(ApiError::EmptyIdempotencyKey);
-    }
+    require_idempotency_key(&body.idempotency_key)?;
     let signed_on = parse_date(&body.signed_on).ok_or(ApiError::MalformedBody)?;
     let filed_from = peer_ip(&app, &extensions).to_string();
-    let user_id = caller.user_id;
+    let key = body.idempotency_key.clone();
     let recorded = app
-        .store
-        .call(move |db| {
-            let request_hash = payload_hash(&(&patient_id, &body))?;
-            let request = CommandRequest {
-                user_id: &user_id,
-                idempotency_key: &body.idempotency_key,
-                request_hash: &request_hash,
-            };
-            let refusal_input = HipaaRefusal {
-                patient_id: &patient_id,
-                reason: body.reason.into(),
-                note: body.note.as_deref(),
-                signed_on,
-                filed_from: &filed_from,
-            };
-            forms::record_hipaa_refusal(db, &request, &refusal_input)
-                .map(RecordedHipaaRefusalPayload::from)
-                .map_err(form_failure)
-        })
-        .await
-        .map_err(ApiError::internal)??;
+        .run_command(
+            caller,
+            key,
+            AppState::hash(&(&patient_id, &body)),
+            move |db, request| {
+                let refusal_input = HipaaRefusal {
+                    patient_id: &patient_id,
+                    reason: body.reason.into(),
+                    note: body.note.as_deref(),
+                    signed_on,
+                    filed_from: &filed_from,
+                };
+                forms::record_hipaa_refusal(db, request, &refusal_input)
+                    .map(RecordedHipaaRefusalPayload::from)
+                    .map_err(form_failure)
+            },
+        )
+        .await?;
     Ok((StatusCode::CREATED, Json(recorded)))
 }
 
 fn form_failure(failure: CommandError) -> ApiError {
-    match failure {
-        CommandError::Forbidden { .. } => ApiError::Forbidden,
-        CommandError::SystemUser | CommandError::UnknownUser | CommandError::Deactivated => {
-            ApiError::Unauthenticated
-        }
-        CommandError::IdempotencyKeyReused { .. } => ApiError::Conflict("idempotency_key_reused"),
-        CommandError::OfflineClockSkewExceeded {
-            office_pc_id,
-            skew_ms,
-            limit_ms,
-        } => ApiError::offline_clock_skew_exceeded(office_pc_id, skew_ms, limit_ms),
+    map_common_command_error(failure, IdempotencyMapping::Conflict, |other| match other {
         CommandError::Zone(failure) => zone_failure(failure),
-        CommandError::Form(FormError::UnknownPatient) => ApiError::NotFound,
-        CommandError::Form(FormError::UnknownForm) => ApiError::NotFound,
-        CommandError::Form(FormError::PatientNotActive) => refusal(
+        CommandError::Form(error) => form_refusal(error),
+        other => ApiError::internal(other),
+    })
+}
+
+fn form_refusal(error: FormError) -> ApiError {
+    match error {
+        FormError::UnknownPatient | FormError::UnknownForm => ApiError::NotFound,
+        FormError::PatientNotActive => refusal(
             "patient_not_active",
             "This patient record was entered in error.",
         ),
-        CommandError::Form(FormError::SignerNameBlank) => refusal(
+        FormError::SignerNameBlank => refusal(
             "signer_name_blank",
             "Enter the name written on the signed form.",
         ),
-        CommandError::Form(FormError::SignerPersonUnknown) => refusal(
+        FormError::SignerPersonUnknown => refusal(
             "signer_person_unknown",
             "That signer is not an active person on file.",
         ),
-        CommandError::Form(FormError::SignedOnInFuture) => refusal(
+        FormError::SignedOnInFuture => refusal(
             "signed_on_in_future",
             "The signed date cannot be after today.",
         ),
-        CommandError::Form(FormError::FiledFromBlank) => refusal(
+        FormError::FiledFromBlank => refusal(
             "filed_from_blank",
             "Could not record the workstation address for this filing.",
         ),
-        CommandError::Form(FormError::Document(failure)) => document_refusal(failure),
-        CommandError::Form(FormError::Zone(failure)) => zone_failure(failure),
-        CommandError::Form(FormError::Database(failure)) => ApiError::internal(failure),
-        other => ApiError::internal(other),
+        FormError::Document(failure) => document_refusal(failure),
+        FormError::Zone(failure) => zone_failure(failure),
+        FormError::Database(failure) => ApiError::internal(failure),
     }
 }

@@ -302,6 +302,22 @@ pub struct ImportException {
     pub reason: String,
 }
 
+impl ImportException {
+    pub(super) fn new(
+        category: &str,
+        source_table: &str,
+        source_id: &str,
+        reason: impl Into<String>,
+    ) -> Self {
+        Self {
+            category: category.to_string(),
+            source_table: source_table.to_string(),
+            source_id: source_id.to_string(),
+            reason: reason.into(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BundleImportResult {
     pub source_system: String,

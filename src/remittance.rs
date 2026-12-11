@@ -1,6 +1,8 @@
 use std::fmt;
 
 use chrono::NaiveDate;
+use serde::Serialize;
+use ts_rs::TS;
 
 const ISA_LENGTH: usize = 106;
 const ELEMENT_SEPARATOR_AT: usize = 3;
@@ -54,7 +56,9 @@ impl fmt::Display for RemittanceError {
 
 impl std::error::Error for RemittanceError {}
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(rename = "RemittanceMethodPayload")]
 pub enum PaymentMethod {
     Check,
     Eft,

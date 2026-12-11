@@ -49,29 +49,7 @@ pub enum PatientMergeError {
     Database(rusqlite::Error),
 }
 
-impl From<rusqlite::Error> for PatientMergeError {
-    fn from(failure: rusqlite::Error) -> Self {
-        PatientMergeError::Database(failure)
-    }
-}
-
-impl From<ZoneError> for PatientMergeError {
-    fn from(failure: ZoneError) -> Self {
-        match failure {
-            ZoneError::Database(error) => PatientMergeError::Database(error),
-            other => PatientMergeError::Zone(other),
-        }
-    }
-}
-
-impl From<PatientMergeError> for CommandError {
-    fn from(failure: PatientMergeError) -> Self {
-        match failure {
-            PatientMergeError::Database(error) => CommandError::Database(error),
-            other => CommandError::PatientMerge(other),
-        }
-    }
-}
+crate::commands::command_error_impl!(PatientMergeError => PatientMerge, zone: zone);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PatientMergeRedirect {

@@ -1,25 +1,26 @@
-use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::NaiveDate;
-use rusqlite::{OptionalExtension, params};
+use rusqlite::params;
 
 use crate::commands::Reader;
 use crate::dates::{SqlDate, date_text};
 use crate::db::Db;
 use crate::local_time;
-use crate::patients;
 use crate::permissions::Permission;
 
+use super::common::{group_by_applied_filters, office_in_scope, office_label, patient_name};
+use super::financial_attribution::{
+    ArCollectionLine, NO_PROVIDER, load_patient_refund_rows, provider_name, receipt_allocations,
+    refund_fallback_procedure, split_pro_rata_keys,
+};
 use super::model::{
-    AppliedFilter, Cell, Column, ColumnKind, DefaultPeriod, Definition, Filter, GroupByOption,
-    Period, Report, ReportDef, ReportError, ReportGroup, ReportRequest, Row,
+    Cell, Column, DefaultPeriod, Definition, Filter, GroupByOption, Period, Report, ReportDef,
+    ReportError, ReportGroup, ReportRequest, Row,
 };
 
 const NAME: &str = "provider_collections";
 const ALL_KEY: &str = "all";
-const NO_PROVIDER: &str = "none";
-const NO_PROVIDER_LABEL: &str = "Unattributed";
 
 pub(super) const DEF: ReportDef = ReportDef {
     name: NAME,
@@ -107,11 +108,11 @@ impl Drill {
         match self {
             Self::All => Ok("All locations & providers".to_string()),
             Self::Office(office) => office_label(db, office),
-            Self::Provider(provider) => provider_label(db, provider),
+            Self::Provider(provider) => provider_name(db, provider),
             Self::OfficeProvider(office, provider) => Ok(format!(
                 "{} · {}",
                 office_label(db, office)?,
-                provider_label(db, provider)?
+                provider_name(db, provider)?
             )),
         }
     }
@@ -194,7 +195,7 @@ fn run(
                 let key = format!("{}:{}", line.office_id, line.provider_id);
                 let token = format!("office_provider:{}:{}", line.office_id, line.provider_id);
                 let office_name = office_label(db, &line.office_id)?;
-                let provider_name = provider_label(db, &line.provider_id)?;
+                let provider_name = provider_name(db, &line.provider_id)?;
                 grouped
                     .entry(key)
                     .or_insert_with(|| (office_name, Some(provider_name), token, Bucket::default()))
@@ -202,7 +203,7 @@ fn run(
                     .add(bucket);
             }
             Grouping::Provider => {
-                let provider_name = provider_label(db, &line.provider_id)?;
+                let provider_name = provider_name(db, &line.provider_id)?;
                 let token = format!("provider:{}", line.provider_id);
                 grouped
                     .entry(line.provider_id.clone())
@@ -251,13 +252,16 @@ fn run(
     let (mut columns, mut totals) = match grouping {
         Grouping::OfficeProvider => (
             vec![
-                text_column("office", "Location"),
-                text_column("provider", "Provider"),
+                Column::text("office", "Location"),
+                Column::text("provider", "Provider"),
             ],
             vec![Cell::Empty, Cell::Empty],
         ),
-        Grouping::Provider => (vec![text_column("provider", "Provider")], vec![Cell::Empty]),
-        Grouping::Office => (vec![text_column("office", "Location")], vec![Cell::Empty]),
+        Grouping::Provider => (
+            vec![Column::text("provider", "Provider")],
+            vec![Cell::Empty],
+        ),
+        Grouping::Office => (vec![Column::text("office", "Location")], vec![Cell::Empty]),
     };
     columns.extend(metric_columns());
     totals.extend([
@@ -273,7 +277,7 @@ fn run(
         generated_at: db.now_utc(),
         period: Some(period),
         office_id: request.office_id.clone(),
-        filters: applied_filters(request),
+        filters: group_by_applied_filters(&DEF, request),
         columns,
         rows,
         totals: Some(totals),
@@ -308,7 +312,7 @@ fn build_drill(
             None => Cell::Empty,
         };
         let office_name = office_label(db, &line.office_id)?;
-        let provider_name = provider_label(db, &line.provider_id)?;
+        let provider_name = provider_name(db, &line.provider_id)?;
         rows.push(Row {
             key: line.key.clone(),
             cells: vec![
@@ -328,11 +332,11 @@ fn build_drill(
     }
 
     let mut columns = vec![
-        date_column("date", "Date"),
-        phi_text_column("patient", "Patient"),
-        text_column("office", "Office"),
-        text_column("provider", "Provider"),
-        text_column("kind", "Kind"),
+        Column::date("date", "Date"),
+        Column::phi_text("patient", "Patient"),
+        Column::text("office", "Office"),
+        Column::text("provider", "Provider"),
+        Column::text("kind", "Kind"),
     ];
     columns.extend(metric_columns());
 
@@ -342,7 +346,7 @@ fn build_drill(
         generated_at: db.now_utc(),
         period: Some(period.clone()),
         office_id: request.office_id.clone(),
-        filters: applied_filters(request),
+        filters: group_by_applied_filters(&DEF, request),
         columns,
         rows,
         totals: Some(vec![
@@ -362,41 +366,24 @@ fn build_drill(
     })
 }
 
-fn applied_filters(request: &ReportRequest) -> Vec<AppliedFilter> {
-    request
-        .group_by
-        .iter()
-        .map(|value| AppliedFilter {
-            name: Filter::GroupBy.name().to_string(),
-            value: value.clone(),
-            label: DEF
-                .group_by
-                .iter()
-                .find(|option| option.value == value)
-                .map(|option| option.label.to_string())
-                .unwrap_or_else(|| format!("By {value}")),
-        })
-        .collect()
-}
-
 fn metric_columns() -> [Column; 4] {
     [
-        money_column(
+        Column::money(
             "collections",
             "Collections",
             "allocated patient and insurance receipts attributed to originating service location and provider",
         ),
-        money_column(
+        Column::money(
             "adjustments",
             "Adjustments",
             "write-offs, discounts, and patient adjustments attributed to originating service location and provider",
         ),
-        money_column(
+        Column::money(
             "refunds",
             "Refunds",
             "patient refunds and carrier recoupments reducing provider collections",
         ),
-        money_column(
+        Column::money(
             "net",
             "Net collections",
             "collections less adjustments and refunds",
@@ -425,10 +412,6 @@ fn definitions() -> Vec<Definition> {
     ]
 }
 
-fn keep_office(office_id: &str, held: &BTreeSet<String>, office_filter: Option<&str>) -> bool {
-    held.contains(office_id) && office_filter.is_none_or(|wanted| wanted == office_id)
-}
-
 fn load_lines(
     db: &Db,
     practice_id: &str,
@@ -443,37 +426,44 @@ fn load_lines(
     Ok(lines)
 }
 
-fn collection_lines(
+pub(super) fn load_ar_collection_lines(
     db: &Db,
     practice_id: &str,
     period: &Period,
     office_filter: Option<&str>,
     held: &BTreeSet<String>,
-    out: &mut Vec<AttributedLine>,
-) -> rusqlite::Result<()> {
+) -> rusqlite::Result<Vec<ArCollectionLine>> {
     let mut stmt = db.conn().prepare(
         "SELECT line.id, \
                 entry.occurred_on, \
-                chart.patient_id, \
+                cmd.operation, \
+                orig_cmd.operation, \
                 COALESCE(proc.office_id, line.office_id), \
                 COALESCE(proc.provider_id, line.provider_id), \
-                command.operation, \
+                line.procedure_id, \
+                line.claim_id, \
+                COALESCE(proc_chart.patient_id, line_chart.patient_id), \
                 line.credit_cents - line.debit_cents \
          FROM journal_line line \
          JOIN journal_entry entry ON entry.id = line.entry_id \
-         JOIN command ON command.id = entry.command_id \
+         JOIN command cmd ON cmd.id = entry.command_id \
+         LEFT JOIN journal_entry orig ON orig.id = entry.reverses_id \
+         LEFT JOIN command orig_cmd ON orig_cmd.id = orig.command_id \
          JOIN account ON account.id = line.account_id \
-         LEFT JOIN chart ON chart.id = line.chart_id \
          LEFT JOIN procedure proc ON proc.id = line.procedure_id \
+         LEFT JOIN chart proc_chart ON proc_chart.id = proc.chart_id \
+         LEFT JOIN chart line_chart ON line_chart.id = line.chart_id \
          WHERE entry.practice_id = ?1 \
            AND entry.occurred_on >= ?2 AND entry.occurred_on <= ?3 \
            AND account.practice_id = entry.practice_id \
            AND account.role = 'accounts_receivable' \
-           AND command.operation IN ( \
-             'post_receipt', 'apply_patient_credit', 'post_insurance_receipt', \
-             'apply_carrier_payment', 'unpost_carrier_payment', 'reverse_receipt', \
-             'unapply_receipt_allocation', 'post_recoupment' \
-           ) \
+           AND (cmd.operation IN ( \
+                  'post_receipt', 'apply_patient_credit', 'unapply_allocation', \
+                  'post_insurance_receipt', 'apply_carrier_payment', \
+                  'unpost_carrier_payment', 'post_recoupment' \
+                ) \
+                OR (entry.reverses_id IS NOT NULL \
+                    AND orig_cmd.operation IN ('post_receipt', 'unapply_allocation'))) \
          ORDER BY line.id",
     )?;
     let rows = stmt.query_map(
@@ -482,35 +472,74 @@ fn collection_lines(
             Ok((
                 row.get::<_, i64>(0)?,
                 row.get::<_, SqlDate>(1)?.0,
-                row.get::<_, Option<String>>(2)?,
-                row.get::<_, String>(3)?,
-                row.get::<_, Option<String>>(4)?,
-                row.get::<_, String>(5)?,
-                row.get::<_, i64>(6)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, Option<String>>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, Option<String>>(5)?,
+                row.get::<_, Option<String>>(6)?,
+                row.get::<_, Option<String>>(7)?,
+                row.get::<_, Option<String>>(8)?,
+                row.get::<_, i64>(9)?,
             ))
         },
     )?;
+    let mut lines = Vec::new();
     for row in rows {
-        let (line_id, occurred_on, patient_id, office_id, provider_opt, op, net_credit) = row?;
-        if !keep_office(&office_id, held, office_filter) {
+        let (
+            line_id,
+            occurred_on,
+            op,
+            orig_op,
+            office_id,
+            provider_opt,
+            procedure_id,
+            claim_id,
+            patient_id,
+            net_credit,
+        ) = row?;
+        if !office_in_scope(&office_id, held, office_filter) {
             continue;
         }
-        let provider_id = provider_opt.unwrap_or_else(|| NO_PROVIDER.to_string());
-        let is_recoupment = op == "post_recoupment";
-        out.push(AttributedLine {
-            key: format!("line:{line_id}"),
+        lines.push(ArCollectionLine {
+            line_id,
             occurred_on,
+            op,
+            orig_op,
             office_id,
-            provider_id,
+            provider_id: provider_opt.unwrap_or_else(|| NO_PROVIDER.to_string()),
+            procedure_id,
+            claim_id,
             patient_id,
+            net_credit,
+        });
+    }
+    Ok(lines)
+}
+
+fn collection_lines(
+    db: &Db,
+    practice_id: &str,
+    period: &Period,
+    office_filter: Option<&str>,
+    held: &BTreeSet<String>,
+    out: &mut Vec<AttributedLine>,
+) -> rusqlite::Result<()> {
+    for line in load_ar_collection_lines(db, practice_id, period, office_filter, held)? {
+        let is_recoupment = line.op == "post_recoupment";
+        out.push(AttributedLine {
+            key: format!("line:{}", line.line_id),
+            occurred_on: line.occurred_on,
+            office_id: line.office_id,
+            provider_id: line.provider_id,
+            patient_id: line.patient_id,
             kind: if is_recoupment {
                 "Recoupment"
             } else {
                 "Collection"
             },
-            collections_cents: if is_recoupment { 0 } else { net_credit },
+            collections_cents: if is_recoupment { 0 } else { line.net_credit },
             adjustments_cents: 0,
-            refunds_cents: if is_recoupment { -net_credit } else { 0 },
+            refunds_cents: if is_recoupment { -line.net_credit } else { 0 },
         });
     }
     Ok(())
@@ -562,7 +591,7 @@ fn adjustment_lines(
     )?;
     for row in rows {
         let (line_id, occurred_on, patient_id, office_id, provider_opt, net_debit) = row?;
-        if !keep_office(&office_id, held, office_filter) {
+        if !office_in_scope(&office_id, held, office_filter) {
             continue;
         }
         out.push(AttributedLine {
@@ -588,64 +617,24 @@ fn refund_lines(
     held: &BTreeSet<String>,
     out: &mut Vec<AttributedLine>,
 ) -> rusqlite::Result<()> {
-    let mut stmt = db.conn().prepare(
-        "SELECT rf.id, rf.receipt_id, rf.amount_cents, r.office_id, r.payer_person_id, entry.occurred_on, \
-                COALESCE( \
-                  (SELECT pat.id FROM patient pat WHERE pat.person_id = r.payer_person_id ORDER BY pat.id LIMIT 1), \
-                  (SELECT ch.patient_id FROM allocation alloc \
-                   JOIN procedure proc ON proc.id = alloc.procedure_id \
-                   JOIN chart ch ON ch.id = proc.chart_id \
-                   WHERE alloc.receipt_id = r.id \
-                   ORDER BY alloc.id DESC LIMIT 1) \
-                ) \
-         FROM refund rf \
-         JOIN receipt r ON r.id = rf.receipt_id \
-         JOIN journal_entry entry ON entry.command_id = rf.command_id \
-         WHERE entry.practice_id = ?1 \
-           AND entry.occurred_on >= ?2 AND entry.occurred_on <= ?3 \
-         ORDER BY rf.id",
-    )?;
-    let rows = stmt.query_map(
-        params![practice_id, SqlDate(period.from), SqlDate(period.to)],
-        |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, i64>(2)?,
-                row.get::<_, String>(3)?,
-                row.get::<_, Option<String>>(4)?,
-                row.get::<_, SqlDate>(5)?.0,
-                row.get::<_, Option<String>>(6)?,
-            ))
-        },
-    )?;
-    for row in rows {
-        let (
-            refund_id,
-            receipt_id,
-            amount_cents,
-            receipt_office_id,
-            payer_person_id,
-            occurred_on,
-            patient_id,
-        ) = row?;
+    for refund in load_patient_refund_rows(db, practice_id, period)? {
         for (office_id, provider_id, share_cents) in refund_origins(
             db,
-            &receipt_id,
-            amount_cents,
-            &receipt_office_id,
-            payer_person_id.as_deref(),
-            occurred_on,
+            &refund.receipt_id,
+            refund.amount_cents,
+            &refund.receipt_office_id,
+            refund.payer_person_id.as_deref(),
+            refund.occurred_on,
         )? {
-            if !keep_office(&office_id, held, office_filter) {
+            if !office_in_scope(&office_id, held, office_filter) {
                 continue;
             }
             out.push(AttributedLine {
-                key: format!("refund:{refund_id}:{office_id}:{provider_id}"),
-                occurred_on,
+                key: format!("refund:{}:{office_id}:{provider_id}", refund.refund_id),
+                occurred_on: refund.occurred_on,
                 office_id,
                 provider_id,
-                patient_id: patient_id.clone(),
+                patient_id: refund.patient_id.clone(),
                 kind: "Refund",
                 collections_cents: 0,
                 adjustments_cents: 0,
@@ -656,193 +645,34 @@ fn refund_lines(
     Ok(())
 }
 
-fn allocation_totals(
-    db: &Db,
-    receipt_id: &str,
-    standing_only: bool,
-) -> rusqlite::Result<BTreeMap<(String, String), i64>> {
-    let filter = if standing_only {
-        "alloc.reversed_by_command_id IS NULL"
-    } else {
-        "alloc.reversed_by_command_id IS NOT NULL"
-    };
-    let sql = format!(
-        "SELECT proc.office_id, proc.provider_id, alloc.amount_cents \
-         FROM allocation alloc \
-         JOIN procedure proc ON proc.id = alloc.procedure_id \
-         WHERE alloc.receipt_id = ?1 AND {filter} \
-         ORDER BY alloc.id"
-    );
-    let mut statement = db.conn().prepare(&sql)?;
-    let rows = statement.query_map([receipt_id], |row| {
-        Ok((
-            row.get::<_, String>(0)?,
-            row.get::<_, String>(1)?,
-            row.get::<_, i64>(2)?,
-        ))
-    })?;
-    let mut totals: BTreeMap<(String, String), i64> = BTreeMap::new();
-    for row in rows {
-        let (office_id, provider_id, cents) = row?;
-        *totals.entry((office_id, provider_id)).or_default() += cents;
-    }
-    Ok(totals)
-}
-
-fn split_pro_rata(
-    amount_cents: i64,
-    shares: &BTreeMap<(String, String), i64>,
-) -> Vec<(String, String, i64)> {
-    let total_alloc: i128 = shares.values().map(|&cents| i128::from(cents)).sum();
-    if amount_cents <= 0 || total_alloc <= 0 {
-        return Vec::new();
-    }
-    let total_refund = i128::from(amount_cents);
-    let mut distributed: Vec<((String, String), i64, i128)> = shares
-        .iter()
-        .map(|((office_id, provider_id), &alloc_cents)| {
-            let numerator = total_refund * i128::from(alloc_cents);
-            let base = (numerator / total_alloc) as i64;
-            let remainder = numerator % total_alloc;
-            ((office_id.clone(), provider_id.clone()), base, remainder)
-        })
-        .collect();
-    let base_sum: i64 = distributed.iter().map(|(_, base, _)| *base).sum();
-    let leftover = (amount_cents - base_sum).max(0) as usize;
-    let mut order: Vec<usize> = (0..distributed.len()).collect();
-    order.sort_by_key(|&idx| (Reverse(distributed[idx].2), idx));
-    for idx in order.into_iter().take(leftover) {
-        distributed[idx].1 += 1;
-    }
-    distributed
-        .into_iter()
-        .filter(|(_, cents, _)| *cents > 0)
-        .map(|((office_id, provider_id), cents, _)| (office_id, provider_id, cents))
-        .collect()
-}
-
 fn refund_origins(
     db: &Db,
     receipt_id: &str,
     amount_cents: i64,
     receipt_office_id: &str,
     payer_person_id: Option<&str>,
-    occurred_on: chrono::NaiveDate,
+    occurred_on: NaiveDate,
 ) -> rusqlite::Result<Vec<(String, String, i64)>> {
-    let mut allocs = allocation_totals(db, receipt_id, true)?;
-    if allocs.is_empty() {
-        allocs = allocation_totals(db, receipt_id, false)?;
+    let mut allocs: BTreeMap<(String, String), i64> = BTreeMap::new();
+    for alloc in receipt_allocations(db, receipt_id)? {
+        *allocs
+            .entry((alloc.office_id, alloc.provider_id))
+            .or_default() += alloc.amount_cents;
     }
     if allocs.values().copied().sum::<i64>() > 0 {
-        return Ok(split_pro_rata(amount_cents, &allocs));
+        return Ok(split_pro_rata_keys(amount_cents, &allocs)
+            .into_iter()
+            .map(|((office_id, provider_id), cents)| (office_id, provider_id, cents))
+            .collect());
     }
-    if let Some(person_id) = payer_person_id {
-        let from_payer: Option<(String, String)> = db
-            .conn()
-            .query_row(
-                "SELECT proc.office_id, proc.provider_id \
-                 FROM responsible_party rp \
-                 JOIN chart c ON c.patient_id = rp.patient_id \
-                 JOIN procedure proc ON proc.chart_id = c.id \
-                 WHERE rp.person_id = ?1 \
-                   AND proc.office_id = ?2 \
-                   AND proc.service_date <= ?3 \
-                 ORDER BY proc.service_date DESC, proc.id DESC LIMIT 1",
-                params![person_id, receipt_office_id, SqlDate(occurred_on)],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .optional()?;
-        if let Some((office_id, provider_id)) = from_payer {
-            return Ok(vec![(office_id, provider_id, amount_cents)]);
-        }
+    if let Some((office_id, provider_id, _)) =
+        refund_fallback_procedure(db, receipt_office_id, payer_person_id, occurred_on)?
+    {
+        return Ok(vec![(office_id, provider_id, amount_cents)]);
     }
     Ok(vec![(
         receipt_office_id.to_string(),
         NO_PROVIDER.to_string(),
         amount_cents,
     )])
-}
-
-fn office_label(db: &Db, office_id: &str) -> rusqlite::Result<String> {
-    let name: Option<String> = db
-        .conn()
-        .query_row(
-            "SELECT name FROM office WHERE id = ?1",
-            [office_id],
-            |row| row.get(0),
-        )
-        .optional()?;
-    Ok(name.unwrap_or_else(|| office_id.to_string()))
-}
-
-fn provider_label(db: &Db, provider_id: &str) -> rusqlite::Result<String> {
-    if provider_id == NO_PROVIDER {
-        return Ok(NO_PROVIDER_LABEL.to_string());
-    }
-    let name: Option<String> = db
-        .conn()
-        .query_row(
-            "SELECT name FROM provider WHERE id = ?1",
-            [provider_id],
-            |row| row.get(0),
-        )
-        .optional()?;
-    Ok(name.unwrap_or_else(|| NO_PROVIDER_LABEL.to_string()))
-}
-
-fn patient_name(db: &Db, patient_id: &str) -> rusqlite::Result<String> {
-    let name: Option<(String, String)> = db
-        .conn()
-        .prepare_cached(
-            "SELECT person.first_name, person.last_name
-             FROM patient
-             JOIN person ON person.id = patient.person_id
-             WHERE patient.id = ?1",
-        )?
-        .query_row([patient_id], |row| Ok((row.get(0)?, row.get(1)?)))
-        .optional()?;
-    Ok(match name {
-        Some((first, last)) => patients::display_name(&first, &last),
-        None => patient_id.to_string(),
-    })
-}
-
-fn phi_text_column(key: &str, label: &str) -> Column {
-    Column {
-        key: key.to_string(),
-        label: label.to_string(),
-        kind: ColumnKind::Text,
-        basis: None,
-        phi: true,
-    }
-}
-
-fn date_column(key: &str, label: &str) -> Column {
-    Column {
-        key: key.to_string(),
-        label: label.to_string(),
-        kind: ColumnKind::Date,
-        basis: None,
-        phi: false,
-    }
-}
-
-fn text_column(key: &str, label: &str) -> Column {
-    Column {
-        key: key.to_string(),
-        label: label.to_string(),
-        kind: ColumnKind::Text,
-        basis: None,
-        phi: false,
-    }
-}
-
-fn money_column(key: &str, label: &str, basis: &str) -> Column {
-    Column {
-        key: key.to_string(),
-        label: label.to_string(),
-        kind: ColumnKind::Money,
-        basis: Some(basis.to_string()),
-        phi: false,
-    }
 }

@@ -1,8 +1,8 @@
 use axum::Json;
-use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
-use prakari::commands::{CommandError, CommandRequest, Reader};
+use axum::routing::{get, post};
+use prakari::commands::{CommandError, Reader};
 use prakari::dates::parse_date;
 use prakari::db::Db;
 use prakari::patients::NewPerson;
@@ -15,7 +15,8 @@ use serde::Deserialize;
 use super::booking::booking_refusal;
 use super::people::registration_refusal;
 use super::{
-    ApiError, AppState, Authenticated, Params, nonempty, payload_hash, refusal, zone_failure,
+    ApiError, ApiRoutes, AppState, Authenticated, ForbiddenMapping, IdempotencyMapping, Params,
+    StrictJson, map_command_error_with, nonempty, refusal, require_idempotency_key, zone_failure,
 };
 use crate::payload::{
     DeclineWebSubmissionRequest, ProcessWebSubmissionAction, ProcessWebSubmissionRequest,
@@ -23,6 +24,26 @@ use crate::payload::{
     StagedSubmissionPayload, SubmissionBookingRequest, WebSubmissionOutcomePayload,
     WebSubmissionPayload,
 };
+
+pub(super) fn routes() -> ApiRoutes {
+    ApiRoutes::new()
+        .query_route(
+            "/web-staging/submissions",
+            get(read_web_submissions).post(post_stage_web_submission),
+        )
+        .route(
+            "/web-staging/submissions/{submission_id}",
+            get(read_web_submission),
+        )
+        .route(
+            "/web-staging/submissions/{submission_id}/process",
+            post(post_process_web_submission),
+        )
+        .route(
+            "/web-staging/submissions/{submission_id}/decline",
+            post(post_decline_web_submission),
+        )
+}
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -32,14 +53,12 @@ pub(super) struct WebSubmissionsQuery {
     outcome: Option<WebSubmissionOutcomePayload>,
 }
 
-pub(super) async fn post_stage_web_submission(
+async fn post_stage_web_submission(
     State(app): State<AppState>,
-    body: Result<Json<StageWebSubmissionRequest>, JsonRejection>,
+    StrictJson(body): StrictJson<StageWebSubmissionRequest>,
 ) -> Result<(StatusCode, Json<StagedSubmissionPayload>), ApiError> {
-    let Json(body) = body.map_err(|_| ApiError::MalformedBody)?;
     let staged = app
-        .store
-        .call(move |db| {
+        .run_call(move |db| {
             let input = NewWebSubmission {
                 office_id: &body.office_id,
                 source: &body.source,
@@ -49,8 +68,7 @@ pub(super) async fn post_stage_web_submission(
             };
             web_staging::stage_web_submission(db, &input).map_err(stage_command_failure)
         })
-        .await
-        .map_err(ApiError::internal)??;
+        .await?;
     let status = if staged.deduplicated {
         StatusCode::OK
     } else {
@@ -59,7 +77,7 @@ pub(super) async fn post_stage_web_submission(
     Ok((status, Json(StagedSubmissionPayload::from(staged))))
 }
 
-pub(super) async fn read_web_submissions(
+async fn read_web_submissions(
     State(app): State<AppState>,
     caller: Authenticated,
     Params(query): Params<WebSubmissionsQuery>,
@@ -67,152 +85,135 @@ pub(super) async fn read_web_submissions(
     if query.office_id.trim().is_empty() {
         return Err(ApiError::InvalidQuery);
     }
-    let user_id = caller.user_id;
     let rows = app
-        .store
-        .call(move |db| {
-            let reader = Reader { user_id: &user_id };
+        .run_read(caller, move |db, reader| {
             web_staging::list_web_submissions(
                 db,
-                &reader,
+                reader,
                 &query.office_id,
                 query.outcome.map(Into::into),
             )
             .map(|items| items.into_iter().map(Into::into).collect())
-            .map_err(|failure| web_staging_command_failure(db, &reader, failure))
+            .map_err(|failure| web_staging_command_failure(db, reader, failure))
         })
-        .await
-        .map_err(ApiError::internal)??;
+        .await?;
     Ok(Json(rows))
 }
 
-pub(super) async fn read_web_submission(
+async fn read_web_submission(
     State(app): State<AppState>,
     caller: Authenticated,
     Path(submission_id): Path<String>,
 ) -> Result<Json<WebSubmissionPayload>, ApiError> {
-    let user_id = caller.user_id;
     let submission = app
-        .store
-        .call(move |db| {
-            let reader = Reader { user_id: &user_id };
-            web_staging::get_web_submission(db, &reader, &submission_id)
+        .run_read(caller, move |db, reader| {
+            web_staging::get_web_submission(db, reader, &submission_id)
                 .map(WebSubmissionPayload::from)
-                .map_err(|failure| web_staging_command_failure(db, &reader, failure))
+                .map_err(|failure| web_staging_command_failure(db, reader, failure))
         })
-        .await
-        .map_err(ApiError::internal)??;
+        .await?;
     Ok(Json(submission))
 }
 
-pub(super) async fn post_process_web_submission(
+async fn post_process_web_submission(
     State(app): State<AppState>,
     caller: Authenticated,
     Path(submission_id): Path<String>,
-    body: Result<Json<ProcessWebSubmissionRequest>, JsonRejection>,
+    StrictJson(body): StrictJson<ProcessWebSubmissionRequest>,
 ) -> Result<Json<ProcessedWebSubmissionPayload>, ApiError> {
-    let Json(body) = body.map_err(|_| ApiError::MalformedBody)?;
-    if body.idempotency_key.is_empty() {
-        return Err(ApiError::EmptyIdempotencyKey);
-    }
+    require_idempotency_key(&body.idempotency_key)?;
     let birth_date = match &body.resolution {
         ProcessWebSubmissionAction::MatchPerson { .. } => None,
         ProcessWebSubmissionAction::CreatePatient { person, .. } => {
             Some(parse_date(&person.birth_date).ok_or(ApiError::InvalidDate)?)
         }
     };
-    let user_id = caller.user_id;
+    let key = body.idempotency_key.clone();
     let processed = app
-        .store
-        .call(move |db| {
-            let reader = Reader { user_id: &user_id };
-            let request_hash = payload_hash(&(&submission_id, &body))?;
-            let request = CommandRequest {
-                user_id: &user_id,
-                idempotency_key: &body.idempotency_key,
-                request_hash: &request_hash,
-            };
-            let booking = body.booking.as_ref().map(to_submission_booking);
-            let outcome = match &body.resolution {
-                ProcessWebSubmissionAction::MatchPerson {
-                    person_id,
-                    patient_id,
-                } => web_staging::process_web_submission_match_person(
-                    db,
-                    &request,
-                    &MatchPersonSubmission {
-                        submission_id: &submission_id,
+        .run_command(
+            caller,
+            key,
+            AppState::hash(&(&submission_id, &body)),
+            move |db, request| {
+                let reader = Reader {
+                    user_id: request.user_id,
+                };
+                let booking = body.booking.as_ref().map(to_submission_booking);
+                let outcome = match &body.resolution {
+                    ProcessWebSubmissionAction::MatchPerson {
                         person_id,
-                        patient_id: nonempty(patient_id.as_deref()),
-                        booking,
-                    },
-                ),
-                ProcessWebSubmissionAction::CreatePatient {
-                    person,
-                    responsible_person_id,
-                    duplicate_override,
-                    referral_source_id,
-                    referral_note,
-                    referring_provider_id,
-                    incoming_referral_reason,
-                } => web_staging::process_web_submission_create_patient(
-                    db,
-                    &request,
-                    &CreatePatientSubmission {
-                        submission_id: &submission_id,
-                        person: NewPerson {
-                            first_name: &person.first_name,
-                            last_name: &person.last_name,
-                            birth_date,
-                            mobile_phone: nonempty(person.mobile_phone.as_deref()),
-                            email: nonempty(person.email.as_deref()),
+                        patient_id,
+                    } => web_staging::process_web_submission_match_person(
+                        db,
+                        request,
+                        &MatchPersonSubmission {
+                            submission_id: &submission_id,
+                            person_id,
+                            patient_id: nonempty(patient_id.as_deref()),
+                            booking,
                         },
-                        responsible_person_id: nonempty(responsible_person_id.as_deref()),
-                        duplicate_override: nonempty(duplicate_override.as_deref()),
-                        referral_source_id: nonempty(referral_source_id.as_deref()),
-                        referral_note: nonempty(referral_note.as_deref()),
-                        referring_provider_id: nonempty(referring_provider_id.as_deref()),
-                        incoming_referral_reason: nonempty(incoming_referral_reason.as_deref()),
-                        booking,
-                    },
-                ),
-            };
-            outcome
-                .map(ProcessedWebSubmissionPayload::from)
-                .map_err(|failure| web_staging_command_failure(db, &reader, failure))
-        })
-        .await
-        .map_err(ApiError::internal)??;
+                    ),
+                    ProcessWebSubmissionAction::CreatePatient {
+                        person,
+                        responsible_person_id,
+                        duplicate_override,
+                        referral_source_id,
+                        referral_note,
+                        referring_provider_id,
+                        incoming_referral_reason,
+                    } => web_staging::process_web_submission_create_patient(
+                        db,
+                        request,
+                        &CreatePatientSubmission {
+                            submission_id: &submission_id,
+                            person: NewPerson {
+                                first_name: &person.first_name,
+                                last_name: &person.last_name,
+                                birth_date,
+                                mobile_phone: nonempty(person.mobile_phone.as_deref()),
+                                email: nonempty(person.email.as_deref()),
+                            },
+                            responsible_person_id: nonempty(responsible_person_id.as_deref()),
+                            duplicate_override: nonempty(duplicate_override.as_deref()),
+                            referral_source_id: nonempty(referral_source_id.as_deref()),
+                            referral_note: nonempty(referral_note.as_deref()),
+                            referring_provider_id: nonempty(referring_provider_id.as_deref()),
+                            incoming_referral_reason: nonempty(incoming_referral_reason.as_deref()),
+                            booking,
+                        },
+                    ),
+                };
+                outcome
+                    .map(ProcessedWebSubmissionPayload::from)
+                    .map_err(|failure| web_staging_command_failure(db, &reader, failure))
+            },
+        )
+        .await?;
     Ok(Json(processed))
 }
 
-pub(super) async fn post_decline_web_submission(
+async fn post_decline_web_submission(
     State(app): State<AppState>,
     caller: Authenticated,
     Path(submission_id): Path<String>,
-    body: Result<Json<DeclineWebSubmissionRequest>, JsonRejection>,
+    StrictJson(body): StrictJson<DeclineWebSubmissionRequest>,
 ) -> Result<Json<WebSubmissionPayload>, ApiError> {
-    let Json(body) = body.map_err(|_| ApiError::MalformedBody)?;
-    if body.idempotency_key.is_empty() {
-        return Err(ApiError::EmptyIdempotencyKey);
-    }
-    let user_id = caller.user_id;
+    let key = body.idempotency_key.clone();
     let declined = app
-        .store
-        .call(move |db| {
-            let reader = Reader { user_id: &user_id };
-            let request_hash = payload_hash(&(&submission_id, &body))?;
-            let request = CommandRequest {
-                user_id: &user_id,
-                idempotency_key: &body.idempotency_key,
-                request_hash: &request_hash,
-            };
-            web_staging::decline_web_submission(db, &request, &submission_id, &body.reason)
-                .map(WebSubmissionPayload::from)
-                .map_err(|failure| web_staging_command_failure(db, &reader, failure))
-        })
-        .await
-        .map_err(ApiError::internal)??;
+        .run_command(
+            caller,
+            key,
+            AppState::hash(&(&submission_id, &body)),
+            move |db, request| {
+                let reader = Reader {
+                    user_id: request.user_id,
+                };
+                web_staging::decline_web_submission(db, request, &submission_id, &body.reason)
+                    .map(WebSubmissionPayload::from)
+                    .map_err(|failure| web_staging_command_failure(db, &reader, failure))
+            },
+        )
+        .await?;
     Ok(Json(declined))
 }
 
@@ -246,23 +247,18 @@ fn stage_command_failure(failure: CommandError) -> ApiError {
 }
 
 fn web_staging_command_failure(db: &Db, reader: &Reader, failure: CommandError) -> ApiError {
-    match failure {
-        CommandError::SystemUser | CommandError::UnknownUser | CommandError::Deactivated => {
-            ApiError::Unauthenticated
-        }
-        CommandError::Forbidden { permission } => ApiError::Denied(permission.as_str()),
-        CommandError::IdempotencyKeyReused { .. } => ApiError::Conflict("idempotency_key_reused"),
-        CommandError::OfflineClockSkewExceeded {
-            office_pc_id,
-            skew_ms,
-            limit_ms,
-        } => ApiError::offline_clock_skew_exceeded(office_pc_id, skew_ms, limit_ms),
-        CommandError::Zone(zone) => zone_failure(zone),
-        CommandError::Booking(booking) => booking_refusal(db, reader, booking),
-        CommandError::Registration(registration) => registration_refusal(registration),
-        CommandError::WebStaging(inner) => web_staging_error(inner),
-        other => ApiError::internal(other),
-    }
+    map_command_error_with(
+        failure,
+        ForbiddenMapping::PermissionName,
+        IdempotencyMapping::Conflict,
+        |other| match other {
+            CommandError::Zone(zone) => zone_failure(zone),
+            CommandError::Booking(booking) => booking_refusal(db, reader, booking),
+            CommandError::Registration(registration) => registration_refusal(registration),
+            CommandError::WebStaging(inner) => web_staging_error(inner),
+            other => ApiError::internal(other),
+        },
+    )
 }
 
 fn web_staging_error(failure: WebStagingError) -> ApiError {

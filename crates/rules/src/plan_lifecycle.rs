@@ -1,70 +1,35 @@
-use alloc::string::String;
 use alloc::vec::Vec;
 
-use crate::sql_names::sql_names;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PlanItemState {
-    Proposed,
-    Accepted,
-    Declined,
-}
-
-impl PlanItemState {
-    pub const ALL: [Self; 3] = [Self::Proposed, Self::Accepted, Self::Declined];
-
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Proposed => "proposed",
-            Self::Accepted => "accepted",
-            Self::Declined => "declined",
-        }
-    }
-
-    pub fn parse(text: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|state| state.as_str() == text)
+closed_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum PlanItemState {
+        Proposed => "proposed",
+        Accepted => "accepted",
+        Declined => "declined",
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PlanItemEvent {
-    Accept,
-    Decline,
-    Complete,
-}
-
-impl PlanItemEvent {
-    pub const ALL: [Self; 3] = [Self::Accept, Self::Decline, Self::Complete];
-
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Accept => "accept",
-            Self::Decline => "decline",
-            Self::Complete => "complete",
-        }
+closed_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum PlanItemEvent {
+        Accept => "accept",
+        Decline => "decline",
+        Complete => "complete",
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PlanItemAction {
-    Accept,
-    Decline,
-    Complete,
-    Refer,
-    Unrefer,
+closed_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum PlanItemAction {
+        Accept => "accept",
+        Decline => "decline",
+        Complete => "complete",
+        Refer => "refer",
+        Unrefer => "unrefer",
+    }
 }
 
 impl PlanItemAction {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Accept => "accept",
-            Self::Decline => "decline",
-            Self::Complete => "complete",
-            Self::Refer => "refer",
-            Self::Unrefer => "unrefer",
-        }
-    }
-
     fn from_event(event: PlanItemEvent) -> Self {
         match event {
             PlanItemEvent::Accept => Self::Accept,
@@ -80,49 +45,31 @@ pub struct PlanItemContext {
     pub live_procedure_linked: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PlanVersionState {
-    Current,
-    Superseded,
-    Dropped,
+closed_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum PlanVersionState: sql_list {
+        Current => "current",
+        Superseded => "superseded",
+        Dropped => "dropped",
+    }
 }
 
 impl PlanVersionState {
-    pub const ALL: [Self; 3] = [Self::Current, Self::Superseded, Self::Dropped];
-
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Current => "current",
-            Self::Superseded => "superseded",
-            Self::Dropped => "dropped",
-        }
-    }
-
     pub const fn is_current(self) -> bool {
         match self {
             Self::Current => true,
             Self::Superseded | Self::Dropped => false,
         }
     }
-
-    pub fn sql_list(predicate: fn(Self) -> bool) -> String {
-        sql_names(&Self::ALL, predicate, Self::as_str)
-    }
-
-    pub fn parse(text: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|state| state.as_str() == text)
-    }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PlanVersionEvent {
-    Supersede,
-    Restore,
-    Undo,
-}
-
-impl PlanVersionEvent {
-    pub const ALL: [Self; 3] = [Self::Supersede, Self::Restore, Self::Undo];
+closed_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum PlanVersionEvent {
+        Supersede,
+        Restore,
+        Undo,
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -134,38 +81,18 @@ pub const QUIET_VERSION: PlanVersionContext = PlanVersionContext {
     later_event_counts: false,
 };
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PlanRefusal {
-    ItemNotAcceptable,
-    ItemNotDeclinable,
-    VersionSuperseded,
-    ItemAlreadyCompleted,
-    VersionNotSupersedable,
-    VersionNotRestorable,
-    VersionNotUndoable,
-}
-
-impl PlanRefusal {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::ItemNotAcceptable => "plan item is not acceptable",
-            Self::ItemNotDeclinable => "plan item is not declinable",
-            Self::VersionSuperseded => "plan version is superseded",
-            Self::ItemAlreadyCompleted => "plan item already has a live procedure",
-            Self::VersionNotSupersedable => "plan version cannot be superseded",
-            Self::VersionNotRestorable => "plan version cannot be restored",
-            Self::VersionNotUndoable => "plan version cannot be undone",
-        }
+closed_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum PlanRefusal: as_str, error {
+        ItemNotAcceptable => "plan item is not acceptable",
+        ItemNotDeclinable => "plan item is not declinable",
+        VersionSuperseded => "plan version is superseded",
+        ItemAlreadyCompleted => "plan item already has a live procedure",
+        VersionNotSupersedable => "plan version cannot be superseded",
+        VersionNotRestorable => "plan version cannot be restored",
+        VersionNotUndoable => "plan version cannot be undone",
     }
 }
-
-impl core::fmt::Display for PlanRefusal {
-    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        formatter.write_str(self.as_str())
-    }
-}
-
-impl core::error::Error for PlanRefusal {}
 
 pub fn transition(
     state: PlanItemState,

@@ -1,76 +1,64 @@
 use axum::Json;
-use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, State};
-use prakari::commands::{CommandError, CommandRequest, Reader};
+use axum::routing::get;
+use prakari::commands::CommandError;
 use prakari::good_faith::{self, GoodFaithError};
 
-use super::{ApiError, AppState, Authenticated, payload_hash, refusal};
+use super::{
+    ApiError, ApiRoutes, AppState, Authenticated, IdempotencyMapping, StrictJson,
+    map_common_command_error, refusal,
+};
 use crate::payload::{GiveGoodFaithEstimateRequest, GoodFaithCopyPayload, GoodFaithReadPayload};
 
-pub(super) async fn read_good_faith_estimate(
+pub(super) fn routes() -> ApiRoutes {
+    ApiRoutes::new().route(
+        "/appointments/{appointment_id}/good-faith-estimate",
+        get(read_good_faith_estimate).post(post_good_faith_estimate),
+    )
+}
+
+async fn read_good_faith_estimate(
     State(app): State<AppState>,
     caller: Authenticated,
     Path(appointment_id): Path<String>,
 ) -> Result<Json<GoodFaithReadPayload>, ApiError> {
     let read = app
-        .store
-        .call(move |db| {
-            let reader = Reader {
-                user_id: &caller.user_id,
-            };
-            good_faith::good_faith_estimate(db, &reader, &appointment_id)
+        .run_read(caller, move |db, reader| {
+            good_faith::good_faith_estimate(db, reader, &appointment_id)
                 .map(GoodFaithReadPayload::from)
                 .map_err(good_faith_failure)
         })
-        .await
-        .map_err(ApiError::internal)??;
+        .await?;
     Ok(Json(read))
 }
 
-pub(super) async fn post_good_faith_estimate(
+async fn post_good_faith_estimate(
     State(app): State<AppState>,
     caller: Authenticated,
     Path(appointment_id): Path<String>,
-    body: Result<Json<GiveGoodFaithEstimateRequest>, JsonRejection>,
+    StrictJson(body): StrictJson<GiveGoodFaithEstimateRequest>,
 ) -> Result<Json<GoodFaithCopyPayload>, ApiError> {
-    let Json(body) = body.map_err(|_| ApiError::MalformedBody)?;
-    if body.idempotency_key.is_empty() {
-        return Err(ApiError::EmptyIdempotencyKey);
-    }
-    let user_id = caller.user_id;
+    let key = body.idempotency_key.clone();
     let copy = app
-        .store
-        .call(move |db| {
-            let request_hash = payload_hash(&(&appointment_id, &body))?;
-            let request = CommandRequest {
-                user_id: &user_id,
-                idempotency_key: &body.idempotency_key,
-                request_hash: &request_hash,
-            };
-            good_faith::give_good_faith_estimate(db, &request, &appointment_id)
-                .map(GoodFaithCopyPayload::from)
-                .map_err(good_faith_failure)
-        })
-        .await
-        .map_err(ApiError::internal)??;
+        .run_command(
+            caller,
+            key,
+            AppState::hash(&(&appointment_id, &body)),
+            move |db, request| {
+                good_faith::give_good_faith_estimate(db, request, &appointment_id)
+                    .map(GoodFaithCopyPayload::from)
+                    .map_err(good_faith_failure)
+            },
+        )
+        .await?;
     Ok(Json(copy))
 }
 
 fn good_faith_failure(failure: CommandError) -> ApiError {
-    match failure {
-        CommandError::SystemUser | CommandError::UnknownUser | CommandError::Deactivated => {
-            ApiError::Unauthenticated
-        }
-        CommandError::Forbidden { .. } => ApiError::Forbidden,
-        CommandError::IdempotencyKeyReused { .. } => ApiError::Conflict("idempotency_key_reused"),
-        CommandError::OfflineClockSkewExceeded {
-            office_pc_id,
-            skew_ms,
-            limit_ms,
-        } => ApiError::offline_clock_skew_exceeded(office_pc_id, skew_ms, limit_ms),
+    map_common_command_error(failure, IdempotencyMapping::Conflict, |other| match other {
         CommandError::GoodFaith(refused) => good_faith_refusal(refused),
         other => ApiError::internal(other),
-    }
+    })
 }
 
 fn good_faith_refusal(refused: GoodFaithError) -> ApiError {

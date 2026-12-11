@@ -1,18 +1,31 @@
 use axum::Json;
-use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, State};
+use axum::routing::{get, post};
 use prakari::breakglass::{self, BreakglassError, NewBreakglassUse, ReviewOutcome, UseReview};
 use prakari::commands::{CommandError, CommandRequest, Reader};
 use prakari::dates::instant_text;
 use prakari::db::Db;
-use prakari::sha256::sha256_hex;
 use serde::Serialize;
 
-use super::{ApiError, AppState, Authenticated, payload_hash, refusal};
+use super::{
+    ApiError, ApiRoutes, AppState, Authenticated, IdempotencyMapping, StrictJson,
+    map_common_command_error, refusal,
+};
 use crate::payload::{
     BreakglassReviewPayload, BreakglassReviewedPayload, BreakglassWindowPayload,
     OpenBreakglassRequest, ReviewBreakglassRequest, UndoBreakglassReviewRequest,
 };
+
+pub(super) fn routes() -> ApiRoutes {
+    ApiRoutes::new()
+        .route("/patients/{patient_id}/break-glass", post(post_breakglass))
+        .route("/break-glass/reviews", get(read_breakglass_reviews))
+        .route("/break-glass/{use_id}/review", post(post_breakglass_review))
+        .route(
+            "/break-glass/{use_id}/review/undo",
+            post(post_breakglass_review_undo),
+        )
+}
 
 #[derive(Serialize)]
 struct CanonicalBreakglass<'a> {
@@ -21,78 +34,51 @@ struct CanonicalBreakglass<'a> {
     reason_text: &'a str,
 }
 
-fn breakglass_request_hash(
-    patient_id: &str,
-    body: &OpenBreakglassRequest,
-) -> Result<String, ApiError> {
-    let canonical = CanonicalBreakglass {
-        patient_id,
-        reason_code: &body.reason_code,
-        reason_text: body.reason_text.as_deref().unwrap_or(""),
-    };
-    let text = serde_json::to_string(&canonical).map_err(ApiError::internal)?;
-    Ok(sha256_hex(text.as_bytes()))
+pub(super) fn breakglass_failure(failure: CommandError) -> ApiError {
+    map_common_command_error(failure, IdempotencyMapping::Conflict, |other| match other {
+        CommandError::Breakglass(error) => breakglass_refusal(error),
+        other => ApiError::internal(other),
+    })
 }
 
-pub(super) fn breakglass_failure(failure: CommandError) -> ApiError {
-    match failure {
-        CommandError::SystemUser | CommandError::UnknownUser | CommandError::Deactivated => {
-            ApiError::Unauthenticated
-        }
-        CommandError::Forbidden { .. } => ApiError::Forbidden,
-        CommandError::IdempotencyKeyReused { .. } => ApiError::Conflict("idempotency_key_reused"),
-        CommandError::OfflineClockSkewExceeded {
-            office_pc_id,
-            skew_ms,
-            limit_ms,
-        } => ApiError::offline_clock_skew_exceeded(office_pc_id, skew_ms, limit_ms),
-        CommandError::Breakglass(BreakglassError::UnknownPatient) => ApiError::NotFound,
-        CommandError::Breakglass(BreakglassError::UnknownReasonCode(_)) => refusal(
+fn breakglass_refusal(error: BreakglassError) -> ApiError {
+    match error {
+        BreakglassError::UnknownPatient | BreakglassError::UnknownUse => ApiError::NotFound,
+        BreakglassError::UnknownReasonCode(_) => refusal(
             "unknown_reason_code",
             "That reason code is not one of the closed list.",
         ),
-        CommandError::Breakglass(BreakglassError::NoteTooShort) => {
-            refusal("note_too_short", "The note needs 10 characters.")
-        }
-        CommandError::Breakglass(BreakglassError::UnknownUse) => ApiError::NotFound,
-        CommandError::Breakglass(BreakglassError::AlreadyReviewed) => {
+        BreakglassError::NoteTooShort => refusal("note_too_short", "The note needs 10 characters."),
+        BreakglassError::AlreadyReviewed => {
             refusal("already_reviewed", "That use has already been reviewed.")
         }
-        CommandError::Breakglass(BreakglassError::OwnUse) => {
+        BreakglassError::OwnUse => {
             refusal("own_use", "You cannot review your own break-glass use.")
         }
-        CommandError::Breakglass(BreakglassError::NotTheReviewer) => refusal(
+        BreakglassError::NotTheReviewer => refusal(
             "not_the_reviewer",
             "Only the person who reviewed it can undo the review.",
         ),
-        CommandError::Breakglass(BreakglassError::ReviewNotToday) => refusal(
+        BreakglassError::ReviewNotToday => refusal(
             "review_not_today",
             "A review can be undone only on the day it was made.",
         ),
-        CommandError::Breakglass(BreakglassError::NotReviewed) => {
-            refusal("not_reviewed", "That use has not been reviewed.")
-        }
-        CommandError::Breakglass(failure) => ApiError::internal(failure),
-        other => ApiError::internal(other),
+        BreakglassError::NotReviewed => refusal("not_reviewed", "That use has not been reviewed."),
+        BreakglassError::Zone(err) => ApiError::internal(err),
+        BreakglassError::Database(err) => ApiError::internal(err),
     }
 }
 
 fn open_breakglass_window(
     db: &Db,
-    user_id: &str,
+    request: &CommandRequest<'_>,
     patient_id: &str,
     body: &OpenBreakglassRequest,
 ) -> Result<BreakglassWindowPayload, ApiError> {
-    let request_hash = breakglass_request_hash(patient_id, body)?;
-    let request = CommandRequest {
-        user_id,
-        idempotency_key: &body.idempotency_key,
-        request_hash: &request_hash,
-    };
     let note = body.reason_text.as_deref().unwrap_or("");
     let id = breakglass::open_breakglass(
         db,
-        &request,
+        request,
         &NewBreakglassUse {
             patient_id,
             reason_code: &body.reason_code,
@@ -100,9 +86,15 @@ fn open_breakglass_window(
         },
     )
     .map_err(breakglass_failure)?;
-    let expires_at = breakglass::use_expires_at(db, &Reader { user_id }, &id)
-        .map_err(breakglass_failure)?
-        .ok_or_else(|| ApiError::internal("break-glass use was not stored"))?;
+    let expires_at = breakglass::use_expires_at(
+        db,
+        &Reader {
+            user_id: request.user_id,
+        },
+        &id,
+    )
+    .map_err(breakglass_failure)?
+    .ok_or_else(|| ApiError::internal("break-glass use was not stored"))?;
     Ok(BreakglassWindowPayload {
         id,
         patient_id: patient_id.to_string(),
@@ -110,102 +102,92 @@ fn open_breakglass_window(
     })
 }
 
-pub(super) async fn post_breakglass(
+async fn post_breakglass(
     State(app): State<AppState>,
     caller: Authenticated,
     Path(patient_id): Path<String>,
-    body: Result<Json<OpenBreakglassRequest>, JsonRejection>,
+    StrictJson(body): StrictJson<OpenBreakglassRequest>,
 ) -> Result<Json<BreakglassWindowPayload>, ApiError> {
-    let Json(body) = body.map_err(|_| ApiError::MalformedBody)?;
-    if body.idempotency_key.is_empty() {
-        return Err(ApiError::EmptyIdempotencyKey);
-    }
-    let user_id = caller.user_id;
+    let canonical = CanonicalBreakglass {
+        patient_id: &patient_id,
+        reason_code: &body.reason_code,
+        reason_text: body.reason_text.as_deref().unwrap_or(""),
+    };
+    let key = body.idempotency_key.clone();
     let opened = app
-        .store
-        .call(move |db| open_breakglass_window(db, &user_id, &patient_id, &body))
-        .await
-        .map_err(ApiError::internal)??;
+        .run_command(
+            caller,
+            key,
+            AppState::hash(&canonical),
+            move |db, request| open_breakglass_window(db, request, &patient_id, &body),
+        )
+        .await?;
     Ok(Json(opened))
 }
 
-pub(super) async fn read_breakglass_reviews(
+async fn read_breakglass_reviews(
     State(app): State<AppState>,
     caller: Authenticated,
 ) -> Result<Json<Vec<BreakglassReviewPayload>>, ApiError> {
-    let user_id = caller.user_id;
     let pending = app
-        .store
-        .call(move |db| breakglass::pending_breakglass_reviews(db, &Reader { user_id: &user_id }))
-        .await
-        .map_err(ApiError::internal)?
-        .map_err(breakglass_failure)?;
-    Ok(Json(pending.into_iter().map(Into::into).collect()))
+        .run_read(caller, |db, reader| {
+            breakglass::pending_breakglass_reviews(db, reader)
+                .map(|rows| rows.into_iter().map(Into::into).collect())
+                .map_err(breakglass_failure)
+        })
+        .await?;
+    Ok(Json(pending))
 }
 
-pub(super) async fn post_breakglass_review(
+async fn post_breakglass_review(
     State(app): State<AppState>,
     caller: Authenticated,
     Path(use_id): Path<String>,
-    body: Result<Json<ReviewBreakglassRequest>, JsonRejection>,
+    StrictJson(body): StrictJson<ReviewBreakglassRequest>,
 ) -> Result<Json<BreakglassReviewedPayload>, ApiError> {
-    let Json(body) = body.map_err(|_| ApiError::MalformedBody)?;
     let outcome = ReviewOutcome::parse(&body.outcome).ok_or(ApiError::MalformedBody)?;
-    if body.idempotency_key.is_empty() {
-        return Err(ApiError::EmptyIdempotencyKey);
-    }
-    let user_id = caller.user_id;
+    let key = body.idempotency_key.clone();
     let reviewed = app
-        .store
-        .call(move |db| {
-            let request_hash = payload_hash(&(&use_id, &body))?;
-            let request = CommandRequest {
-                user_id: &user_id,
-                idempotency_key: &body.idempotency_key,
-                request_hash: &request_hash,
-            };
-            breakglass::review_breakglass(
-                db,
-                &request,
-                &UseReview {
-                    use_id: &use_id,
-                    outcome,
-                    note: body.note.as_deref(),
-                },
-            )
-            .map(|id| BreakglassReviewedPayload { id })
-            .map_err(breakglass_failure)
-        })
-        .await
-        .map_err(ApiError::internal)??;
+        .run_command(
+            caller,
+            key,
+            AppState::hash(&(&use_id, &body)),
+            move |db, request| {
+                breakglass::review_breakglass(
+                    db,
+                    request,
+                    &UseReview {
+                        use_id: &use_id,
+                        outcome,
+                        note: body.note.as_deref(),
+                    },
+                )
+                .map(|id| BreakglassReviewedPayload { id })
+                .map_err(breakglass_failure)
+            },
+        )
+        .await?;
     Ok(Json(reviewed))
 }
 
-pub(super) async fn post_breakglass_review_undo(
+async fn post_breakglass_review_undo(
     State(app): State<AppState>,
     caller: Authenticated,
     Path(use_id): Path<String>,
-    body: Result<Json<UndoBreakglassReviewRequest>, JsonRejection>,
+    StrictJson(body): StrictJson<UndoBreakglassReviewRequest>,
 ) -> Result<Json<BreakglassReviewedPayload>, ApiError> {
-    let Json(body) = body.map_err(|_| ApiError::MalformedBody)?;
-    if body.idempotency_key.is_empty() {
-        return Err(ApiError::EmptyIdempotencyKey);
-    }
-    let user_id = caller.user_id;
+    let key = body.idempotency_key.clone();
     let undone = app
-        .store
-        .call(move |db| {
-            let request_hash = payload_hash(&(&use_id, &body))?;
-            let request = CommandRequest {
-                user_id: &user_id,
-                idempotency_key: &body.idempotency_key,
-                request_hash: &request_hash,
-            };
-            breakglass::undo_breakglass_review(db, &request, &use_id)
-                .map(|id| BreakglassReviewedPayload { id })
-                .map_err(breakglass_failure)
-        })
-        .await
-        .map_err(ApiError::internal)??;
+        .run_command(
+            caller,
+            key,
+            AppState::hash(&(&use_id, &body)),
+            move |db, request| {
+                breakglass::undo_breakglass_review(db, request, &use_id)
+                    .map(|id| BreakglassReviewedPayload { id })
+                    .map_err(breakglass_failure)
+            },
+        )
+        .await?;
     Ok(Json(undone))
 }

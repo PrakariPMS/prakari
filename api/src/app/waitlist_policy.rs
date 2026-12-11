@@ -1,7 +1,7 @@
 use axum::Json;
-use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, State};
-use prakari::commands::{CommandError, CommandRequest, Reader};
+use axum::routing::{get, post};
+use prakari::commands::{CommandError, Reader};
 use prakari::db::Db;
 use prakari::receipts::Tender;
 use prakari::waitlist_policy::{self, NewWaitlistEntry, PracticePolicies, WaitlistPolicyError};
@@ -9,7 +9,8 @@ use serde::Deserialize;
 
 use super::booking::booking_refusal;
 use super::{
-    ApiError, AppState, Authenticated, Params, nonempty, payload_hash, refusal, zone_failure,
+    ApiError, ApiRoutes, AppState, Authenticated, ForbiddenMapping, IdempotencyMapping, Params,
+    StrictJson, map_command_error_with, nonempty, refusal, require_idempotency_key, zone_failure,
 };
 use crate::payload::{
     AcceptedWaitlistOfferPayload, AddWaitlistEntryRequest, ApplyDepositRequest,
@@ -19,49 +20,69 @@ use crate::payload::{
     WaitlistEntryAddedPayload, WaitlistEntryRemovedPayload, WaiveLateCancelFeeRequest,
 };
 
+pub(super) fn routes() -> ApiRoutes {
+    ApiRoutes::new()
+        .route(
+            "/practice/policies",
+            get(read_practice_policies).post(post_practice_policies),
+        )
+        .route(
+            "/appointments/{appointment_id}/deposit",
+            post(post_collect_deposit),
+        )
+        .route(
+            "/appointments/{appointment_id}/deposit/apply",
+            post(post_apply_deposit),
+        )
+        .query_route("/waitlist", get(read_waitlist).post(post_waitlist_entry))
+        .route(
+            "/waitlist/{waitlist_entry_id}/remove",
+            post(post_remove_waitlist_entry),
+        )
+        .route(
+            "/waitlist/offers/{offer_id}/accept",
+            post(post_accept_waitlist_offer),
+        )
+        .route(
+            "/waitlist/offers/{offer_id}/decline",
+            post(post_decline_waitlist_offer),
+        )
+        .route(
+            "/late-cancel-fees/{fee_id}/waive",
+            post(post_waive_late_cancel_fee),
+        )
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct WaitlistQuery {
     office_id: String,
 }
 
-pub(super) async fn read_practice_policies(
+async fn read_practice_policies(
     State(app): State<AppState>,
     caller: Authenticated,
 ) -> Result<Json<PracticePoliciesPayload>, ApiError> {
-    let user_id = caller.user_id;
     let policies = app
-        .store
-        .call(move |db| {
-            let reader = Reader { user_id: &user_id };
-            waitlist_policy::practice_policies(db, &reader)
+        .run_read(caller, |db, reader| {
+            waitlist_policy::practice_policies(db, reader)
                 .map(PracticePoliciesPayload::from)
-                .map_err(|failure| waitlist_command_failure(db, &reader, failure))
+                .map_err(|failure| waitlist_command_failure(db, reader, failure))
         })
-        .await
-        .map_err(ApiError::internal)??;
+        .await?;
     Ok(Json(policies))
 }
 
-pub(super) async fn post_practice_policies(
+async fn post_practice_policies(
     State(app): State<AppState>,
     caller: Authenticated,
-    body: Result<Json<SetPracticePoliciesRequest>, JsonRejection>,
+    StrictJson(body): StrictJson<SetPracticePoliciesRequest>,
 ) -> Result<Json<PracticePoliciesPayload>, ApiError> {
-    let Json(body) = body.map_err(|_| ApiError::MalformedBody)?;
-    if body.idempotency_key.is_empty() {
-        return Err(ApiError::EmptyIdempotencyKey);
-    }
-    let user_id = caller.user_id;
+    let key = body.idempotency_key.clone();
     let stored = app
-        .store
-        .call(move |db| {
-            let reader = Reader { user_id: &user_id };
-            let request_hash = payload_hash(&body)?;
-            let request = CommandRequest {
-                user_id: &user_id,
-                idempotency_key: &body.idempotency_key,
-                request_hash: &request_hash,
+        .run_command(caller, key, AppState::hash(&body), move |db, request| {
+            let reader = Reader {
+                user_id: request.user_id,
             };
             let update = PracticePolicies {
                 late_cancel_hours: body.late_cancel_hours,
@@ -71,16 +92,15 @@ pub(super) async fn post_practice_policies(
                 long_visit_deposit_cents: body.long_visit_deposit_cents,
                 forbid_delete_finalized_perio: body.forbid_delete_finalized_perio.unwrap_or(false),
             };
-            waitlist_policy::set_practice_policies(db, &request, &update)
+            waitlist_policy::set_practice_policies(db, request, &update)
                 .map(PracticePoliciesPayload::from)
                 .map_err(|failure| waitlist_command_failure(db, &reader, failure))
         })
-        .await
-        .map_err(ApiError::internal)??;
+        .await?;
     Ok(Json(stored))
 }
 
-pub(super) async fn read_waitlist(
+async fn read_waitlist(
     State(app): State<AppState>,
     caller: Authenticated,
     Params(query): Params<WaitlistQuery>,
@@ -88,39 +108,26 @@ pub(super) async fn read_waitlist(
     if query.office_id.trim().is_empty() {
         return Err(ApiError::InvalidQuery);
     }
-    let user_id = caller.user_id;
     let board = app
-        .store
-        .call(move |db| {
-            let reader = Reader { user_id: &user_id };
-            waitlist_policy::list_waitlist(db, &reader, &query.office_id)
+        .run_read(caller, move |db, reader| {
+            waitlist_policy::list_waitlist(db, reader, &query.office_id)
                 .map(WaitlistBoardPayload::from)
-                .map_err(|failure| waitlist_command_failure(db, &reader, failure))
+                .map_err(|failure| waitlist_command_failure(db, reader, failure))
         })
-        .await
-        .map_err(ApiError::internal)??;
+        .await?;
     Ok(Json(board))
 }
 
-pub(super) async fn post_waitlist_entry(
+async fn post_waitlist_entry(
     State(app): State<AppState>,
     caller: Authenticated,
-    body: Result<Json<AddWaitlistEntryRequest>, JsonRejection>,
+    StrictJson(body): StrictJson<AddWaitlistEntryRequest>,
 ) -> Result<Json<WaitlistEntryAddedPayload>, ApiError> {
-    let Json(body) = body.map_err(|_| ApiError::MalformedBody)?;
-    if body.idempotency_key.is_empty() {
-        return Err(ApiError::EmptyIdempotencyKey);
-    }
-    let user_id = caller.user_id;
+    let key = body.idempotency_key.clone();
     let entry_id = app
-        .store
-        .call(move |db| {
-            let reader = Reader { user_id: &user_id };
-            let request_hash = payload_hash(&body)?;
-            let request = CommandRequest {
-                user_id: &user_id,
-                idempotency_key: &body.idempotency_key,
-                request_hash: &request_hash,
+        .run_command(caller, key, AppState::hash(&body), move |db, request| {
+            let reader = Reader {
+                user_id: request.user_id,
             };
             let new_entry = NewWaitlistEntry {
                 office_id: &body.office_id,
@@ -131,198 +138,168 @@ pub(super) async fn post_waitlist_entry(
                 priority: body.priority.into(),
                 notes: nonempty(body.notes.as_deref()),
             };
-            waitlist_policy::add_waitlist_entry(db, &request, &new_entry)
+            waitlist_policy::add_waitlist_entry(db, request, &new_entry)
                 .map_err(|failure| waitlist_command_failure(db, &reader, failure))
         })
-        .await
-        .map_err(ApiError::internal)??;
+        .await?;
     Ok(Json(WaitlistEntryAddedPayload { entry_id }))
 }
 
-pub(super) async fn post_remove_waitlist_entry(
+async fn post_remove_waitlist_entry(
     State(app): State<AppState>,
     caller: Authenticated,
     Path(entry_id): Path<String>,
-    body: Result<Json<WaitlistActionRequest>, JsonRejection>,
+    StrictJson(body): StrictJson<WaitlistActionRequest>,
 ) -> Result<Json<WaitlistEntryRemovedPayload>, ApiError> {
-    let Json(body) = body.map_err(|_| ApiError::MalformedBody)?;
-    if body.idempotency_key.is_empty() {
-        return Err(ApiError::EmptyIdempotencyKey);
-    }
-    let user_id = caller.user_id;
+    let key = body.idempotency_key.clone();
     let removed = app
-        .store
-        .call(move |db| {
-            let reader = Reader { user_id: &user_id };
-            let request_hash = payload_hash(&(&entry_id, &body))?;
-            let request = CommandRequest {
-                user_id: &user_id,
-                idempotency_key: &body.idempotency_key,
-                request_hash: &request_hash,
-            };
-            waitlist_policy::remove_waitlist_entry(db, &request, &entry_id)
-                .map_err(|failure| waitlist_command_failure(db, &reader, failure))
-        })
-        .await
-        .map_err(ApiError::internal)??;
+        .run_command(
+            caller,
+            key,
+            AppState::hash(&(&entry_id, &body)),
+            move |db, request| {
+                let reader = Reader {
+                    user_id: request.user_id,
+                };
+                waitlist_policy::remove_waitlist_entry(db, request, &entry_id)
+                    .map_err(|failure| waitlist_command_failure(db, &reader, failure))
+            },
+        )
+        .await?;
     Ok(Json(WaitlistEntryRemovedPayload { entry_id: removed }))
 }
 
-pub(super) async fn post_accept_waitlist_offer(
+async fn post_accept_waitlist_offer(
     State(app): State<AppState>,
     caller: Authenticated,
     Path(offer_id): Path<String>,
-    body: Result<Json<WaitlistActionRequest>, JsonRejection>,
+    StrictJson(body): StrictJson<WaitlistActionRequest>,
 ) -> Result<Json<AcceptedWaitlistOfferPayload>, ApiError> {
-    let Json(body) = body.map_err(|_| ApiError::MalformedBody)?;
-    if body.idempotency_key.is_empty() {
-        return Err(ApiError::EmptyIdempotencyKey);
-    }
-    let user_id = caller.user_id;
+    let key = body.idempotency_key.clone();
     let accepted = app
-        .store
-        .call(move |db| {
-            let reader = Reader { user_id: &user_id };
-            let request_hash = payload_hash(&(&offer_id, &body))?;
-            let request = CommandRequest {
-                user_id: &user_id,
-                idempotency_key: &body.idempotency_key,
-                request_hash: &request_hash,
-            };
-            waitlist_policy::accept_waitlist_offer(db, &request, &offer_id)
-                .map(AcceptedWaitlistOfferPayload::from)
-                .map_err(|failure| waitlist_command_failure(db, &reader, failure))
-        })
-        .await
-        .map_err(ApiError::internal)??;
+        .run_command(
+            caller,
+            key,
+            AppState::hash(&(&offer_id, &body)),
+            move |db, request| {
+                let reader = Reader {
+                    user_id: request.user_id,
+                };
+                waitlist_policy::accept_waitlist_offer(db, request, &offer_id)
+                    .map(AcceptedWaitlistOfferPayload::from)
+                    .map_err(|failure| waitlist_command_failure(db, &reader, failure))
+            },
+        )
+        .await?;
     Ok(Json(accepted))
 }
 
-pub(super) async fn post_decline_waitlist_offer(
+async fn post_decline_waitlist_offer(
     State(app): State<AppState>,
     caller: Authenticated,
     Path(offer_id): Path<String>,
-    body: Result<Json<WaitlistActionRequest>, JsonRejection>,
+    StrictJson(body): StrictJson<WaitlistActionRequest>,
 ) -> Result<Json<DeclinedWaitlistOfferPayload>, ApiError> {
-    let Json(body) = body.map_err(|_| ApiError::MalformedBody)?;
-    if body.idempotency_key.is_empty() {
-        return Err(ApiError::EmptyIdempotencyKey);
-    }
-    let user_id = caller.user_id;
+    let key = body.idempotency_key.clone();
     let declined = app
-        .store
-        .call(move |db| {
-            let reader = Reader { user_id: &user_id };
-            let request_hash = payload_hash(&(&offer_id, &body))?;
-            let request = CommandRequest {
-                user_id: &user_id,
-                idempotency_key: &body.idempotency_key,
-                request_hash: &request_hash,
-            };
-            waitlist_policy::decline_waitlist_offer(db, &request, &offer_id)
-                .map(DeclinedWaitlistOfferPayload::from)
-                .map_err(|failure| waitlist_command_failure(db, &reader, failure))
-        })
-        .await
-        .map_err(ApiError::internal)??;
+        .run_command(
+            caller,
+            key,
+            AppState::hash(&(&offer_id, &body)),
+            move |db, request| {
+                let reader = Reader {
+                    user_id: request.user_id,
+                };
+                waitlist_policy::decline_waitlist_offer(db, request, &offer_id)
+                    .map(DeclinedWaitlistOfferPayload::from)
+                    .map_err(|failure| waitlist_command_failure(db, &reader, failure))
+            },
+        )
+        .await?;
     Ok(Json(declined))
 }
 
-pub(super) async fn post_waive_late_cancel_fee(
+async fn post_waive_late_cancel_fee(
     State(app): State<AppState>,
     caller: Authenticated,
     Path(fee_id): Path<String>,
-    body: Result<Json<WaiveLateCancelFeeRequest>, JsonRejection>,
+    StrictJson(body): StrictJson<WaiveLateCancelFeeRequest>,
 ) -> Result<Json<LateCancelFeePayload>, ApiError> {
-    let Json(body) = body.map_err(|_| ApiError::MalformedBody)?;
-    if body.idempotency_key.is_empty() {
-        return Err(ApiError::EmptyIdempotencyKey);
-    }
-    let user_id = caller.user_id;
+    let key = body.idempotency_key.clone();
     let waived = app
-        .store
-        .call(move |db| {
-            let reader = Reader { user_id: &user_id };
-            let request_hash = payload_hash(&(&fee_id, &body))?;
-            let request = CommandRequest {
-                user_id: &user_id,
-                idempotency_key: &body.idempotency_key,
-                request_hash: &request_hash,
-            };
-            waitlist_policy::waive_late_cancel_fee(db, &request, &fee_id, &body.reason)
-                .map(LateCancelFeePayload::from)
-                .map_err(|failure| waitlist_command_failure(db, &reader, failure))
-        })
-        .await
-        .map_err(ApiError::internal)??;
+        .run_command(
+            caller,
+            key,
+            AppState::hash(&(&fee_id, &body)),
+            move |db, request| {
+                let reader = Reader {
+                    user_id: request.user_id,
+                };
+                waitlist_policy::waive_late_cancel_fee(db, request, &fee_id, &body.reason)
+                    .map(LateCancelFeePayload::from)
+                    .map_err(|failure| waitlist_command_failure(db, &reader, failure))
+            },
+        )
+        .await?;
     Ok(Json(waived))
 }
 
-pub(super) async fn post_collect_deposit(
+async fn post_collect_deposit(
     State(app): State<AppState>,
     caller: Authenticated,
     Path(appointment_id): Path<String>,
-    body: Result<Json<CollectDepositRequest>, JsonRejection>,
+    StrictJson(body): StrictJson<CollectDepositRequest>,
 ) -> Result<Json<AppointmentDepositPayload>, ApiError> {
-    let Json(body) = body.map_err(|_| ApiError::MalformedBody)?;
-    if body.idempotency_key.is_empty() {
-        return Err(ApiError::EmptyIdempotencyKey);
-    }
+    require_idempotency_key(&body.idempotency_key)?;
     let tender = Tender::parse(&body.method).ok_or(ApiError::UnknownTender)?;
-    let user_id = caller.user_id;
+    let key = body.idempotency_key.clone();
     let collected = app
-        .store
-        .call(move |db| {
-            let reader = Reader { user_id: &user_id };
-            let request_hash = payload_hash(&(&appointment_id, &body))?;
-            let request = CommandRequest {
-                user_id: &user_id,
-                idempotency_key: &body.idempotency_key,
-                request_hash: &request_hash,
-            };
-            waitlist_policy::collect_appointment_deposit(
-                db,
-                &request,
-                &appointment_id,
-                body.amount_cents,
-                tender,
-                nonempty(body.source.as_deref()),
-            )
-            .map(AppointmentDepositPayload::from)
-            .map_err(|failure| waitlist_command_failure(db, &reader, failure))
-        })
-        .await
-        .map_err(ApiError::internal)??;
+        .run_command(
+            caller,
+            key,
+            AppState::hash(&(&appointment_id, &body)),
+            move |db, request| {
+                let reader = Reader {
+                    user_id: request.user_id,
+                };
+                waitlist_policy::collect_appointment_deposit(
+                    db,
+                    request,
+                    &appointment_id,
+                    body.amount_cents,
+                    tender,
+                    nonempty(body.source.as_deref()),
+                )
+                .map(AppointmentDepositPayload::from)
+                .map_err(|failure| waitlist_command_failure(db, &reader, failure))
+            },
+        )
+        .await?;
     Ok(Json(collected))
 }
 
-pub(super) async fn post_apply_deposit(
+async fn post_apply_deposit(
     State(app): State<AppState>,
     caller: Authenticated,
     Path(appointment_id): Path<String>,
-    body: Result<Json<ApplyDepositRequest>, JsonRejection>,
+    StrictJson(body): StrictJson<ApplyDepositRequest>,
 ) -> Result<Json<DepositAppliedPayload>, ApiError> {
-    let Json(body) = body.map_err(|_| ApiError::MalformedBody)?;
-    if body.idempotency_key.is_empty() {
-        return Err(ApiError::EmptyIdempotencyKey);
-    }
-    let user_id = caller.user_id;
     let target_appointment_id = appointment_id.clone();
+    let key = body.idempotency_key.clone();
     let applied_cents = app
-        .store
-        .call(move |db| {
-            let reader = Reader { user_id: &user_id };
-            let request_hash = payload_hash(&(&target_appointment_id, &body))?;
-            let request = CommandRequest {
-                user_id: &user_id,
-                idempotency_key: &body.idempotency_key,
-                request_hash: &request_hash,
-            };
-            waitlist_policy::apply_appointment_deposit(db, &request, &target_appointment_id)
-                .map_err(|failure| waitlist_command_failure(db, &reader, failure))
-        })
-        .await
-        .map_err(ApiError::internal)??;
+        .run_command(
+            caller,
+            key,
+            AppState::hash(&(&target_appointment_id, &body)),
+            move |db, request| {
+                let reader = Reader {
+                    user_id: request.user_id,
+                };
+                waitlist_policy::apply_appointment_deposit(db, request, &target_appointment_id)
+                    .map_err(|failure| waitlist_command_failure(db, &reader, failure))
+            },
+        )
+        .await?;
     Ok(Json(DepositAppliedPayload {
         appointment_id,
         applied_cents,
@@ -330,21 +307,19 @@ pub(super) async fn post_apply_deposit(
 }
 
 fn waitlist_command_failure(db: &Db, reader: &Reader, failure: CommandError) -> ApiError {
-    match failure {
-        CommandError::Forbidden { permission } => ApiError::Denied(permission.as_str()),
-        CommandError::IdempotencyKeyReused { .. } => ApiError::Conflict("idempotency_key_reused"),
-        CommandError::OfflineClockSkewExceeded {
-            office_pc_id,
-            skew_ms,
-            limit_ms,
-        } => ApiError::offline_clock_skew_exceeded(office_pc_id, skew_ms, limit_ms),
-        CommandError::Zone(zone) => zone_failure(zone),
-        CommandError::Booking(booking) => booking_refusal(db, reader, booking),
-        CommandError::WaitlistPolicy(inner) => waitlist_error(db, reader, inner),
-        CommandError::Receipt(receipt) => super::ledger::receipt_refusal(receipt),
-        CommandError::Journal(journal) => super::ledger::journal_refusal(journal),
-        other => ApiError::internal(other),
-    }
+    map_command_error_with(
+        failure,
+        ForbiddenMapping::PermissionName,
+        IdempotencyMapping::Conflict,
+        |other| match other {
+            CommandError::Zone(zone) => zone_failure(zone),
+            CommandError::Booking(booking) => booking_refusal(db, reader, booking),
+            CommandError::WaitlistPolicy(inner) => waitlist_error(db, reader, inner),
+            CommandError::Receipt(receipt) => super::ledger::receipt_refusal(receipt),
+            CommandError::Journal(journal) => super::ledger::journal_refusal(journal),
+            other => ApiError::internal(other),
+        },
+    )
 }
 
 fn waitlist_error(db: &Db, reader: &Reader, failure: WaitlistPolicyError) -> ApiError {

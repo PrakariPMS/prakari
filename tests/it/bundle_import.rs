@@ -3172,3 +3172,167 @@ fn v2_bundle_accepts_primary_tooth_s_and_supernumerary_designations() {
         report.exceptions
     );
 }
+
+#[test]
+fn bundle_import_normalizes_legacy_sex_codes_and_patient_audit_labels_them_cleanly() {
+    use prakari::patients::{self, PersonDetails, Sex};
+    use prakari::reports::model::Cell;
+
+    let tmp = dir("sex_normalization");
+    let bundle_dir = tmp.join("bundle");
+    let db_path = tmp.join("imported.sqlite");
+
+    let mut builder = BundleBuilder::minimal();
+    let cases: &[(&str, &str, Option<&str>, Option<&str>)] = &[
+        ("pat_f", "Fiona", Some("F"), Some("female")),
+        ("pat_m", "Marco", Some("M"), Some("male")),
+        ("pat_x", "Alex", Some("X"), Some("other")),
+        ("pat_u", "Uma", Some("U"), None),
+        ("pat_female", "Claire", Some("female"), Some("female")),
+        ("pat_male", "David", Some("male"), Some("male")),
+        ("pat_other", "Jordan", Some("other"), Some("other")),
+        ("pat_none", "Noelle", None, None),
+    ];
+    let rows: Vec<PatientRow> = cases
+        .iter()
+        .map(|(source_id, first_name, sex, _)| PatientRow {
+            source_id: (*source_id).to_string(),
+            first_name: (*first_name).to_string(),
+            last_name: "Test".to_string(),
+            preferred_name: None,
+            birth_date: Some("1990-01-01".to_string()),
+            sex: sex.map(str::to_string),
+            language: Some("en".to_string()),
+            home_office_source_id: "o1".to_string(),
+            provider_of_record_source_id: None,
+            chart_number: None,
+            additional_external_ids: vec![],
+        })
+        .collect();
+    builder.push_rows(PATIENTS_FILE, &rows);
+    builder.write_to(&bundle_dir);
+
+    let report = import_bundle(&bundle_dir, &db_path, test_clock()).unwrap();
+    assert_eq!(report.summary.count(keys::PATIENTS), cases.len() as i64);
+
+    let db = Db::open_prakari(&db_path, test_clock()).unwrap();
+    let mut patient_ids: BTreeMap<&str, String> = BTreeMap::new();
+    for &(source_id, _, raw_sex, expected_sex) in cases {
+        let (patient_id, stored_sex): (String, Option<String>) = db
+            .conn()
+            .query_row(
+                "SELECT p.id, pe.sex \
+                 FROM external_identifier ei \
+                 JOIN patient p ON p.id = ei.target_id \
+                 JOIN person pe ON pe.id = p.person_id \
+                 WHERE ei.entity_type = 'patient' AND ei.raw_value = ?1",
+                [source_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            stored_sex.as_deref(),
+            expected_sex,
+            "source_id={source_id} raw_sex={raw_sex:?} should normalize to {expected_sex:?}"
+        );
+        patient_ids.insert(source_id, patient_id);
+    }
+
+    // Verify patient_audit labels Before/After sex values cleanly with no raw F/M/X/U fallbacks.
+    let auditor = "01JA000000000000000000A001";
+    crate::common::insert_user(&db, auditor, "Audit Tester");
+    crate::common::create_role(
+        &db,
+        "role-sex-audit",
+        "Sex Audit",
+        &[
+            Permission::PatientEdit,
+            Permission::PatientView,
+            Permission::SecurityAuditView,
+        ],
+    );
+    crate::common::assign_role(&db, auditor, "role-sex-audit", None);
+
+    let audit_cases: &[(&str, Option<Sex>, Cell, Cell)] = &[
+        (
+            "pat_f",
+            Some(Sex::Male),
+            Cell::Text("Female".to_string()),
+            Cell::Text("Male".to_string()),
+        ),
+        (
+            "pat_m",
+            Some(Sex::Other),
+            Cell::Text("Male".to_string()),
+            Cell::Text("Other".to_string()),
+        ),
+        ("pat_x", None, Cell::Text("Other".to_string()), Cell::Empty),
+        (
+            "pat_u",
+            Some(Sex::Female),
+            Cell::Empty,
+            Cell::Text("Female".to_string()),
+        ),
+    ];
+
+    let reader = Reader { user_id: auditor };
+    for (idx, (source_id, next_sex, expected_before, expected_after)) in
+        audit_cases.iter().enumerate()
+    {
+        let patient_id = &patient_ids[source_id];
+        let key = format!("sex-edit-{idx}");
+        patients::set_person_details(
+            &db,
+            &crate::common::request_by(auditor, &key, &key),
+            &PersonDetails {
+                patient_id,
+                preferred_name: None,
+                sex: *next_sex,
+                language: Some("en"),
+                interpreter_needed: false,
+            },
+        )
+        .unwrap();
+
+        let audit_report = catalog::run_report(
+            &db,
+            &reader,
+            "patient_audit",
+            &ReportRequest {
+                patient_id: Some(patient_id.clone()),
+                ..ReportRequest::default()
+            },
+        )
+        .unwrap();
+
+        let field_idx = audit_report
+            .columns
+            .iter()
+            .position(|c| c.key == "field")
+            .unwrap();
+        let before_idx = audit_report
+            .columns
+            .iter()
+            .position(|c| c.key == "before")
+            .unwrap();
+        let after_idx = audit_report
+            .columns
+            .iter()
+            .position(|c| c.key == "after")
+            .unwrap();
+
+        let sex_row = audit_report
+            .rows
+            .iter()
+            .find(|r| r.cells[field_idx] == Cell::Text("Sex".to_string()))
+            .unwrap_or_else(|| panic!("expected Sex audit row for {source_id}"));
+        assert_eq!(
+            &sex_row.cells[before_idx], expected_before,
+            "before label mismatch for {source_id}"
+        );
+        assert_eq!(
+            &sex_row.cells[after_idx], expected_after,
+            "after label mismatch for {source_id}"
+        );
+    }
+}

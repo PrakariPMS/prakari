@@ -1,57 +1,72 @@
 use axum::Json;
-use axum::extract::rejection::{JsonRejection, QueryRejection};
-use axum::extract::{Path, Query, State};
+use axum::extract::{Path, State};
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
 use prakari::api_clients::{self, ApiClientError, NewApiClient};
-use prakari::commands::{CommandError, CommandRequest, Reader};
+use prakari::commands::CommandError;
 use prakari::integrations::{self, IntegrationError, IntegrationRefusal};
 use serde::Deserialize;
 
-use super::{ApiError, AppState, Authenticated, payload_hash, refusal};
+use super::{
+    ApiError, ApiRoutes, AppState, Authenticated, IdempotencyMapping, Params, StrictJson,
+    map_common_command_error, refusal,
+};
 use crate::payload::{
     ApiClientActionRequest, ApiClientPayload, ApiClientRevokedPayload, CreateApiClientRequest,
     CreatedApiClientPayload, IntegrationActionRequest, IntegrationPayload, IntegrationRerunPayload,
     IntegrationStatePayload, OutboundMessagingStatusPayload, SetOutboundMessagingPauseRequest,
 };
 
-pub(super) async fn read_api_clients(
+pub(super) fn routes() -> ApiRoutes {
+    ApiRoutes::new()
+        .route("/api-clients", get(read_api_clients).post(post_api_client))
+        .route(
+            "/api-clients/{api_client_id}/revoke",
+            post(post_revoke_api_client),
+        )
+        .route("/integrations", get(read_integrations))
+        .route(
+            "/messaging/outbound-pause",
+            get(read_outbound_messaging_pause).put(put_outbound_messaging_pause),
+        )
+        .query_route("/diagnostics/snapshot", get(read_diagnostics_snapshot))
+        .route(
+            "/integrations/{integration_id}/rerun",
+            post(post_rerun_integration),
+        )
+        .route(
+            "/integrations/{integration_id}/pause",
+            post(post_pause_integration),
+        )
+        .route(
+            "/integrations/{integration_id}/resume",
+            post(post_resume_integration),
+        )
+}
+
+async fn read_api_clients(
     State(app): State<AppState>,
     caller: Authenticated,
 ) -> Result<Json<Vec<ApiClientPayload>>, ApiError> {
     let clients = app
-        .store
-        .call(move |db| {
-            let reader = Reader {
-                user_id: &caller.user_id,
-            };
-            api_clients::list_api_clients(db, &reader)
+        .run_read(caller, |db, reader| {
+            api_clients::list_api_clients(db, reader)
                 .map(|rows| rows.into_iter().map(ApiClientPayload::from).collect())
                 .map_err(api_client_failure)
         })
-        .await
-        .map_err(ApiError::internal)??;
+        .await?;
     Ok(Json(clients))
 }
 
-pub(super) async fn post_api_client(
+async fn post_api_client(
     State(app): State<AppState>,
     caller: Authenticated,
-    body: Result<Json<CreateApiClientRequest>, JsonRejection>,
+    StrictJson(body): StrictJson<CreateApiClientRequest>,
 ) -> Result<(StatusCode, Json<CreatedApiClientPayload>), ApiError> {
-    let Json(body) = body.map_err(|_| ApiError::MalformedBody)?;
-    if body.idempotency_key.trim().is_empty() {
-        return Err(ApiError::EmptyIdempotencyKey);
-    }
-    let hash = payload_hash(&body)?;
+    let key = body.idempotency_key.clone();
     let created = app
-        .store
-        .call(move |db| {
-            let request = CommandRequest {
-                user_id: &caller.user_id,
-                idempotency_key: &body.idempotency_key,
-                request_hash: &hash,
-            };
+        .run_command(caller, key, AppState::hash(&body), move |db, request| {
             let scope_refs: Vec<&str> = body.scopes.iter().map(String::as_str).collect();
             let input = NewApiClient {
                 name: &body.name,
@@ -61,144 +76,114 @@ pub(super) async fn post_api_client(
                 rate_limit_per_minute: body.rate_limit_per_minute,
                 sandbox: body.sandbox,
             };
-            api_clients::create_api_client(db, &request, &input)
+            api_clients::create_api_client(db, request, &input)
                 .map(CreatedApiClientPayload::from)
                 .map_err(api_client_failure)
         })
-        .await
-        .map_err(ApiError::internal)??;
+        .await?;
     Ok((StatusCode::CREATED, Json(created)))
 }
 
-pub(super) async fn post_revoke_api_client(
+async fn post_revoke_api_client(
     State(app): State<AppState>,
     Path(api_client_id): Path<String>,
     caller: Authenticated,
-    body: Result<Json<ApiClientActionRequest>, JsonRejection>,
+    StrictJson(body): StrictJson<ApiClientActionRequest>,
 ) -> Result<Json<ApiClientRevokedPayload>, ApiError> {
-    let Json(body) = body.map_err(|_| ApiError::MalformedBody)?;
-    if body.idempotency_key.trim().is_empty() {
-        return Err(ApiError::EmptyIdempotencyKey);
-    }
-    let hash = payload_hash(&(&api_client_id, &body))?;
     let revoked_id = api_client_id.clone();
-    app.store
-        .call(move |db| {
-            let request = CommandRequest {
-                user_id: &caller.user_id,
-                idempotency_key: &body.idempotency_key,
-                request_hash: &hash,
-            };
-            api_clients::revoke_api_client(db, &request, &api_client_id).map_err(api_client_failure)
-        })
-        .await
-        .map_err(ApiError::internal)??;
+    let key = body.idempotency_key.clone();
+    app.run_command(
+        caller,
+        key,
+        AppState::hash(&(&api_client_id, &body)),
+        move |db, request| {
+            api_clients::revoke_api_client(db, request, &api_client_id).map_err(api_client_failure)
+        },
+    )
+    .await?;
     Ok(Json(ApiClientRevokedPayload { id: revoked_id }))
 }
 
-pub(super) async fn read_integrations(
+async fn read_integrations(
     State(app): State<AppState>,
     caller: Authenticated,
 ) -> Result<Json<Vec<IntegrationPayload>>, ApiError> {
     let items = app
-        .store
-        .call(move |db| {
-            let reader = Reader {
-                user_id: &caller.user_id,
-            };
-            integrations::list_integrations(db, &reader)
+        .run_read(caller, |db, reader| {
+            integrations::list_integrations(db, reader)
                 .map(|rows| rows.into_iter().map(IntegrationPayload::from).collect())
                 .map_err(integration_failure)
         })
-        .await
-        .map_err(ApiError::internal)??;
+        .await?;
     Ok(Json(items))
 }
 
-pub(super) async fn post_rerun_integration(
+async fn post_rerun_integration(
     State(app): State<AppState>,
     Path(integration_id): Path<String>,
     caller: Authenticated,
-    body: Result<Json<IntegrationActionRequest>, JsonRejection>,
+    StrictJson(body): StrictJson<IntegrationActionRequest>,
 ) -> Result<Json<IntegrationRerunPayload>, ApiError> {
-    let Json(body) = body.map_err(|_| ApiError::MalformedBody)?;
-    if body.idempotency_key.trim().is_empty() {
-        return Err(ApiError::EmptyIdempotencyKey);
-    }
-    let hash = payload_hash(&(&integration_id, &body))?;
+    let key = body.idempotency_key.clone();
     let result = app
-        .store
-        .call(move |db| {
-            let request = CommandRequest {
-                user_id: &caller.user_id,
-                idempotency_key: &body.idempotency_key,
-                request_hash: &hash,
-            };
-            integrations::rerun_unsynced_records(db, &request, &integration_id)
-                .map(IntegrationRerunPayload::from)
-                .map_err(integration_failure)
-        })
-        .await
-        .map_err(ApiError::internal)??;
+        .run_command(
+            caller,
+            key,
+            AppState::hash(&(&integration_id, &body)),
+            move |db, request| {
+                integrations::rerun_unsynced_records(db, request, &integration_id)
+                    .map(IntegrationRerunPayload::from)
+                    .map_err(integration_failure)
+            },
+        )
+        .await?;
     Ok(Json(result))
 }
 
-pub(super) async fn post_pause_integration(
+async fn post_pause_integration(
     State(app): State<AppState>,
     Path(integration_id): Path<String>,
     caller: Authenticated,
-    body: Result<Json<IntegrationActionRequest>, JsonRejection>,
+    StrictJson(body): StrictJson<IntegrationActionRequest>,
 ) -> Result<Json<IntegrationStatePayload>, ApiError> {
-    let Json(body) = body.map_err(|_| ApiError::MalformedBody)?;
-    if body.idempotency_key.trim().is_empty() {
-        return Err(ApiError::EmptyIdempotencyKey);
-    }
-    let hash = payload_hash(&(&integration_id, &body))?;
     let id = integration_id.clone();
+    let key = body.idempotency_key.clone();
     let status = app
-        .store
-        .call(move |db| {
-            let request = CommandRequest {
-                user_id: &caller.user_id,
-                idempotency_key: &body.idempotency_key,
-                request_hash: &hash,
-            };
-            integrations::pause_integration(db, &request, &integration_id)
-                .map_err(integration_failure)
-        })
-        .await
-        .map_err(ApiError::internal)??;
+        .run_command(
+            caller,
+            key,
+            AppState::hash(&(&integration_id, &body)),
+            move |db, request| {
+                integrations::pause_integration(db, request, &integration_id)
+                    .map_err(integration_failure)
+            },
+        )
+        .await?;
     Ok(Json(IntegrationStatePayload {
         integration_id: id,
         status: status.as_str().to_string(),
     }))
 }
 
-pub(super) async fn post_resume_integration(
+async fn post_resume_integration(
     State(app): State<AppState>,
     Path(integration_id): Path<String>,
     caller: Authenticated,
-    body: Result<Json<IntegrationActionRequest>, JsonRejection>,
+    StrictJson(body): StrictJson<IntegrationActionRequest>,
 ) -> Result<Json<IntegrationStatePayload>, ApiError> {
-    let Json(body) = body.map_err(|_| ApiError::MalformedBody)?;
-    if body.idempotency_key.trim().is_empty() {
-        return Err(ApiError::EmptyIdempotencyKey);
-    }
-    let hash = payload_hash(&(&integration_id, &body))?;
     let id = integration_id.clone();
+    let key = body.idempotency_key.clone();
     let status = app
-        .store
-        .call(move |db| {
-            let request = CommandRequest {
-                user_id: &caller.user_id,
-                idempotency_key: &body.idempotency_key,
-                request_hash: &hash,
-            };
-            integrations::resume_integration(db, &request, &integration_id)
-                .map_err(integration_failure)
-        })
-        .await
-        .map_err(ApiError::internal)??;
+        .run_command(
+            caller,
+            key,
+            AppState::hash(&(&integration_id, &body)),
+            move |db, request| {
+                integrations::resume_integration(db, request, &integration_id)
+                    .map_err(integration_failure)
+            },
+        )
+        .await?;
     Ok(Json(IntegrationStatePayload {
         integration_id: id,
         status: status.as_str().to_string(),
@@ -206,17 +191,7 @@ pub(super) async fn post_resume_integration(
 }
 
 fn api_client_failure(failure: CommandError) -> ApiError {
-    match failure {
-        CommandError::SystemUser | CommandError::UnknownUser | CommandError::Deactivated => {
-            ApiError::Unauthenticated
-        }
-        CommandError::Forbidden { .. } => ApiError::Forbidden,
-        CommandError::IdempotencyKeyReused { .. } => ApiError::Conflict("idempotency_key_reused"),
-        CommandError::OfflineClockSkewExceeded {
-            office_pc_id,
-            skew_ms,
-            limit_ms,
-        } => ApiError::offline_clock_skew_exceeded(office_pc_id, skew_ms, limit_ms),
+    map_common_command_error(failure, IdempotencyMapping::Conflict, |other| match other {
         CommandError::ApiClient(inner) => match inner {
             ApiClientError::BlankName => {
                 refusal("api_client_name_blank", "Enter a name for the API client.")
@@ -245,21 +220,11 @@ fn api_client_failure(failure: CommandError) -> ApiError {
             ApiClientError::Database(err) => ApiError::internal(err),
         },
         other => ApiError::internal(other),
-    }
+    })
 }
 
 fn integration_failure(failure: CommandError) -> ApiError {
-    match failure {
-        CommandError::SystemUser | CommandError::UnknownUser | CommandError::Deactivated => {
-            ApiError::Unauthenticated
-        }
-        CommandError::Forbidden { .. } => ApiError::Forbidden,
-        CommandError::IdempotencyKeyReused { .. } => ApiError::Conflict("idempotency_key_reused"),
-        CommandError::OfflineClockSkewExceeded {
-            office_pc_id,
-            skew_ms,
-            limit_ms,
-        } => ApiError::offline_clock_skew_exceeded(office_pc_id, skew_ms, limit_ms),
+    map_common_command_error(failure, IdempotencyMapping::Conflict, |other| match other {
         CommandError::Integration(inner) => match inner {
             IntegrationError::UnknownIntegration => {
                 ApiError::UnknownResource("unknown_integration")
@@ -289,49 +254,34 @@ fn integration_failure(failure: CommandError) -> ApiError {
             "Duplicate-send window must be between 0 and 10080 minutes.",
         ),
         other => ApiError::internal(other),
-    }
+    })
 }
 
-pub(super) async fn read_outbound_messaging_pause(
+async fn read_outbound_messaging_pause(
     State(app): State<AppState>,
     caller: Authenticated,
 ) -> Result<Json<OutboundMessagingStatusPayload>, ApiError> {
     let status = app
-        .store
-        .call(move |db| {
-            let reader = Reader {
-                user_id: &caller.user_id,
-            };
-            prakari::messaging::outbound_messaging_status(db, &reader)
+        .run_read(caller, |db, reader| {
+            prakari::messaging::outbound_messaging_status(db, reader)
                 .map(OutboundMessagingStatusPayload::from)
                 .map_err(integration_failure)
         })
-        .await
-        .map_err(ApiError::internal)??;
+        .await?;
     Ok(Json(status))
 }
 
-pub(super) async fn put_outbound_messaging_pause(
+async fn put_outbound_messaging_pause(
     State(app): State<AppState>,
     caller: Authenticated,
-    body: Result<Json<SetOutboundMessagingPauseRequest>, JsonRejection>,
+    StrictJson(body): StrictJson<SetOutboundMessagingPauseRequest>,
 ) -> Result<Json<OutboundMessagingStatusPayload>, ApiError> {
-    let Json(body) = body.map_err(|_| ApiError::MalformedBody)?;
-    if body.idempotency_key.trim().is_empty() {
-        return Err(ApiError::EmptyIdempotencyKey);
-    }
-    let hash = payload_hash(&body)?;
+    let key = body.idempotency_key.clone();
     let status = app
-        .store
-        .call(move |db| {
-            let request = CommandRequest {
-                user_id: &caller.user_id,
-                idempotency_key: &body.idempotency_key,
-                request_hash: &hash,
-            };
+        .run_command(caller, key, AppState::hash(&body), move |db, request| {
             prakari::messaging::set_outbound_messaging_pause(
                 db,
-                &request,
+                request,
                 body.paused,
                 body.reason.as_deref(),
                 body.dedup_window_minutes,
@@ -339,8 +289,7 @@ pub(super) async fn put_outbound_messaging_pause(
             .map(OutboundMessagingStatusPayload::from)
             .map_err(integration_failure)
         })
-        .await
-        .map_err(ApiError::internal)??;
+        .await?;
     Ok(Json(status))
 }
 
@@ -351,12 +300,11 @@ pub(super) struct DiagnosticsQuery {
     format: Option<String>,
 }
 
-pub(super) async fn read_diagnostics_snapshot(
+async fn read_diagnostics_snapshot(
     State(app): State<AppState>,
     caller: Authenticated,
-    query: Result<Query<DiagnosticsQuery>, QueryRejection>,
+    Params(query): Params<DiagnosticsQuery>,
 ) -> Result<Response, ApiError> {
-    let Query(query) = query.map_err(|_| ApiError::MalformedBody)?;
     let format = query.format.unwrap_or_else(|| "json".to_string());
     if format != "json" && format != "markdown" {
         return Err(ApiError::MalformedBody);
@@ -364,14 +312,10 @@ pub(super) async fn read_diagnostics_snapshot(
     let uptime_seconds = app.uptime_seconds();
     let hosted_replication_configured = app.hosted_replication_configured();
     let snapshot = app
-        .store
-        .call(move |db| {
-            let reader = Reader {
-                user_id: &caller.user_id,
-            };
+        .run_read(caller, move |db, reader| {
             prakari::diagnostics::support_diagnostics_snapshot(
                 db,
-                &reader,
+                reader,
                 prakari::diagnostics::DiagnosticsOptions {
                     uptime_seconds,
                     database_path: None,
@@ -381,8 +325,7 @@ pub(super) async fn read_diagnostics_snapshot(
             )
             .map_err(integration_failure)
         })
-        .await
-        .map_err(ApiError::internal)??;
+        .await?;
     if format == "markdown" {
         Ok((
             [

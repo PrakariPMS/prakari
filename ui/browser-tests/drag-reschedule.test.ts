@@ -129,7 +129,7 @@ test('a preview answered 200 with a non-JSON body stays silent like a dropped pr
     await expect(page.getByTestId('drag-reason')).toHaveCount(0);
     const droppedChecks = (await page.fetchLog()).slice(droppedCursor).filter((entry) => entry.url.includes('/move-check') && entry.done);
     assert.equal(droppedChecks.length >= 1, true);
-    await page.run(['press', 'Escape']);
+    await page.press('Escape');
     await expect(ghost).toHaveCount(0);
     await page.mouseUp();
 
@@ -160,13 +160,13 @@ test('a preview answered 200 with a non-JSON body stays silent like a dropped pr
       .filter((entry) => entry.url.includes('/move-check') && entry.done);
     assert.equal(unreadableChecks.length >= 1, true);
     assert.equal(unreadableChecks.every((entry) => entry.status === 200), true);
-    await page.run(['press', 'Escape']);
+    await page.press('Escape');
     await expect(ghost).toHaveCount(0);
     await page.mouseUp();
     await expect(page.getByTestId('appointment-toast')).toHaveCount(0);
     assert.equal((await reschedulePosts(page)).length, 0);
   } finally {
-    await page.run(['press', 'Escape']);
+    await page.press('Escape');
     await page.setFetchRules([]);
     await page.evalScript('if (typeof globalThis.__pkRestoreFetch === "function") globalThis.__pkRestoreFetch()');
     await page.mouseUp();
@@ -177,7 +177,7 @@ test('escape during a drag, and dropping back on the origin, cancel it and nothi
   await signIn(page);
   await dragOverColumn(page, visit(page), 1);
   await expect(page.getByTestId('drag-ghost')).toBeVisible();
-  await page.run(['press', 'Escape']);
+  await page.press('Escape');
   await expect(page.getByTestId('drag-ghost')).toHaveCount(0);
   await page.mouseUp();
   await expect(page.getByTestId('appointment-toast')).toHaveCount(0);
@@ -469,7 +469,7 @@ test('escape during an edge-band scroll stops the scroll and posts nothing', asy
       scrolled = await readGrid(page);
     }
     assert.equal(scrolled.scrollTop > drag.scrollTop, true, `scrollTop ${scrolled.scrollTop} from ${drag.scrollTop}`);
-    await page.run(['press', 'Escape']);
+    await page.press('Escape');
     await expect(page.getByTestId('drag-ghost')).toHaveCount(0);
     await expect(page.getByTestId('grid-scroller')).not.toHaveClass(/dragging/);
     const stopped = await readGrid(page);

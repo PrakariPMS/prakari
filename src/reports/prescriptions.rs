@@ -51,26 +51,16 @@ struct LoadedPrescription {
     pregnancy_warning_acknowledged: bool,
 }
 
-fn column(key: &str, label: &str, kind: ColumnKind, basis: Option<&str>, phi: bool) -> Column {
-    Column {
-        key: key.to_string(),
-        label: label.to_string(),
-        kind,
-        basis: basis.map(str::to_string),
-        phi,
-    }
-}
-
 fn columns() -> Vec<Column> {
     vec![
-        column("date", "Date", ColumnKind::Date, None, false),
-        column("prescriber", "Prescriber", ColumnKind::Text, None, false),
-        column("patient", "Patient", ColumnKind::Text, None, true),
-        column("drug", "Drug", ColumnKind::Text, None, false),
-        column("quantity", "Quantity", ColumnKind::Text, None, false),
-        column("controlled", "Controlled", ColumnKind::Text, None, false),
-        column("safety", "Safety", ColumnKind::Text, None, false),
-        column("annotations", "Annotations", ColumnKind::Text, None, false),
+        Column::new("date", "Date", ColumnKind::Date, None, false),
+        Column::new("prescriber", "Prescriber", ColumnKind::Text, None, false),
+        Column::new("patient", "Patient", ColumnKind::Text, None, true),
+        Column::new("drug", "Drug", ColumnKind::Text, None, false),
+        Column::new("quantity", "Quantity", ColumnKind::Text, None, false),
+        Column::new("controlled", "Controlled", ColumnKind::Text, None, false),
+        Column::new("safety", "Safety", ColumnKind::Text, None, false),
+        Column::new("annotations", "Annotations", ColumnKind::Text, None, false),
     ]
 }
 

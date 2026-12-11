@@ -1,7 +1,7 @@
 use api::app::{AppState, Mode, router};
 use api::store::Store;
 use axum::Router;
-use axum::body::{Body, to_bytes};
+use axum::body::Body;
 use axum::http::{Method, Request, StatusCode, header};
 use chrono::{FixedOffset, NaiveDate, TimeZone};
 use prakari::clinical::{self, AnatomicalTargetInput, CompletedProcedure};
@@ -9,47 +9,18 @@ use prakari::commands::CommandRequest;
 use prakari::db::{Clock, Db};
 use prakari::demo::{self, DEMO_BILLING_USER_ID, DEMO_OFFICE_ID};
 use serde_json::{Value, json};
-use tower::ServiceExt;
+
+use crate::common::{Reply, send, send_get, send_post_json, sign_in as cookie};
 
 const CLINICIAN: &str = "01JD0000000000000000000012";
 const UNKNOWN_ID: &str = "01JA00000000000000000000FE";
 const DUE: &str = "2026-11-30";
 const DENTIST: &str = "01JD0000000000000000000030";
 
-struct Reply {
-    status: StatusCode,
-    body: Vec<u8>,
-    set_cookie: Option<String>,
-}
-
-impl Reply {
-    fn json(&self) -> Value {
-        serde_json::from_slice(&self.body).unwrap()
-    }
-}
-
 struct Office {
     app: Router,
     store: Store,
     chart_id: String,
-}
-
-async fn send(app: &Router, request: Request<Body>) -> Reply {
-    let response = app.clone().oneshot(request).await.unwrap();
-    let status = response.status();
-    let set_cookie = response
-        .headers()
-        .get(header::SET_COOKIE)
-        .map(|value| value.to_str().unwrap().to_string());
-    let body = to_bytes(response.into_body(), usize::MAX)
-        .await
-        .unwrap()
-        .to_vec();
-    Reply {
-        status,
-        body,
-        set_cookie,
-    }
 }
 
 async fn office() -> Office {
@@ -93,53 +64,21 @@ async fn text(store: &Store, sql: &str, bound: &str) -> String {
         .unwrap()
 }
 
-async fn cookie(app: &Router, user_id: &str) -> String {
-    let reply = send(
-        app,
-        Request::builder()
-            .method(Method::POST)
-            .uri("/api/session")
-            .header(header::CONTENT_TYPE, "application/json")
-            .body(Body::from(json!({ "user_id": user_id }).to_string()))
-            .unwrap(),
-    )
-    .await;
-    assert_eq!(reply.status, StatusCode::OK);
-    reply
-        .set_cookie
-        .as_deref()
-        .unwrap()
-        .split(';')
-        .next()
-        .unwrap()
-        .to_string()
-}
-
 async fn post(office: &Office, cookie: &str, chart_id: &str, key: &str, command: Value) -> Reply {
-    send(
+    send_post_json(
         &office.app,
-        Request::builder()
-            .method(Method::POST)
-            .uri(format!("/api/charts/{chart_id}/commands"))
-            .header(header::CONTENT_TYPE, "application/json")
-            .header(header::COOKIE, cookie)
-            .body(Body::from(
-                json!({ "idempotency_key": key, "commands": [command] }).to_string(),
-            ))
-            .unwrap(),
+        &format!("/api/charts/{chart_id}/commands"),
+        Some(cookie),
+        json!({ "idempotency_key": key, "commands": [command] }),
     )
     .await
 }
 
 async fn summary(office: &Office, cookie: &str) -> Value {
-    send(
+    send_get(
         &office.app,
-        Request::builder()
-            .method(Method::GET)
-            .uri(format!("/api/charts/{}/summary", office.chart_id))
-            .header(header::COOKIE, cookie)
-            .body(Body::empty())
-            .unwrap(),
+        &format!("/api/charts/{}/summary", office.chart_id),
+        Some(cookie),
     )
     .await
     .json()

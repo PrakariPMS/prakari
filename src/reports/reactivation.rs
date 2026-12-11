@@ -60,49 +60,39 @@ struct Listed {
     last_outcome: Option<ContactOutcome>,
 }
 
-fn column(key: &str, label: &str, kind: ColumnKind, basis: Option<&str>, phi: bool) -> Column {
-    Column {
-        key: key.to_string(),
-        label: label.to_string(),
-        kind,
-        basis: basis.map(str::to_string),
-        phi,
-    }
-}
-
 fn columns() -> Vec<Column> {
     vec![
-        column("patient", "Patient", ColumnKind::Text, None, true),
-        column("last_visit", "Last visit", ColumnKind::Date, None, false),
-        column(
+        Column::new("patient", "Patient", ColumnKind::Text, None, true),
+        Column::new("last_visit", "Last visit", ColumnKind::Date, None, false),
+        Column::new(
             "last_provider",
             "Last provider",
             ColumnKind::Text,
             None,
             false,
         ),
-        column(
+        Column::new(
             "lifetime_production",
             "Lifetime production",
             ColumnKind::Money,
             Some(LIFETIME_BASIS),
             false,
         ),
-        column(
+        Column::new(
             "unscheduled_treatment",
             "Unscheduled treatment",
             ColumnKind::Money,
             Some(UNSCHEDULED_BASIS),
             false,
         ),
-        column(
+        Column::new(
             "last_outreach",
             "Last outreach",
             ColumnKind::Date,
             None,
             false,
         ),
-        column(
+        Column::new(
             "last_outcome",
             "Outreach outcome",
             ColumnKind::Text,

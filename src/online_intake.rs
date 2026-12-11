@@ -4,6 +4,8 @@ use std::path::PathBuf;
 
 use chrono::{Duration, NaiveDate, NaiveTime, TimeZone};
 use rusqlite::{OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+use ts_rs::TS;
 
 use crate::availability::{self, Segment};
 use crate::commands::{self, Command, CommandError, CommandRequest, ReadTarget, Reader};
@@ -49,7 +51,9 @@ const EDIT_PATIENT: Access = Access {
     office_id: None,
 };
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(rename = "WebIntakeRequestStatusPayload")]
 pub enum WebIntakeRequestState {
     Pending,
     Accepted,
@@ -313,20 +317,12 @@ pub enum OnlineIntakeError {
     Database(rusqlite::Error),
 }
 
-impl From<rusqlite::Error> for OnlineIntakeError {
-    fn from(failure: rusqlite::Error) -> Self {
-        OnlineIntakeError::Database(failure)
-    }
-}
-
-impl From<ZoneError> for OnlineIntakeError {
-    fn from(failure: ZoneError) -> Self {
-        match failure {
-            ZoneError::Database(database) => OnlineIntakeError::Database(database),
-            other => OnlineIntakeError::Zone(other),
-        }
-    }
-}
+crate::commands::command_error_impl!(
+    OnlineIntakeError => OnlineIntake,
+    zone: zone,
+    into: [Zone],
+    boxed_into: [Booking, Registration, Document, Form]
+);
 
 impl From<BookingError> for OnlineIntakeError {
     fn from(failure: BookingError) -> Self {
@@ -366,22 +362,6 @@ impl From<FormError> for OnlineIntakeError {
             FormError::Zone(zone) => OnlineIntakeError::Zone(zone),
             FormError::Document(document) => OnlineIntakeError::Document(Box::new(document)),
             other => OnlineIntakeError::Form(Box::new(other)),
-        }
-    }
-}
-
-impl From<OnlineIntakeError> for CommandError {
-    fn from(failure: OnlineIntakeError) -> Self {
-        match failure {
-            OnlineIntakeError::Database(database) => CommandError::Database(database),
-            OnlineIntakeError::Zone(zone) => CommandError::Zone(zone),
-            OnlineIntakeError::Booking(booking) => CommandError::Booking(*booking),
-            OnlineIntakeError::Registration(registration) => {
-                CommandError::Registration(*registration)
-            }
-            OnlineIntakeError::Document(document) => CommandError::Document(*document),
-            OnlineIntakeError::Form(form) => CommandError::Form(*form),
-            other => CommandError::OnlineIntake(other),
         }
     }
 }

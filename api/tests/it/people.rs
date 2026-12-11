@@ -5,8 +5,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use api::app::{AppState, Mode, router};
 use api::store::Store;
 use axum::Router;
-use axum::body::{Body, to_bytes};
-use axum::http::{Method, Request, StatusCode, header};
+use axum::http::StatusCode;
 use chrono::{FixedOffset, TimeZone};
 use prakari::commands::{CommandRequest, Reader};
 use prakari::dates::parse_date;
@@ -17,7 +16,8 @@ use prakari::notes::{self, NewRevision, RevisionDetails};
 use prakari::patients::{self, NewPatient, NewPerson};
 use prakari::schedule::{self, NewAppointment};
 use serde_json::Value;
-use tower::ServiceExt;
+
+use crate::common::{get, post_json, send, sign_in as cookie};
 
 const PRACTICE: &str = "01JA0000000000000000000001";
 const BUILDING: &str = "01JA0000000000000000000002";
@@ -31,66 +31,9 @@ const NOTE_WORD: &str = "xylophonebridge";
 const FILE_WORD: &str = "quartzfoldername";
 const FILE_NAME: &str = "quartzfoldername.txt";
 
-struct Reply {
-    status: StatusCode,
-    set_cookie: Option<String>,
-    body: Vec<u8>,
-}
-
-impl Reply {
-    fn json(&self) -> Value {
-        serde_json::from_slice(&self.body).unwrap()
-    }
-
-    fn session_pair(&self) -> String {
-        self.set_cookie
-            .as_deref()
-            .unwrap()
-            .split(';')
-            .next()
-            .unwrap()
-            .to_string()
-    }
-}
-
 struct Office {
     app: Router,
     store: Store,
-}
-
-async fn send(app: &Router, request: Request<Body>) -> Reply {
-    let response = app.clone().oneshot(request).await.unwrap();
-    let status = response.status();
-    let set_cookie = response
-        .headers()
-        .get(header::SET_COOKIE)
-        .map(|value| value.to_str().unwrap().to_string());
-    let body = to_bytes(response.into_body(), usize::MAX)
-        .await
-        .unwrap()
-        .to_vec();
-    Reply {
-        status,
-        set_cookie,
-        body,
-    }
-}
-
-fn get(path: &str, cookie: Option<&str>) -> Request<Body> {
-    let mut builder = Request::builder().method(Method::GET).uri(path);
-    if let Some(cookie) = cookie {
-        builder = builder.header(header::COOKIE, cookie);
-    }
-    builder.body(Body::empty()).unwrap()
-}
-
-fn sign_in(user_id: &str) -> Request<Body> {
-    Request::builder()
-        .method(Method::POST)
-        .uri("/api/session")
-        .header(header::CONTENT_TYPE, "application/json")
-        .body(Body::from(format!(r#"{{"user_id":"{user_id}"}}"#)))
-        .unwrap()
 }
 
 fn search_clock() -> Clock {
@@ -161,12 +104,6 @@ async fn office() -> Office {
     store.call(install).await.unwrap();
     let app = router(AppState::new(store.clone(), Mode::Demo), None);
     Office { app, store }
-}
-
-async fn cookie(app: &Router, user_id: &str) -> String {
-    let reply = send(app, sign_in(user_id)).await;
-    assert_eq!(reply.status, StatusCode::OK);
-    reply.session_pair()
 }
 
 async fn add_patient(
@@ -1073,19 +1010,6 @@ async fn patient_route_signed_out_is_unauthenticated() {
     let reply = send(&office.app, get(&patient_path(&patient_id), None)).await;
     assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
     assert_eq!(reply.json()["error"], "unauthenticated");
-}
-
-fn post_json(path: &str, cookie: Option<&str>, body: Value) -> Request<Body> {
-    let mut builder = Request::builder()
-        .method(Method::POST)
-        .uri(path)
-        .header(header::CONTENT_TYPE, "application/json");
-    if let Some(cookie) = cookie {
-        builder = builder.header(header::COOKIE, cookie);
-    }
-    builder
-        .body(Body::from(serde_json::to_vec(&body).unwrap()))
-        .unwrap()
 }
 
 #[tokio::test]

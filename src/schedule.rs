@@ -278,11 +278,7 @@ pub enum BookingError {
     Database(rusqlite::Error),
 }
 
-impl From<rusqlite::Error> for BookingError {
-    fn from(failure: rusqlite::Error) -> Self {
-        BookingError::Database(failure)
-    }
-}
+crate::commands::command_error_impl!(BookingError => Booking);
 
 impl From<ZoneError> for BookingError {
     fn from(failure: ZoneError) -> Self {
@@ -296,15 +292,6 @@ pub fn transition(
     ctx: VisitCtx,
 ) -> Result<VisitState, BookingError> {
     visit_state::transition(state, action, ctx).map_err(BookingError::from)
-}
-
-impl From<BookingError> for CommandError {
-    fn from(failure: BookingError) -> Self {
-        match failure {
-            BookingError::Database(failure) => CommandError::Database(failure),
-            other => CommandError::Booking(other),
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

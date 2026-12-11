@@ -39,20 +39,7 @@ pub enum CredentialError {
     Database(rusqlite::Error),
 }
 
-impl From<rusqlite::Error> for CredentialError {
-    fn from(failure: rusqlite::Error) -> Self {
-        CredentialError::Database(failure)
-    }
-}
-
-impl From<CredentialError> for CommandError {
-    fn from(failure: CredentialError) -> Self {
-        match failure {
-            CredentialError::Database(failure) => CommandError::Database(failure),
-            other => CommandError::Credential(other),
-        }
-    }
-}
+crate::commands::command_error_impl!(CredentialError => Credential);
 
 struct StoredCredential {
     hash: String,

@@ -6,8 +6,7 @@ use api::app::{AppState, Mode, router};
 use api::startup;
 use api::store::Store;
 use axum::Router;
-use axum::body::{Body, to_bytes};
-use axum::http::{Method, Request, StatusCode, header};
+use axum::http::{Method, StatusCode};
 use prakari::claims::{self, EobLine};
 use prakari::commands::CommandRequest;
 use prakari::demo::{DEMO_BILLING_USER_ID, DEMO_OFFICE_ID, DEMO_PRACTICE_ID};
@@ -16,7 +15,8 @@ use prakari::messaging::{
     Acknowledgement, ClearinghouseTransport, OutboundMessage, TransportError, run_outbox_once,
 };
 use serde_json::{Value, json};
-use tower::ServiceExt;
+
+use crate::common::{Reply, request, send, sign_in};
 
 const BARE_USER: &str = "01JD0000000000000000009992";
 const PREPARE_ONLY: &str = "01JD0000000000000000009993";
@@ -38,77 +38,10 @@ const WRITE_OFF_CENTS: i64 = 33_500;
 const PAID_CENTS: i64 = 73_250;
 const PATIENT_CENTS: i64 = 73_250;
 
-struct Reply {
-    status: StatusCode,
-    body: Vec<u8>,
-}
-
-impl Reply {
-    fn json(&self) -> Value {
-        serde_json::from_slice(&self.body).unwrap()
-    }
-
-    fn error(&self) -> String {
-        self.json()["error"].as_str().unwrap().to_string()
-    }
-
-    fn message(&self) -> String {
-        self.json()["message"].as_str().unwrap().to_string()
-    }
-}
-
 struct Desk {
     app: Router,
     store: Store,
     cookie: String,
-}
-
-async fn send(app: &Router, request: Request<Body>) -> (Reply, Option<String>) {
-    let response = app.clone().oneshot(request).await.unwrap();
-    let status = response.status();
-    let set_cookie = response.headers().get(header::SET_COOKIE).map(|value| {
-        value
-            .to_str()
-            .unwrap()
-            .split(';')
-            .next()
-            .unwrap()
-            .to_string()
-    });
-    let body = to_bytes(response.into_body(), usize::MAX)
-        .await
-        .unwrap()
-        .to_vec();
-    (Reply { status, body }, set_cookie)
-}
-
-fn request(method: Method, path: &str, cookie: Option<&str>, body: Option<Value>) -> Request<Body> {
-    let mut builder = Request::builder().method(method).uri(path);
-    if let Some(cookie) = cookie {
-        builder = builder.header(header::COOKIE, cookie);
-    }
-    match body {
-        Some(body) => builder
-            .header(header::CONTENT_TYPE, "application/json")
-            .body(Body::from(body.to_string()))
-            .unwrap(),
-        None => builder.body(Body::empty()).unwrap(),
-    }
-}
-
-async fn sign_in(app: &Router, user_id: &str) -> String {
-    let (reply, cookie) = send(
-        app,
-        request(
-            Method::POST,
-            "/api/session",
-            None,
-            Some(json!({ "user_id": user_id })),
-        ),
-    )
-    .await;
-    assert_eq!(reply.status, StatusCode::OK);
-    cookie.unwrap()
 }
 
 const LIMITED_USERS: [(&str, &[&str]); 4] = [
@@ -216,7 +149,6 @@ impl Desk {
             request(Method::GET, path, Some(&self.cookie), None),
         )
         .await
-        .0
     }
 
     async fn post(&self, path: &str, body: Value) -> Reply {
@@ -225,7 +157,6 @@ impl Desk {
             request(Method::POST, path, Some(&self.cookie), Some(body)),
         )
         .await
-        .0
     }
 
     async fn patient(&self, chart_number: &'static str) -> String {
@@ -1339,8 +1270,7 @@ async fn the_claims_of_an_unknown_patient_are_404_and_a_missing_session_is_401()
             None,
         ),
     )
-    .await
-    .0;
+    .await;
     assert_eq!(anonymous.status, StatusCode::UNAUTHORIZED);
 }
 
@@ -4767,8 +4697,7 @@ async fn posting_a_recoupment_updates_claims_ledger_day_sheet_and_enforces_auth_
             })),
         ),
     )
-    .await
-    .0;
+    .await;
     assert_eq!(unauth.status, StatusCode::UNAUTHORIZED);
 
     let no_perm = desk.as_user(ADJUDICATE_ONLY).await;
@@ -5130,7 +5059,7 @@ async fn importing_a_remittance_needs_a_session_and_both_claim_permissions_and_s
  {
     let desk = desk().await;
     let body = json!({ "text": "ISA" });
-    let (signed_out, _) = send(
+    let signed_out = send(
         &desk.app,
         request(Method::POST, "/api/remittances", None, Some(body.clone())),
     )
