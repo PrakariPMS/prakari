@@ -319,7 +319,7 @@ async function waitForChartId(): Promise<string> {
 
 async function openChartBySearch(query: string): Promise<string> {
   await signInClinician(page);
-  await page.getByTestId('date-label').click();
+  await page.getByTestId('daybook-bar').locator('.brand').click();
   await page.press('/');
   await expect(page.getByTestId('menu-title')).toHaveText('Find patient');
   await page.pressText(query);

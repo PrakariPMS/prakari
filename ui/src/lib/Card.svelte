@@ -124,7 +124,7 @@
           ? 'Unconfirmed'
           : '',
   );
-  const codes = $derived(card.procedure_codes.join(' · '));
+  const codes = $derived(card.procedure_codes.join(' '));
   const clinicians = $derived(
     [...new Set(lanes.map((entry) => entry.segment.provider_name))].join(' · '),
   );

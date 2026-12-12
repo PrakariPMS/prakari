@@ -836,7 +836,32 @@ fn load_production_and_adjustment_lines(
            AND entry.occurred_on >= ?2 AND entry.occurred_on <= ?3 \
            AND account.practice_id = entry.practice_id \
            AND account.role IN ('production', 'contractual_write_off', 'discount') \
-         ORDER BY line.id",
+         UNION ALL \
+         SELECT line.id, \
+                entry.occurred_on, \
+                CASE entry.historical_kind \
+                  WHEN 'charge' THEN 'production' \
+                  WHEN 'contractual_write_off' THEN 'contractual_write_off' \
+                  ELSE 'discount' \
+                END, \
+                COALESCE(proc.office_id, line.office_id), \
+                COALESCE(proc.provider_id, line.provider_id), \
+                line.procedure_id, \
+                line.claim_id, \
+                COALESCE(proc_chart.patient_id, line_chart.patient_id), \
+                line.debit_cents - line.credit_cents \
+         FROM journal_entry entry \
+         JOIN journal_line line ON line.entry_id = entry.id \
+         JOIN account ON account.id = line.account_id \
+         LEFT JOIN procedure proc ON proc.id = line.procedure_id \
+         LEFT JOIN chart proc_chart ON proc_chart.id = proc.chart_id \
+         LEFT JOIN chart line_chart ON line_chart.id = line.chart_id \
+         WHERE entry.practice_id = ?1 \
+           AND entry.occurred_on >= ?2 AND entry.occurred_on <= ?3 \
+           AND entry.historical_kind IN ('charge', 'contractual_write_off', 'adjustment') \
+           AND account.practice_id = entry.practice_id \
+           AND account.role = 'accounts_receivable' \
+         ORDER BY 1",
     )?;
     let rows = stmt.query_map(
         params![practice_id, SqlDate(period.from), SqlDate(period.to)],
@@ -924,7 +949,8 @@ fn load_ar_collection_lines(
     )? {
         let payer_id = payer_for_line(db, line.claim_id.as_deref(), line.procedure_id.as_deref())?;
         let effective = line.orig_op.as_deref().unwrap_or(line.op.as_str());
-        let (kind, metrics) = classify_ar_collection_line(effective, line.net_credit);
+        let (kind, metrics) =
+            classify_ar_collection_line(effective, line.historical_kind.as_deref(), line.net_credit);
         out.push(PeriodLine {
             key: format!("coll:{}", line.line_id),
             occurred_on: line.occurred_on,
@@ -939,29 +965,63 @@ fn load_ar_collection_lines(
     Ok(())
 }
 
-fn classify_ar_collection_line(effective_op: &str, net_credit: i64) -> (&'static str, Metrics) {
-    match effective_op {
-        "post_recoupment" => (
+fn classify_ar_collection_line(
+    effective_op: &str,
+    historical_kind: Option<&str>,
+    net_credit: i64,
+) -> (&'static str, Metrics) {
+    match historical_kind {
+        Some("patient_refund") => (
+            "Refund",
+            Metrics {
+                refunds_recoupments_cents: -net_credit,
+                ..Metrics::default()
+            },
+        ),
+        Some("insurance_recoupment") => (
             "Recoupment",
             Metrics {
                 refunds_recoupments_cents: -net_credit,
                 ..Metrics::default()
             },
         ),
-        "post_insurance_receipt" | "apply_carrier_payment" | "unpost_carrier_payment" => (
+        Some("insurance_payment") => (
             "Insurance receipt",
             Metrics {
                 insurance_receipts_cents: net_credit,
                 ..Metrics::default()
             },
         ),
-        _ => (
+        Some("patient_payment") => (
             "Patient receipt",
             Metrics {
                 patient_receipts_cents: net_credit,
                 ..Metrics::default()
             },
         ),
+        _ => match effective_op {
+            "post_recoupment" => (
+                "Recoupment",
+                Metrics {
+                    refunds_recoupments_cents: -net_credit,
+                    ..Metrics::default()
+                },
+            ),
+            "post_insurance_receipt" | "apply_carrier_payment" | "unpost_carrier_payment" => (
+                "Insurance receipt",
+                Metrics {
+                    insurance_receipts_cents: net_credit,
+                    ..Metrics::default()
+                },
+            ),
+            _ => (
+                "Patient receipt",
+                Metrics {
+                    patient_receipts_cents: net_credit,
+                    ..Metrics::default()
+                },
+            ),
+        },
     }
 }
 

@@ -175,11 +175,53 @@ pub struct StandingMoney {
     pub production_credit_cents: i64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HistoricalLineKind {
+    Charge,
+    ContractualWriteOff,
+    Adjustment,
+    PatientPayment,
+    InsurancePayment,
+    PatientRefund,
+    InsuranceRecoupment,
+    BalanceTransfer,
+}
+
+impl HistoricalLineKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Charge => "charge",
+            Self::ContractualWriteOff => "contractual_write_off",
+            Self::Adjustment => "adjustment",
+            Self::PatientPayment => "patient_payment",
+            Self::InsurancePayment => "insurance_payment",
+            Self::PatientRefund => "patient_refund",
+            Self::InsuranceRecoupment => "insurance_recoupment",
+            Self::BalanceTransfer => "balance_transfer",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            "charge" => Some(Self::Charge),
+            "contractual_write_off" => Some(Self::ContractualWriteOff),
+            "adjustment" => Some(Self::Adjustment),
+            "patient_payment" => Some(Self::PatientPayment),
+            "insurance_payment" => Some(Self::InsurancePayment),
+            "patient_refund" => Some(Self::PatientRefund),
+            "insurance_recoupment" => Some(Self::InsuranceRecoupment),
+            "balance_transfer" => Some(Self::BalanceTransfer),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default)]
 struct Origin<'a> {
     reverses_id: Option<&'a str>,
     source: Option<&'a str>,
     cutoff_on: Option<NaiveDate>,
+    historical_kind: Option<HistoricalLineKind>,
 }
 
 struct OriginalLine {
@@ -419,6 +461,7 @@ fn post_reversal(
     occurred_on: NaiveDate,
     command_id: &str,
 ) -> Result<String, JournalError> {
+    let historical_kind = entry_historical_kind(db, entry_id)?;
     let originals = original_lines(db, entry_id)?;
     let lines: Vec<NewLine> = originals.iter().map(OriginalLine::negated).collect();
     post_checked(
@@ -431,9 +474,22 @@ fn post_reversal(
         },
         &Origin {
             reverses_id: Some(entry_id),
+            historical_kind,
             ..Origin::default()
         },
     )
+}
+
+fn entry_historical_kind(
+    db: &Db,
+    entry_id: &str,
+) -> rusqlite::Result<Option<HistoricalLineKind>> {
+    let raw: Option<String> = db.conn().query_row(
+        "SELECT historical_kind FROM journal_entry WHERE id = ?1",
+        [entry_id],
+        |row| row.get(0),
+    )?;
+    Ok(raw.as_deref().and_then(HistoricalLineKind::parse))
 }
 
 fn posting_operation(db: &Db, entry_id: &str) -> rusqlite::Result<String> {
@@ -477,6 +533,7 @@ pub fn post_imported_entry(
     entry: &NewEntry,
     source: &str,
     cutoff_on: Option<NaiveDate>,
+    historical_kind: Option<HistoricalLineKind>,
 ) -> Result<String, JournalError> {
     post_checked(
         db,
@@ -484,6 +541,7 @@ pub fn post_imported_entry(
         &Origin {
             source: Some(source),
             cutoff_on,
+            historical_kind,
             ..Origin::default()
         },
     )
@@ -545,11 +603,10 @@ fn check_balanced(lines: &[NewLine]) -> Result<(), JournalError> {
 fn check_period_is_open(db: &Db, entry: &NewEntry) -> Result<(), JournalError> {
     let closed_through: Option<NaiveDate> = db
         .conn()
-        .query_row(
-            "SELECT closed_through FROM practice WHERE id = ?1",
-            params![entry.practice_id],
-            |row| Ok(row.get::<_, Option<SqlDate>>(0)?.map(|date| date.0)),
-        )
+        .prepare_cached("SELECT closed_through FROM practice WHERE id = ?1")?
+        .query_row(params![entry.practice_id], |row| {
+            Ok(row.get::<_, Option<SqlDate>>(0)?.map(|date| date.0))
+        })
         .optional()?
         .ok_or(JournalError::UnknownPractice)?;
     match closed_through {
@@ -561,11 +618,12 @@ fn check_period_is_open(db: &Db, entry: &NewEntry) -> Result<(), JournalError> {
 }
 
 fn check_not_before_cutover(db: &Db, entry: &NewEntry) -> Result<(), JournalError> {
-    let is_before: bool = db.conn().query_row(
-        "SELECT COALESCE(?2 < cutover_on, 0) FROM practice WHERE id = ?1",
-        params![entry.practice_id, SqlDate(entry.occurred_on)],
-        |row| row.get(0),
-    )?;
+    let is_before: bool = db
+        .conn()
+        .prepare_cached("SELECT COALESCE(?2 < cutover_on, 0) FROM practice WHERE id = ?1")?
+        .query_row(params![entry.practice_id, SqlDate(entry.occurred_on)], |row| {
+            row.get(0)
+        })?;
     if is_before {
         return Err(JournalError::BeforeCutover);
     }
@@ -587,29 +645,24 @@ fn check_line(db: &Db, line: &NewLine) -> Result<(), JournalError> {
 
 fn account_role(db: &Db, account_id: &str) -> Result<String, JournalError> {
     db.conn()
-        .query_row(
-            "SELECT role FROM account WHERE id = ?1",
-            [account_id],
-            |row| row.get(0),
-        )
+        .prepare_cached("SELECT role FROM account WHERE id = ?1")?
+        .query_row([account_id], |row| row.get(0))
         .optional()?
         .ok_or(JournalError::UnknownAccount)
 }
 
 fn check_office(db: &Db, office_id: &str) -> Result<(), JournalError> {
     db.conn()
-        .query_row(
-            "SELECT 1 FROM office WHERE id = ?1",
-            [office_id],
-            |_| Ok(()),
-        )
+        .prepare_cached("SELECT 1 FROM office WHERE id = ?1")?
+        .query_row([office_id], |_| Ok(()))
         .optional()?
         .ok_or(JournalError::UnknownOffice)
 }
 
 fn check_chart(db: &Db, chart_id: &str) -> Result<(), JournalError> {
     db.conn()
-        .query_row("SELECT 1 FROM chart WHERE id = ?1", [chart_id], |_| Ok(()))
+        .prepare_cached("SELECT 1 FROM chart WHERE id = ?1")?
+        .query_row([chart_id], |_| Ok(()))
         .optional()?
         .ok_or(JournalError::UnknownChart)
 }
@@ -621,12 +674,14 @@ fn insert_header(
     origin: &Origin,
     state: EntryState,
 ) -> rusqlite::Result<()> {
-    db.conn().execute(
-        "INSERT INTO journal_entry \
-         (id, practice_id, occurred_on, entered_at, entered_by, line_count, command_id, reverses_id, \
-          source, cutoff_on, state) \
-         VALUES (?1, ?2, ?3, ?4, (SELECT user_id FROM command WHERE id = ?5), ?6, ?5, ?7, ?8, ?9, ?10)",
-        params![
+    db.conn()
+        .prepare_cached(
+            "INSERT INTO journal_entry \
+             (id, practice_id, occurred_on, entered_at, entered_by, line_count, command_id, reverses_id, \
+              source, cutoff_on, historical_kind, state) \
+             VALUES (?1, ?2, ?3, ?4, (SELECT user_id FROM command WHERE id = ?5), ?6, ?5, ?7, ?8, ?9, ?10, ?11)",
+        )?
+        .execute(params![
             entry_id,
             entry.practice_id,
             SqlDate(entry.occurred_on),
@@ -636,9 +691,9 @@ fn insert_header(
             origin.reverses_id,
             origin.source,
             origin.cutoff_on.map(SqlDate),
+            origin.historical_kind.map(HistoricalLineKind::as_str),
             state.as_str(),
-        ],
-    )?;
+        ])?;
     Ok(())
 }
 
@@ -761,12 +816,14 @@ fn known_state(text: String) -> Result<EntryState, JournalError> {
 }
 
 fn insert_line(db: &Db, entry_id: &str, line: &NewLine) -> rusqlite::Result<()> {
-    db.conn().execute(
-        "INSERT INTO journal_line \
-         (entry_id, account_id, office_id, chart_id, procedure_id, provider_id, claim_id, \
-          responsible_person_id, debit_cents, credit_cents) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-        params![
+    db.conn()
+        .prepare_cached(
+            "INSERT INTO journal_line \
+             (entry_id, account_id, office_id, chart_id, procedure_id, provider_id, claim_id, \
+              responsible_person_id, debit_cents, credit_cents) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+        )?
+        .execute(params![
             entry_id,
             line.account_id,
             line.office_id,
@@ -777,7 +834,6 @@ fn insert_line(db: &Db, entry_id: &str, line: &NewLine) -> rusqlite::Result<()> 
             line.responsible_person_id,
             line.debit_cents,
             line.credit_cents,
-        ],
-    )?;
+        ])?;
     Ok(())
 }

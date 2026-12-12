@@ -1,0 +1,12 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "fee_schedules.jsonl row",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["source_id", "name", "hidden"],
+  "properties": {
+    "source_id": { "type": "string", "minLength": 1 },
+    "name": { "type": "string", "minLength": 1 },
+    "hidden": { "type": "boolean" }
+  }
+}

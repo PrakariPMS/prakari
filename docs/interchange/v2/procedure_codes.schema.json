@@ -28,6 +28,24 @@
     "description": {
       "type": "string",
       "minLength": 1
+    },
+    "coverage_category": {
+      "type": ["string", "null"],
+      "enum": [
+        "diagnostic",
+        "xray",
+        "preventive",
+        "restorative",
+        "crowns",
+        "endodontics",
+        "periodontics",
+        "prosthodontics",
+        "oral_surgery",
+        "orthodontics",
+        "adjunctive",
+        "implants",
+        null
+      ]
     }
   }
 }

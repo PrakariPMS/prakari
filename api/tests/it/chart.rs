@@ -920,9 +920,9 @@ async fn the_summary_plan_carries_phase_totals_and_the_case_total() {
     assert_eq!(
         plan["phases"],
         json!([
-            { "phase": 1, "fee_cents": 98_000, "target_on": null, "writeoff_cents": null, "insurer_cents": null, "patient_cents": null },
-            { "phase": 2, "fee_cents": 118_000, "target_on": null, "writeoff_cents": null, "insurer_cents": null, "patient_cents": null },
-            { "phase": 3, "fee_cents": 269_000, "target_on": null, "writeoff_cents": null, "insurer_cents": null, "patient_cents": null }
+            { "phase": 1, "fee_cents": 98_000, "target_on": null, "writeoff_cents": 0, "insurer_cents": 0, "patient_cents": 98_000 },
+            { "phase": 2, "fee_cents": 118_000, "target_on": null, "writeoff_cents": 0, "insurer_cents": 0, "patient_cents": 118_000 },
+            { "phase": 3, "fee_cents": 269_000, "target_on": null, "writeoff_cents": 0, "insurer_cents": 0, "patient_cents": 269_000 }
         ])
     );
 }

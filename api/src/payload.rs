@@ -1918,6 +1918,7 @@ pub enum BasisKindPayload {
     Dhmo,
     FrequencyLimit,
     FromEob,
+    SelfPay,
     Unknown,
 }
 
@@ -1932,6 +1933,7 @@ impl From<Basis> for BasisPayload {
                 Basis::Dhmo => BasisKindPayload::Dhmo,
                 Basis::FrequencyLimit(_) => BasisKindPayload::FrequencyLimit,
                 Basis::FromEob { .. } => BasisKindPayload::FromEob,
+                Basis::SelfPay => BasisKindPayload::SelfPay,
                 Basis::Unknown(_) => BasisKindPayload::Unknown,
             },
             note: basis.note(),

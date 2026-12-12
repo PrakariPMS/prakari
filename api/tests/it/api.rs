@@ -2040,6 +2040,10 @@ fn query_routes(ids: &DemoIds) -> Vec<(&'static str, String)> {
             format!("/api/scorecard?from={today}&to={today}&{office}"),
         ),
         (
+            "ScorecardQuery",
+            format!("/api/scorecard/trends?from={today}&to={today}&{office}"),
+        ),
+        (
             "SavedWorklistRunQuery",
             format!("/api/worklists/saved/{saved_worklist}/run?format=csv"),
         ),

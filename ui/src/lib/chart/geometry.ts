@@ -46,8 +46,16 @@ export const VIEW_W = CHART_W - SIDE_TRIM * 2;
 export const CHART_H = UNDER_LIFT0_BAR + BRACKET_STEP + 28;
 const BARE_BOTTOM_MARGIN = 12;
 
-export function chartHeight(underRegions: boolean): number {
-  return underRegions ? CHART_H : LOWER_TAG_Y + BARE_BOTTOM_MARGIN;
+export type RegionPlacement = { place: 'over' | 'under' | 'chip'; lift: number };
+
+export function chartHeight(regions: boolean | readonly RegionPlacement[]): number {
+  if (typeof regions === 'boolean') {
+    return regions ? CHART_H : LOWER_TAG_Y + BARE_BOTTOM_MARGIN;
+  }
+  const under = regions.filter((region) => region.place === 'under');
+  if (under.length === 0) return LOWER_TAG_Y + BARE_BOTTOM_MARGIN;
+  const maxLift = Math.max(...under.map((region) => region.lift));
+  return Math.max(CHART_H, regionLabelY('under', maxLift) + 14);
 }
 
 export type Arch = 'upper' | 'lower';
@@ -445,8 +453,44 @@ export function labelLocal(arch: Arch): { tag: number; number: number } {
   return { tag: LOWER_TAG_Y - LOWER_Y, number: LOWER_NUMBER_Y - LOWER_Y };
 }
 
+const CHIP_COLS = 4;
+const CHIP_GAP_X = 8;
+const CHIP_GAP_Y = 6;
+const CHIP_TOP_CLEARANCE = 34;
+const CHIP_ROW_SPAN = CHART_W - PAD_X * 2;
+const CHIP_SLOT_W = (CHIP_ROW_SPAN - (CHIP_COLS - 1) * CHIP_GAP_X) / CHIP_COLS;
+
 export function chipFrame(): { x: number; y: number; width: number; height: number } {
   return { x: (CHART_W - CHIP_W) / 2, y: CHIP_Y, width: CHIP_W, height: CHIP_H };
+}
+
+export function chipFrames(
+  regions: readonly RegionPlacement[],
+): { x: number; y: number; width: number; height: number }[] {
+  const chipCount = regions.filter((region) => region.place === 'chip').length;
+  if (chipCount === 0) return [];
+  const overLabels = regions
+    .filter((region) => region.place === 'over')
+    .map((region) => regionLabelY('over', region.lift));
+  const highestOverTop = overLabels.length > 0 ? Math.min(...overLabels) - 12 : UPPER_TAG_Y - 22;
+  const rows = Math.ceil(chipCount / CHIP_COLS);
+  const chipsBottom = Math.min(highestOverTop - 8, UPPER_TAG_Y - 28);
+  const chipsStartY = chipsBottom - (rows * CHIP_H + (rows - 1) * CHIP_GAP_Y);
+  const frames: { x: number; y: number; width: number; height: number }[] = [];
+  for (let index = 0; index < chipCount; index += 1) {
+    const row = Math.floor(index / CHIP_COLS);
+    const col = index % CHIP_COLS;
+    const inRow = Math.min(CHIP_COLS, chipCount - row * CHIP_COLS);
+    const rowWidth = inRow * CHIP_SLOT_W + (inRow - 1) * CHIP_GAP_X;
+    const rowStartX = (CHART_W - rowWidth) / 2;
+    frames.push({
+      x: rowStartX + col * (CHIP_SLOT_W + CHIP_GAP_X),
+      y: chipsStartY + row * (CHIP_H + CHIP_GAP_Y),
+      width: CHIP_SLOT_W,
+      height: CHIP_H,
+    });
+  }
+  return frames;
 }
 
 export function regionBarY(place: 'over' | 'under', lift: number): number {
@@ -459,15 +503,24 @@ export function regionLabelY(place: 'over' | 'under', lift: number): number {
   return place === 'over' ? bar - 5 : bar + 13;
 }
 
+export function orientationY(): number {
+  return UPPER_Y + FACIAL_H + STACK_GAP + OCC_H + ARCH_GAP / 2 + 3;
+}
+
 const TOP_ABOVE_TAGS = 28;
 const TOP_ABOVE_LABEL = 20;
 
-export function chartTop(regions: readonly { place: 'over' | 'under' | 'chip'; lift: number }[]): number {
-  if (regions.some((region) => region.place === 'chip')) return 0;
-  const labels = regions.filter((region) => region.place === 'over').map((region) => regionLabelY('over', region.lift));
-  const tags = UPPER_TAG_Y - TOP_ABOVE_TAGS;
-  if (labels.length === 0) return tags;
-  return Math.max(0, Math.min(tags, Math.min(...labels) - TOP_ABOVE_LABEL));
+export function chartTop(regions: readonly RegionPlacement[]): number {
+  const baseTop = UPPER_TAG_Y - TOP_ABOVE_TAGS;
+  const chips = chipFrames(regions);
+  if (chips.length > 0) {
+    return Math.min(baseTop, chips[0].y - CHIP_TOP_CLEARANCE);
+  }
+  const labels = regions
+    .filter((region) => region.place === 'over')
+    .map((region) => regionLabelY('over', region.lift));
+  if (labels.length === 0) return baseTop;
+  return Math.min(baseTop, Math.min(...labels) - TOP_ABOVE_LABEL);
 }
 
 export function midlineEnds(): { x: number; y1: number; y2: number } {

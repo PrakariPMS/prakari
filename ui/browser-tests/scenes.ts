@@ -38,7 +38,7 @@ async function marisolVisit(page: Browser): Promise<AppointmentPayload> {
 }
 
 async function openMenu(page: Browser, keys: string[]): Promise<void> {
-  await page.getByTestId('date-label').click();
+  await page.getByTestId('daybook-bar').locator('.brand').click();
   await pressSequence(page, ['Control+Space', ...keys]);
 }
 
@@ -62,7 +62,7 @@ async function dayBook(page: Browser): Promise<void> {
 
 async function dayBookVisit(page: Browser): Promise<void> {
   await dayBook(page);
-  await page.getByTestId('date-label').click();
+  await page.getByTestId('daybook-bar').locator('.brand').click();
   await selectVisitWithKeys(page, await marisolVisit(page));
   await expect(page.getByTestId('panel-name')).toHaveText(MARISOL);
   await expect(page.getByTestId('panel-chart')).toHaveText(MARISOL_CHART);
@@ -159,7 +159,7 @@ async function reviews(page: Browser): Promise<void> {
 
 async function keys(page: Browser): Promise<void> {
   await signIn(page);
-  await page.getByTestId('date-label').click();
+  await page.getByTestId('daybook-bar').locator('.brand').click();
   await page.press('?');
   await expect(page.getByTestId('key-list')).toBeVisible();
   await expect(page.getByTestId('key-binding').first()).toBeVisible();

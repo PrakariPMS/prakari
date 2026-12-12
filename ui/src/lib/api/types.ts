@@ -286,7 +286,7 @@ export type VisitActionPayload = "book" | "confirm" | "left_message" | "unconfir
 
 export type AppointmentUndoPayload = { event_id: string, };
 
-export type BasisKindPayload = "estimate" | "dhmo" | "frequency_limit" | "from_eob" | "unknown";
+export type BasisKindPayload = "estimate" | "dhmo" | "frequency_limit" | "from_eob" | "self_pay" | "unknown";
 
 export type BasisPayload = { kind: BasisKindPayload, note: string, };
 
@@ -1171,6 +1171,10 @@ export type MorningHuddlePayload = { office_id: string, office_name: string, tim
 export type KpiComparisonPayload = { current: number | null, prior: number | null, delta: number | null, target: number | null, };
 
 export type PracticeScorecardPayload = { period: ReportPeriodPayload, prior_period: ReportPeriodPayload, office_id: string | null, includes_financial: boolean, goals: AnalyticsGoalsPayload, gross_production_cents: KpiComparisonPayload, net_production_cents: KpiComparisonPayload, net_collections_cents: KpiComparisonPayload, collection_rate_bp: KpiComparisonPayload, case_acceptance_rate_bp: KpiComparisonPayload, case_acceptance_presented_cents: KpiComparisonPayload, case_acceptance_accepted_cents: KpiComparisonPayload, hygiene_reappointment_bp: KpiComparisonPayload, hygiene_production_share_bp: KpiComparisonPayload, schedule_utilization_bp: KpiComparisonPayload, completed_utilization_bp: KpiComparisonPayload, no_show_rate_bp: KpiComparisonPayload, new_patients_count: KpiComparisonPayload, active_patient_retention_bp: KpiComparisonPayload, active_patients_count: KpiComparisonPayload, ar_total_cents: number | null, ar_over_90_cents: number | null, ar_over_90_pct_bp: number | null, };
+
+export type ScorecardMonthPointPayload = { month: string, label: string, from: string, to: string, gross_production_cents: number | null, net_production_cents: number | null, net_collections_cents: number | null, collection_rate_bp: number | null, case_acceptance_rate_bp: number | null, case_acceptance_presented_cents: number | null, case_acceptance_accepted_cents: number | null, hygiene_reappointment_bp: number | null, hygiene_production_share_bp: number | null, schedule_utilization_bp: number | null, completed_utilization_bp: number | null, no_show_rate_bp: number | null, new_patients_count: number | null, };
+
+export type PracticeScorecardTrendsPayload = { scorecard: PracticeScorecardPayload, months: Array<ScorecardMonthPointPayload>, };
 
 export type WebSubmissionKindPayload = "online_booking" | "intake_form";
 

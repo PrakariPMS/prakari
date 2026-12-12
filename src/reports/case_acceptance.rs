@@ -153,14 +153,14 @@ fn definitions() -> Vec<Definition> {
 }
 
 fn chart_patient_and_office(db: &Db, chart_id: &str) -> rusqlite::Result<(String, String)> {
-    db.conn().query_row(
-        "SELECT chart.patient_id, patient.home_office_id \
-         FROM chart \
-         JOIN patient ON patient.id = chart.patient_id \
-         WHERE chart.id = ?1",
-        [chart_id],
-        |row| Ok((row.get(0)?, row.get(1)?)),
-    )
+    db.conn()
+        .prepare_cached(
+            "SELECT chart.patient_id, patient.home_office_id \
+             FROM chart \
+             JOIN patient ON patient.id = chart.patient_id \
+             WHERE chart.id = ?1",
+        )?
+        .query_row([chart_id], |row| Ok((row.get(0)?, row.get(1)?)))
 }
 
 fn first_presented_by_item(
@@ -172,11 +172,12 @@ fn first_presented_by_item(
         if event.event_type != ITEM_ADDED_EVENT {
             continue;
         }
-        let item_id: String = db.conn().query_row(
-            "SELECT json_extract(?1, '$.item_id')",
-            [&event.payload],
-            |row| row.get(0),
-        )?;
+        let payload: serde_json::Value = crate::db::from_json(&event.payload)?;
+        let item_id = payload
+            .get("item_id")
+            .and_then(serde_json::Value::as_str)
+            .ok_or(rusqlite::Error::QueryReturnedNoRows)?
+            .to_string();
         let recorded_at =
             dates::parse_instant(&event.recorded_at).ok_or(rusqlite::Error::QueryReturnedNoRows)?;
         first_seen.entry(item_id).or_insert(recorded_at);
@@ -185,28 +186,33 @@ fn first_presented_by_item(
 }
 
 fn has_active_visit(db: &Db, plan_item_id: &str) -> rusqlite::Result<bool> {
-    db.conn().query_row(
-        "SELECT EXISTS ( \
-           SELECT 1 FROM appointment_item \
-           JOIN appointment ON appointment.id = appointment_item.appointment_id \
-           WHERE appointment_item.plan_item_id = ?1 \
-             AND appointment.status IN (?2, ?3))",
-        params![plan_item_id, SCHEDULED_VISIT, COMPLETED_VISIT],
-        |row| row.get(0),
-    )
+    db.conn()
+        .prepare_cached(
+            "SELECT EXISTS ( \
+               SELECT 1 FROM appointment_item \
+               JOIN appointment ON appointment.id = appointment_item.appointment_id \
+               WHERE appointment_item.plan_item_id = ?1 \
+                 AND appointment.status IN (?2, ?3))",
+        )?
+        .query_row(
+            params![plan_item_id, SCHEDULED_VISIT, COMPLETED_VISIT],
+            |row| row.get(0),
+        )
 }
 
-fn item_decision(db: &Db, plan_item_id: &str) -> rusqlite::Result<&'static str> {
-    Ok(
-        match chart_events::plan::latest_decision(db, plan_item_id)?
-            .as_ref()
-            .map(|decision| decision.decision.as_str())
-        {
-            Some(decision) if decision == ACCEPTED_STATUS => "Accepted",
-            Some(decision) if decision == DECLINED_STATUS => "Declined",
-            _ => "Proposed",
-        },
-    )
+fn latest_decisions_by_item(db: &Db) -> rusqlite::Result<BTreeMap<String, &'static str>> {
+    let raw = chart_events::plan::all_latest_item_decisions(db)?;
+    Ok(raw
+        .into_iter()
+        .map(|(item_id, decision)| {
+            let label = match decision.as_str() {
+                d if d == ACCEPTED_STATUS => "Accepted",
+                d if d == DECLINED_STATUS => "Declined",
+                _ => "Proposed",
+            };
+            (item_id, label)
+        })
+        .collect())
 }
 
 fn is_scheduled(db: &Db, plan_item_id: &str) -> rusqlite::Result<bool> {
@@ -258,14 +264,26 @@ fn pick_option<'a, 'b>(group: &'a [PresentedOption<'b>]) -> Option<&'a Presented
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn collect_plan_items(
     db: &Db,
     plan_id: &str,
     held: &BTreeSet<String>,
     office_id: Option<&str>,
     period: &Period,
+    practice_zone: chrono_tz::Tz,
+    decisions: &BTreeMap<String, &'static str>,
+    fee_cache: &mut BTreeMap<(String, String, NaiveDate), i64>,
     out: &mut Vec<CohortItem>,
 ) -> Result<(), ReportError> {
+    let presented_by_item = first_presented_by_item(db, plan_id)?;
+    let has_in_period = presented_by_item.values().any(|&presented_at| {
+        let presented_on = local_time::date_in_zone(practice_zone, presented_at);
+        (period.from..=period.to).contains(&presented_on)
+    });
+    if !has_in_period {
+        return Ok(());
+    }
     let Some(plan) = chart_events::plan::load(db, plan_id)? else {
         return Ok(());
     };
@@ -273,7 +291,6 @@ fn collect_plan_items(
     if !held.contains(&home_office_id) || !office_id.is_none_or(|office| office == home_office_id) {
         return Ok(());
     }
-    let presented_by_item = first_presented_by_item(db, plan_id)?;
     let all_items: Vec<_> = plan
         .versions
         .iter()
@@ -288,20 +305,30 @@ fn collect_plan_items(
         let Some(&presented_at) = presented_by_item.get(&item.id) else {
             continue;
         };
-        let presented_on = local_time::the_practice_date_at(db, presented_at)?;
+        let presented_on = local_time::date_in_zone(practice_zone, presented_at);
         if !(period.from..=period.to).contains(&presented_on) {
             continue;
         }
-        let fee_cents = fee_catalog::plan_item_fee_cents(
-            db,
-            &plan.chart_id,
-            &item.procedure_code_id,
-            &home_office_id,
+        let cache_key = (
+            plan.chart_id.clone(),
+            item.procedure_code_id.clone(),
             presented_on,
-            presented_on,
-        )?
-        .unwrap_or(0);
-        let decision = item_decision(db, &item.id)?;
+        );
+        let fee_cents = if let Some(&cached) = fee_cache.get(&cache_key) {
+            cached
+        } else {
+            let computed = fee_catalog::plan_item_fee_cents(
+                db,
+                &plan.chart_id,
+                &item.procedure_code_id,
+                &home_office_id,
+                presented_on,
+                presented_on,
+            )?
+            .unwrap_or(0);
+            *fee_cache.entry(cache_key).or_insert(computed)
+        };
+        let decision = decisions.get(&item.id).copied().unwrap_or("Proposed");
         let accepted = decision == "Accepted";
         let scheduled = accepted && is_scheduled(db, &item.id)?;
         let root = option_root(&item.id, &alt_of);
@@ -339,17 +366,35 @@ fn cohort(
     office_id: Option<&str>,
     period: &Period,
 ) -> Result<Vec<CohortItem>, ReportError> {
+    let practice_id = local_time::the_practice_id(db)?;
+    let practice_zone = local_time::practice_zone(db, &practice_id)?;
     let from_utc = format!("{}T00:00:00Z", date_text(period.from - Days::new(2)));
     let to_utc = format!("{}T23:59:59Z", date_text(period.to + Days::new(3)));
-    let mut items = Vec::new();
-    for plan_id in chart_events::stream_ids_with_event_between(
+    let plan_ids = chart_events::stream_ids_with_event_between(
         db,
         StreamType::TreatmentPlan,
         ITEM_ADDED_EVENT,
         &from_utc,
         &to_utc,
-    )? {
-        collect_plan_items(db, &plan_id, held, office_id, period, &mut items)?;
+    )?;
+    if plan_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let decisions = latest_decisions_by_item(db)?;
+    let mut fee_cache = BTreeMap::new();
+    let mut items = Vec::new();
+    for plan_id in plan_ids {
+        collect_plan_items(
+            db,
+            &plan_id,
+            held,
+            office_id,
+            period,
+            practice_zone,
+            &decisions,
+            &mut fee_cache,
+            &mut items,
+        )?;
     }
     Ok(items)
 }

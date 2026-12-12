@@ -6015,3 +6015,81 @@ fn one_shipped_case_and_one_received_case_on_one_visit_fold_to_shipped_in_either
         })
     );
 }
+
+#[test]
+fn uninsured_planned_and_completed_items_show_self_pay_patient_totals_on_day_book() {
+    let desk = desk();
+    insert_code(&desk.books.db, PORCELAIN_CODE, "T8114");
+    insert_code(&desk.books.db, RESIN_CODE, "T7203");
+    retitle(&desk, PORCELAIN_CODE, "Porcelain crown");
+    retitle(&desk, RESIN_CODE, "Resin filling");
+    insert_fee(
+        &desk.books.db,
+        PRACTICE_SCHEDULE,
+        PORCELAIN_CODE,
+        Some(PORCELAIN_FEE),
+    );
+    insert_fee(
+        &desk.books.db,
+        PRACTICE_SCHEDULE,
+        RESIN_CODE,
+        Some(RESIN_FEE),
+    );
+
+    let (crown_id, _) = plan_pair(&desk, "uninsured-plan");
+    let visit = morning("09:00", "10:00");
+    let appt_id = book(
+        &desk,
+        "uninsured-visit",
+        &booking(&ada(&desk), CHAIR_ONE, (&visit.0, &visit.1)),
+    );
+    attach(
+        &desk,
+        "uninsured-plan-item",
+        &appt_id,
+        AppointmentItem::PlanItem(&crown_id),
+    );
+    let completed_id = clinical::complete_procedure(
+        &desk.books.db,
+        &request("uninsured-comp", "uninsured-comp"),
+        &CompletedProcedure {
+            chart_id: &desk.books.chart_id,
+            procedure_code_id: RESIN_CODE,
+            service_date: date(MONDAY_NINTH),
+            provider_id: PRAKARI_PROVIDER,
+            office_id: PRAKARI_OFFICE,
+            material: None,
+            alloy: None,
+            plan_item_id: None,
+            missing_tooth_override: None,
+            appointment_id: None,
+            target: whole_mouth(),
+        },
+    )
+    .unwrap()
+    .procedure_id;
+    attach(
+        &desk,
+        "uninsured-proc-item",
+        &appt_id,
+        AppointmentItem::Procedure(&completed_id),
+    );
+
+    let day = read_as(&desk, &patient_reader(&desk), MONDAY_NINTH);
+    let items = &card(&day, &appt_id).items;
+    let crown = item_named(items, &crown_id);
+    assert_eq!(crown.fee_cents, Some(PORCELAIN_FEE));
+    assert_eq!(crown.patient_cents, Some(PORCELAIN_FEE));
+    assert_eq!(crown.estimate_basis, Some(prakari::coverage::Basis::SelfPay));
+
+    let filling = items
+        .iter()
+        .find(|item| item.procedure_id.as_deref() == Some(completed_id.as_str()))
+        .unwrap();
+    assert_eq!(filling.fee_cents, Some(RESIN_FEE));
+    assert_eq!(filling.patient_cents, Some(RESIN_FEE));
+    assert_eq!(
+        filling.estimate_basis,
+        Some(prakari::coverage::Basis::SelfPay)
+    );
+}

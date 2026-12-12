@@ -39,6 +39,8 @@ fn charge_line<'a>(external_id: &'a str, on: &str, cents: i64) -> HistoricalLine
         occurred_on: date(on),
         debit_cents: cents,
         credit_cents: 0,
+        kind: None,
+        provider_id: None,
     }
 }
 
@@ -48,6 +50,8 @@ fn payment_line<'a>(external_id: &'a str, on: &str, cents: i64) -> HistoricalLin
         occurred_on: date(on),
         debit_cents: 0,
         credit_cents: cents,
+        kind: None,
+        provider_id: None,
     }
 }
 
@@ -601,6 +605,8 @@ fn a_historical_line_must_be_exactly_one_of_debit_or_credit() {
             occurred_on: date("2026-09-10"),
             debit_cents,
             credit_cents,
+            kind: None,
+            provider_id: None,
         }];
         assert!(matches!(
             import_refusal(imports::import_historical_lines(

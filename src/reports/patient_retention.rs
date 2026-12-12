@@ -1,13 +1,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use chrono::{Months, NaiveDate};
+use chrono::{DateTime, Days, Months, NaiveDate, NaiveDateTime};
 use rusqlite::{OptionalExtension, params};
 
 use crate::commands::Reader;
 use crate::dates::{self, SqlDate, date_text};
 use crate::db::Db;
 use crate::history::ACTIVE_STATUS;
-use crate::lists;
 use crate::local_time;
 use crate::outreach::OutreachReason;
 use crate::patients::display_name;
@@ -250,57 +249,120 @@ fn load_patients(db: &Db) -> rusqlite::Result<Vec<PatientRow>> {
         .collect()
 }
 
-fn completed_visits(db: &Db, chart_id: &str) -> Result<Vec<(String, NaiveDate)>, ReportError> {
-    let mut statement = db.conn().prepare(
-        "SELECT id, substr(starts_local, 1, 10) FROM appointment \
-         WHERE chart_id = ?1 AND status = ?2 \
-         ORDER BY starts_local DESC, id DESC",
+fn load_completed_visits_by_chart(
+    db: &Db,
+) -> rusqlite::Result<BTreeMap<String, Vec<(String, NaiveDate)>>> {
+    let mut statement = db.conn().prepare_cached(
+        "SELECT appointment.chart_id, appointment.id, substr(appointment.starts_local, 1, 10) \
+         FROM appointment \
+         JOIN chart ON chart.id = appointment.chart_id \
+                   AND chart.role = 'office' \
+                   AND chart.record_state = ?1 \
+         WHERE appointment.status = ?2 \
+         ORDER BY appointment.chart_id, appointment.starts_local DESC, appointment.id DESC",
     )?;
-    let raw: Vec<(String, String)> = statement
-        .query_map(
-            params![chart_id, AppointmentStatus::Completed.as_str()],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )?
-        .collect::<rusqlite::Result<_>>()?;
-    let mut visits = Vec::with_capacity(raw.len());
-    for (id, date_str) in raw {
+    let mut rows = statement.query(params![
+        ACTIVE_STATUS,
+        AppointmentStatus::Completed.as_str()
+    ])?;
+    let mut by_chart: BTreeMap<String, Vec<(String, NaiveDate)>> = BTreeMap::new();
+    while let Some(row) = rows.next()? {
+        let chart_id: String = row.get(0)?;
+        let appointment_id: String = row.get(1)?;
+        let date_str: String = row.get(2)?;
         if let Some(day) = dates::parse_date(&date_str) {
-            visits.push((id, day));
+            by_chart
+                .entry(chart_id)
+                .or_default()
+                .push((appointment_id, day));
         }
     }
-    Ok(visits)
+    Ok(by_chart)
 }
 
-fn reserved_provider(
+fn load_completed_primary_providers(
     db: &Db,
-    appointment_id: &str,
-    role: &str,
-) -> rusqlite::Result<Option<ProviderRef>> {
-    db.conn()
-        .query_row(
-            "SELECT provider.id, provider.name \
-             FROM resource_reservation \
-             JOIN provider ON provider.id = resource_reservation.provider_id \
-             WHERE resource_reservation.appointment_id = ?1 \
-               AND resource_reservation.released_at IS NULL \
-               AND resource_reservation.role = ?2 \
-             ORDER BY provider.id LIMIT 1",
-            params![appointment_id, role],
-            |row| {
-                Ok(ProviderRef {
-                    id: row.get(0)?,
-                    name: row.get(1)?,
-                })
-            },
-        )
-        .optional()
+) -> rusqlite::Result<BTreeMap<String, ProviderRef>> {
+    let mut statement = db.conn().prepare_cached(
+        "SELECT r.appointment_id, p.id, p.name \
+         FROM resource_reservation r \
+         JOIN provider p ON p.id = r.provider_id \
+         JOIN appointment a ON a.id = r.appointment_id \
+         WHERE a.status = ?1 \
+           AND r.released_at IS NULL \
+           AND r.role IN (?2, ?3) \
+         ORDER BY r.appointment_id, \
+                  CASE r.role WHEN ?2 THEN 0 ELSE 1 END, \
+                  p.id",
+    )?;
+    let mut rows = statement.query(params![
+        AppointmentStatus::Completed.as_str(),
+        DENTIST,
+        HYGIENIST
+    ])?;
+    let mut providers: BTreeMap<String, ProviderRef> = BTreeMap::new();
+    while let Some(row) = rows.next()? {
+        let appointment_id: String = row.get(0)?;
+        let provider_id: String = row.get(1)?;
+        let provider_name: String = row.get(2)?;
+        providers.entry(appointment_id).or_insert(ProviderRef {
+            id: provider_id,
+            name: provider_name,
+        });
+    }
+    Ok(providers)
 }
 
-fn primary_provider(db: &Db, appointment_id: &str) -> rusqlite::Result<Option<ProviderRef>> {
-    if let Some(dentist) = reserved_provider(db, appointment_id, DENTIST)? {
-        return Ok(Some(dentist));
+fn load_next_visits_by_chart(
+    db: &Db,
+    now_utc: NaiveDateTime,
+) -> rusqlite::Result<BTreeMap<String, (NaiveDateTime, String, NaiveDate)>> {
+    let min_local_day = date_text(now_utc.date() - Days::new(1));
+    let mut statement = db.conn().prepare_cached(
+        "SELECT target.id, a.id, a.starts_local, a.starts_local || a.start_utc_offset \
+         FROM appointment a \
+         JOIN chart source ON source.id = a.chart_id \
+         JOIN chart target ON target.patient_id = source.patient_id \
+           AND target.role = 'office' AND target.record_state = ?1 \
+         WHERE (source.role = 'office' OR (source.role = 'merged' AND source.record_state = ?1)) \
+           AND a.status NOT IN (?2, ?3) \
+           AND a.starts_local >= ?4",
+    )?;
+    let mut rows = statement.query(params![
+        ACTIVE_STATUS,
+        AppointmentStatus::Cancelled.as_str(),
+        AppointmentStatus::NoShow.as_str(),
+        min_local_day,
+    ])?;
+    let mut next_by_chart: BTreeMap<String, (NaiveDateTime, String, NaiveDate)> = BTreeMap::new();
+    while let Some(row) = rows.next()? {
+        let chart_id: String = row.get(0)?;
+        let appointment_id: String = row.get(1)?;
+        let starts_local: String = row.get(2)?;
+        let starts_rfc3339: String = row.get(3)?;
+        let starts_utc = DateTime::parse_from_rfc3339(&starts_rfc3339)
+            .map(|instant| instant.naive_utc())
+            .map_err(|failure| {
+                rusqlite::Error::FromSqlConversionFailure(
+                    3,
+                    rusqlite::types::Type::Text,
+                    Box::new(failure),
+                )
+            })?;
+        if starts_utc < now_utc {
+            continue;
+        }
+        let local_day = dates::parse_local_datetime(&starts_local)
+            .map(|dt| dt.date())
+            .ok_or(rusqlite::Error::QueryReturnedNoRows)?;
+        let entry = next_by_chart
+            .entry(chart_id)
+            .or_insert((starts_utc, appointment_id.clone(), local_day));
+        if (&starts_utc, &appointment_id) < (&entry.0, &entry.1) {
+            *entry = (starts_utc, appointment_id, local_day);
+        }
     }
-    reserved_provider(db, appointment_id, HYGIENIST)
+    Ok(next_by_chart)
 }
 
 fn departure_note(
@@ -331,24 +393,33 @@ fn office_today(
     Ok(today)
 }
 
+struct RetentionLookups<'a> {
+    completed_visits: &'a BTreeMap<String, Vec<(String, NaiveDate)>>,
+    primary_providers: &'a BTreeMap<String, ProviderRef>,
+    next_visits: &'a BTreeMap<String, (NaiveDateTime, String, NaiveDate)>,
+}
+
 fn classify_patient(
-    db: &Db,
+    lookups: &RetentionLookups<'_>,
     row: PatientRow,
     today: NaiveDate,
     provider_filter: Option<&str>,
 ) -> Result<Option<ClassifiedPatient>, ReportError> {
     let note = departure_note(row.deceased_on, row.outreach_stop);
     let departed = note.is_some();
-    let completed = completed_visits(db, &row.chart_id)?;
+    let completed = lookups
+        .completed_visits
+        .get(&row.chart_id)
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
     let latest = completed.first().cloned();
     if !departed && latest.is_none() {
         return Ok(None);
     }
 
-    let last_provider = match &latest {
-        Some((appt_id, _)) => primary_provider(db, appt_id)?,
-        None => None,
-    };
+    let last_provider = latest
+        .as_ref()
+        .and_then(|(appt_id, _)| lookups.primary_providers.get(appt_id).cloned());
     if let Some(wanted) = provider_filter
         && last_provider.as_ref().map(|p| p.id.as_str()) != Some(wanted)
     {
@@ -390,7 +461,7 @@ fn classify_patient(
             if *prev_day >= latest_day || *prev_day < prior_window_start {
                 continue;
             }
-            if let Some(prev_prov) = primary_provider(db, prev_appt_id)? {
+            if let Some(prev_prov) = lookups.primary_providers.get(prev_appt_id) {
                 prior_provider = Some(prev_prov.clone());
                 provider_switched = prev_prov.id != latest_prov.id;
                 break;
@@ -398,7 +469,10 @@ fn classify_patient(
         }
     }
 
-    let future_visit = lists::next_visit_for_chart(db, &row.chart_id)?.map(|visit| visit.date);
+    let future_visit = lookups
+        .next_visits
+        .get(&row.chart_id)
+        .map(|(_, _, day)| *day);
     let status_note = note.or_else(|| {
         if row.outreach_stop == Some(OutreachReason::DeclinedRecall) {
             Some("Declined recall".to_string())
@@ -562,6 +636,14 @@ fn run(
         }],
         None => Vec::new(),
     };
+    let completed_visits = load_completed_visits_by_chart(db)?;
+    let primary_providers = load_completed_primary_providers(db)?;
+    let next_visits = load_next_visits_by_chart(db, db.now_utc())?;
+    let lookups = RetentionLookups {
+        completed_visits: &completed_visits,
+        primary_providers: &primary_providers,
+        next_visits: &next_visits,
+    };
     let mut today_cache = BTreeMap::new();
     let mut classified = Vec::new();
     for row in load_patients(db)? {
@@ -574,7 +656,8 @@ fn run(
             continue;
         }
         let today = office_today(db, &mut today_cache, &row.home_office_id)?;
-        if let Some(item) = classify_patient(db, row, today, request.provider_id.as_deref())? {
+        if let Some(item) = classify_patient(&lookups, row, today, request.provider_id.as_deref())?
+        {
             classified.push(item);
         }
     }

@@ -4441,3 +4441,161 @@ fn manual_eob_correction_sets_baseline_keeps_history_adds_subsequent_claims_shar
         ))
     ));
 }
+
+#[test]
+fn per_category_coinsurance_and_deductible_waivers_apply_across_plan_completed_and_claim() {
+    let books = books();
+    const PROPHY_CODE: &str = "01JA0000000000000000000C91";
+    const FILLING_CODE: &str = "01JA0000000000000000000C92";
+    const UNEVEN_CROWN_CODE: &str = "01JA0000000000000000000C93";
+    insert_code(&books.db, PROPHY_CODE, "D1110");
+    insert_code(&books.db, FILLING_CODE, "D2391");
+    insert_code(&books.db, UNEVEN_CROWN_CODE, "D2740");
+    insert_fee(&books.db, PRACTICE_SCHEDULE, PROPHY_CODE, Some(6_000));
+    insert_fee(&books.db, PRACTICE_SCHEDULE, FILLING_CODE, Some(10_000));
+    insert_fee(&books.db, PRACTICE_SCHEDULE, UNEVEN_CROWN_CODE, Some(3_333));
+
+    insert_carrier(&books.db, CARRIER, "Acme");
+    execute(
+        &books.db,
+        "INSERT INTO insurance_plan \
+         (id, practice_id, carrier_id, name, deductible_kind, deductible_cents, \
+          coinsurance_kind, coinsurance_percent, annual_max_kind, annual_max_cents) \
+         VALUES (?1, ?2, ?3, 'Split Plan', 'amount', 5000, 'unknown', NULL, 'amount', 100000)",
+        rusqlite::params![PLAN, PRAKARI_PRACTICE, CARRIER],
+    );
+    execute(
+        &books.db,
+        "INSERT INTO insurance_plan_category_coinsurance \
+         (insurance_plan_id, category, coinsurance_percent, deductible_applies) \
+         VALUES (?1, 'preventive', 100, 0), (?1, 'restorative', 80, 1), (?1, 'crowns', 50, 1)",
+        [PLAN],
+    );
+    cover(&books, COVERAGE, PLAN, "primary", "2025-01-01", None, Some("MEM-1"));
+
+    let version_id = save_items(
+        &books,
+        "split-plan",
+        &[
+            item(PROPHY_CODE, 1, None),
+            item(FILLING_CODE, 1, Some(tooth("14"))),
+            item(UNEVEN_CROWN_CODE, 1, Some(tooth("19"))),
+        ],
+    );
+    let prophy_id = item_id(&books, &version_id, "D1110");
+    let filling_id = item_id(&books, &version_id, "D2391");
+    let crown_id = item_id(&books, &version_id, "D2740");
+
+    let reader = Reader {
+        user_id: CHART_ONLY_USER,
+    };
+    insert_user(&books.db, CHART_ONLY_USER, "Estimator");
+    create_role(
+        &books.db,
+        "role-est-cat",
+        "Estimator",
+        &[Permission::ChartView, Permission::PatientView],
+    );
+    assign_role(&books.db, CHART_ONLY_USER, "role-est-cat", None);
+    let est = estimates::patient_estimate(&books.db, &reader, &books.chart_id).unwrap();
+    let line_of = |pid: &str| est.lines.iter().find(|l| l.plan_item_id == pid).unwrap();
+    // D1110 (6000): preventive 100%, deductible_applies=false -> insurer 6000, patient 0
+    assert_eq!(line_of(&prophy_id).insurer_cents, Some(6_000));
+    assert_eq!(line_of(&prophy_id).patient_cents, Some(0));
+    // D2391 (10000): restorative 80%, takes 5000 deductible -> 80% of 5000 = 4000 insurer, 6000 patient
+    assert_eq!(line_of(&filling_id).insurer_cents, Some(4_000));
+    assert_eq!(line_of(&filling_id).patient_cents, Some(6_000));
+    // D2740 (3333): crowns 50%, deductible remaining 0 -> 1667 insurer, 1666 patient
+    assert_eq!(line_of(&crown_id).insurer_cents, Some(1_667));
+    assert_eq!(line_of(&crown_id).patient_cents, Some(1_666));
+    assert_eq!(est.totals.insurer_cents, Some(11_667));
+    assert_eq!(est.totals.patient_cents, Some(7_666));
+
+    // Completed procedure + created claim uses the exact same category coinsurance & waiver.
+    let today = chrono::NaiveDate::from_ymd_opt(2026, 11, 3).unwrap();
+    let stored = store_estimate(
+        &books.db,
+        &request("store-est", "store-est"),
+        &NewEstimate {
+            chart_id: &books.chart_id,
+            procedure_code_id: PROPHY_CODE,
+            office_id: PRAKARI_OFFICE,
+            provider_id: PRAKARI_PROVIDER,
+            service_date: today,
+        },
+    )
+    .unwrap();
+    assert_eq!(stored.insurer_cents, Some(6_000));
+    assert_eq!(stored.patient_cents, Some(0));
+
+    let p1 = clinical::complete_procedure(
+        &books.db,
+        &request("comp-1", "comp-1"),
+        &CompletedProcedure {
+            chart_id: &books.chart_id,
+            procedure_code_id: PROPHY_CODE,
+            service_date: today,
+            provider_id: PRAKARI_PROVIDER,
+            office_id: PRAKARI_OFFICE,
+            material: None,
+            alloy: None,
+            plan_item_id: None,
+            missing_tooth_override: None,
+            appointment_id: None,
+            target: AnatomicalTargetInput {
+                numbering_system: None,
+                tooth: None,
+                surfaces: None,
+                region_kind: Some("whole_mouth"),
+                region: None,
+            },
+        },
+    )
+    .unwrap()
+    .procedure_id;
+    let p2 = clinical::complete_procedure(
+        &books.db,
+        &request("comp-2", "comp-2"),
+        &CompletedProcedure {
+            chart_id: &books.chart_id,
+            procedure_code_id: FILLING_CODE,
+            service_date: today,
+            provider_id: PRAKARI_PROVIDER,
+            office_id: PRAKARI_OFFICE,
+            material: None,
+            alloy: None,
+            plan_item_id: None,
+            missing_tooth_override: None,
+            appointment_id: None,
+            target: tooth("14"),
+        },
+    )
+    .unwrap()
+    .procedure_id;
+    let claim_id = create_claim(
+        &books.db,
+        &request("claim-cat", "claim-cat"),
+        &NewClaim {
+            chart_id: &books.chart_id,
+            coverage_id: COVERAGE,
+            procedure_ids: &[p1.as_str(), p2.as_str()],
+        },
+    )
+    .unwrap();
+    let line_exp: Vec<(i64, Option<i64>, Option<i64>)> = books
+        .db
+        .conn()
+        .prepare(
+            "SELECT fee_cents, expected_cents, expected_deductible_cents \
+             FROM claim_line WHERE claim_id = ?1 ORDER BY line_number",
+        )
+        .unwrap()
+        .query_map([&claim_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert_eq!(
+        line_exp,
+        vec![(6_000, Some(6_000), Some(0)), (10_000, Some(4_000), Some(5_000))]
+    );
+}

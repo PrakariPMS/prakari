@@ -100,7 +100,7 @@ describe('day-book', () => {
         await expect(browser.getByRole('button', { name: /^T\. Lindqvist,/ })).toContainText('In chair');
         await expect(browser.getByRole('button', { name: /^P\. Nandakumar,/ }).locator('.check')).toBeVisible();
 
-        await browser.getByTestId('date-label').click();
+        await browser.getByTestId('daybook-bar').locator('.brand').click();
         await browser.press('/');
         await browser.pressText('Marisol');
         const menu = browser.getByRole('dialog', { name: 'Command menu' });

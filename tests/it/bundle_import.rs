@@ -68,7 +68,9 @@ impl BundleBuilder {
                     source_id: "o1".to_string(),
                     building_source_id: "b1".to_string(),
                     name: "Downtown".to_string(),
+                    default_fee_schedule_source_id: None,
                 }],
+                default_fee_schedule_source_id: None,
             },
             streams: BTreeMap::new(),
         }
@@ -293,6 +295,7 @@ fn schema_files_match_rust_types_and_reject_unknown_fields() {
         code: "D1110".into(),
         chart_effect: Some("restoration".into()),
         description: "Prophylaxis - adult".into(),
+        coverage_category: None,
     };
     let pc_val = serde_json::to_value(&pc).unwrap();
     assert_object_schema_matches_value(&pc_schema, &pc_val, "procedure_codes");
@@ -311,6 +314,7 @@ fn schema_files_match_rust_types_and_reject_unknown_fields() {
         }],
         terminated_on: None,
         hidden: false,
+        fee_schedule_source_id: None,
     };
     let prov_val = serde_json::to_value(&prov).unwrap();
     assert_object_schema_matches_value(&prov_schema, &prov_val, "providers");
@@ -350,6 +354,7 @@ fn schema_files_match_rust_types_and_reject_unknown_fields() {
         home_office_source_id: "o1".into(),
         provider_of_record_source_id: Some("p1".into()),
         chart_number: Some("CH-100".into()),
+        fee_schedule_override_source_id: None,
         additional_external_ids: vec![AdditionalExternalId {
             entity_type: "legacy_ssn_hash".into(),
             raw_value: "abc".into(),
@@ -476,6 +481,8 @@ fn schema_files_match_rust_types_and_reject_unknown_fields() {
         surfaces: Some("MO".into()),
         material: Some("composite".into()),
         alloy: None,
+        appointment_source_id: None,
+        fee_cents: None,
     };
     let proc_val = serde_json::to_value(&proc_row).unwrap();
     assert_object_schema_matches_value(&proc_schema, &proc_val, "completed_procedures");
@@ -568,6 +575,7 @@ fn full_bundle_imports_every_stream_and_preserves_w19_04_invariants() {
         source_id: "o2".into(),
         building_source_id: "b2".into(),
         name: "Harbor".into(),
+        default_fee_schedule_source_id: None,
     });
 
     builder.push_rows(
@@ -577,21 +585,25 @@ fn full_bundle_imports_every_stream_and_preserves_w19_04_invariants() {
                 code: "D0120".into(),
                 chart_effect: None,
                 description: "Periodic oral evaluation".into(),
+                coverage_category: None,
             },
             ProcedureCodeRow {
                 code: "D1110".into(),
                 chart_effect: None,
                 description: "Prophylaxis - adult".into(),
+                coverage_category: None,
             },
             ProcedureCodeRow {
                 code: "D2392".into(),
                 chart_effect: Some("restoration".into()),
                 description: "Resin-based composite - two surfaces, posterior".into(),
+                coverage_category: None,
             },
             ProcedureCodeRow {
                 code: "D2790".into(),
                 chart_effect: Some("crown".into()),
                 description: "Crown - full cast high noble metal".into(),
+                coverage_category: None,
             },
         ],
     );
@@ -617,6 +629,7 @@ fn full_bundle_imports_every_stream_and_preserves_w19_04_invariants() {
                 ],
                 terminated_on: None,
                 hidden: false,
+                fee_schedule_source_id: None,
             },
             ProviderRow {
                 source_id: "prov2".into(),
@@ -629,6 +642,7 @@ fn full_bundle_imports_every_stream_and_preserves_w19_04_invariants() {
                 }],
                 terminated_on: None,
                 hidden: false,
+                fee_schedule_source_id: None,
             },
             ProviderRow {
                 source_id: "prov3".into(),
@@ -641,6 +655,7 @@ fn full_bundle_imports_every_stream_and_preserves_w19_04_invariants() {
                 }],
                 terminated_on: None,
                 hidden: true,
+                fee_schedule_source_id: None,
             },
         ],
     );
@@ -689,6 +704,7 @@ fn full_bundle_imports_every_stream_and_preserves_w19_04_invariants() {
                 home_office_source_id: "o1".into(),
                 provider_of_record_source_id: Some("prov1".into()),
                 chart_number: Some("C-1001".into()),
+                fee_schedule_override_source_id: None,
                 additional_external_ids: vec![AdditionalExternalId {
                     entity_type: "legacy_account".into(),
                     raw_value: "ACC-1".into(),
@@ -705,6 +721,7 @@ fn full_bundle_imports_every_stream_and_preserves_w19_04_invariants() {
                 home_office_source_id: "o1".into(),
                 provider_of_record_source_id: Some("prov1".into()),
                 chart_number: Some("C-1002".into()),
+                fee_schedule_override_source_id: None,
                 additional_external_ids: vec![],
             },
             PatientRow {
@@ -718,6 +735,7 @@ fn full_bundle_imports_every_stream_and_preserves_w19_04_invariants() {
                 home_office_source_id: "o2".into(),
                 provider_of_record_source_id: None,
                 chart_number: None,
+                fee_schedule_override_source_id: None,
                 additional_external_ids: vec![],
             },
         ],
@@ -925,6 +943,8 @@ fn full_bundle_imports_every_stream_and_preserves_w19_04_invariants() {
                 surfaces: Some("MO".into()),
                 material: Some("composite".into()),
                 alloy: None,
+                appointment_source_id: None,
+                fee_cents: None,
             },
             // Gold crown with alloy
             CompletedProcedureRow {
@@ -938,6 +958,8 @@ fn full_bundle_imports_every_stream_and_preserves_w19_04_invariants() {
                 surfaces: None,
                 material: Some("gold".into()),
                 alloy: Some("high_noble".into()),
+                appointment_source_id: None,
+                fee_cents: None,
             },
         ],
     );
@@ -1311,6 +1333,7 @@ fn preflight_refuses_bad_bundles_without_creating_output_or_staging_files() {
                 code: "D0120".into(),
                 chart_effect: None,
                 description: "Exam".into(),
+                coverage_category: None,
             }],
         );
         b.write_to(&bundle_dir);
@@ -1337,6 +1360,7 @@ fn preflight_refuses_bad_bundles_without_creating_output_or_staging_files() {
                 code: "D0120".into(),
                 chart_effect: None,
                 description: "Exam".into(),
+                coverage_category: None,
             }],
         );
         b.write_to(&bundle_dir);
@@ -1409,6 +1433,8 @@ fn preflight_refuses_bad_bundles_without_creating_output_or_staging_files() {
                 surfaces: None,
                 material: Some("composite".into()),
                 alloy: Some("high_noble".into()),
+                appointment_source_id: None,
+                fee_cents: None,
             }],
         );
         b.write_to(&bundle_dir);
@@ -1455,11 +1481,13 @@ fn semantic_row_errors_are_skipped_and_recorded_in_exceptions_tsv_without_aborti
                 code: "D1110".into(),
                 chart_effect: None,
                 description: "Prophy".into(),
+                coverage_category: None,
             },
             ProcedureCodeRow {
                 code: "D1110".into(), // duplicate code
                 chart_effect: None,
                 description: "Duplicate Prophy".into(),
+                coverage_category: None,
             },
         ],
     );
@@ -1477,6 +1505,7 @@ fn semantic_row_errors_are_skipped_and_recorded_in_exceptions_tsv_without_aborti
                 }],
                 terminated_on: None,
                 hidden: false,
+                fee_schedule_source_id: None,
             },
             ProviderRow {
                 source_id: "prov1".into(), // duplicate source_id
@@ -1485,6 +1514,7 @@ fn semantic_row_errors_are_skipped_and_recorded_in_exceptions_tsv_without_aborti
                 offices: vec![],
                 terminated_on: None,
                 hidden: false,
+                fee_schedule_source_id: None,
             },
         ],
     );
@@ -1531,6 +1561,7 @@ fn semantic_row_errors_are_skipped_and_recorded_in_exceptions_tsv_without_aborti
                 home_office_source_id: "o1".into(),
                 provider_of_record_source_id: None,
                 chart_number: Some("DUP-CH".into()),
+                fee_schedule_override_source_id: None,
                 additional_external_ids: vec![],
             },
             PatientRow {
@@ -1544,6 +1575,7 @@ fn semantic_row_errors_are_skipped_and_recorded_in_exceptions_tsv_without_aborti
                 home_office_source_id: "o1".into(),
                 provider_of_record_source_id: None,
                 chart_number: Some("DUP-CH".into()), // duplicate chart_number logged, patient still imported
+                fee_schedule_override_source_id: None,
                 additional_external_ids: vec![],
             },
             PatientRow {
@@ -1557,6 +1589,7 @@ fn semantic_row_errors_are_skipped_and_recorded_in_exceptions_tsv_without_aborti
                 home_office_source_id: "no_such_office".into(),
                 provider_of_record_source_id: None,
                 chart_number: None,
+                fee_schedule_override_source_id: None,
                 additional_external_ids: vec![],
             },
         ],
@@ -1674,6 +1707,8 @@ fn semantic_row_errors_are_skipped_and_recorded_in_exceptions_tsv_without_aborti
             surfaces: None,
             material: None,
             alloy: None,
+            appointment_source_id: None,
+            fee_cents: None,
         }],
     );
     builder.push_rows(
@@ -1828,6 +1863,8 @@ fn v2_json_schemas_match_rust_bundle_types_and_reject_unknown_properties() {
         "manifest.schema.json",
         "practice.schema.json",
         "procedure_codes.schema.json",
+        "fee_schedules.schema.json",
+        "fees.schema.json",
         "providers.schema.json",
         "operatories.schema.json",
         "patients.schema.json",
@@ -1866,6 +1903,96 @@ fn v2_json_schemas_match_rust_bundle_types_and_reject_unknown_properties() {
     let manifest_schema = load_v2("manifest.schema.json");
     assert_eq!(manifest_schema["properties"]["format_version"]["const"], 2);
 
+    let practice_v2_schema = load_v2("practice.schema.json");
+    assert_object_schema_matches_value(
+        &practice_v2_schema,
+        &serde_json::to_value(PracticeFile {
+            name: "Summit Dental".into(),
+            timezone: "America/Denver".into(),
+            buildings: vec![BuildingRow {
+                source_id: "b1".into(),
+                street: "100 Main St".into(),
+                city: "Denver".into(),
+                region: "CO".into(),
+                postal_code: "80202".into(),
+                timezone: "America/Denver".into(),
+            }],
+            offices: vec![OfficeRow {
+                source_id: "o1".into(),
+                building_source_id: "b1".into(),
+                name: "Main".into(),
+                default_fee_schedule_source_id: Some("fs1".into()),
+            }],
+            default_fee_schedule_source_id: Some("fs1".into()),
+        })
+        .unwrap(),
+        "v2/practice.schema.json",
+    );
+
+    let fee_sched_schema = load_v2("fee_schedules.schema.json");
+    assert_object_schema_matches_value(
+        &fee_sched_schema,
+        &serde_json::to_value(FeeScheduleRow {
+            source_id: "fs1".into(),
+            name: "Office Fees".into(),
+            hidden: false,
+        })
+        .unwrap(),
+        "fee_schedules.schema.json",
+    );
+
+    let fee_schema = load_v2("fees.schema.json");
+    assert_object_schema_matches_value(
+        &fee_schema,
+        &serde_json::to_value(FeeRow {
+            fee_schedule_source_id: "fs1".into(),
+            code: "D0150".into(),
+            office_source_id: Some("o1".into()),
+            provider_source_id: Some("pr1".into()),
+            effective_from: "2026-01-01".into(),
+            amount_cents: Some(8500),
+        })
+        .unwrap(),
+        "fees.schema.json",
+    );
+
+    let prov_v2_schema = load_v2("providers.schema.json");
+    assert_object_schema_matches_value(
+        &prov_v2_schema,
+        &serde_json::to_value(ProviderRow {
+            source_id: "pr1".into(),
+            name: "Dr. Jane".into(),
+            role: Some("dentist".into()),
+            offices: vec![],
+            terminated_on: None,
+            hidden: false,
+            fee_schedule_source_id: Some("fs1".into()),
+        })
+        .unwrap(),
+        "v2/providers.schema.json",
+    );
+
+    let pat_v2_schema = load_v2("patients.schema.json");
+    assert_object_schema_matches_value(
+        &pat_v2_schema,
+        &serde_json::to_value(PatientRow {
+            source_id: "pat1".into(),
+            first_name: "Ada".into(),
+            last_name: "Lovelace".into(),
+            preferred_name: None,
+            birth_date: None,
+            sex: None,
+            language: None,
+            home_office_source_id: "o1".into(),
+            provider_of_record_source_id: None,
+            chart_number: None,
+            fee_schedule_override_source_id: Some("fs1".into()),
+            additional_external_ids: vec![],
+        })
+        .unwrap(),
+        "v2/patients.schema.json",
+    );
+
     let carrier_schema = load_v2("insurance_carriers.schema.json");
     assert_object_schema_matches_value(
         &carrier_schema,
@@ -1895,15 +2022,35 @@ fn v2_json_schemas_match_rust_bundle_types_and_reject_unknown_properties() {
             is_medicaid: false,
             plan_kind: "ppo".into(),
             monthly_capitation_cents: None,
+            fee_schedule_source_id: Some("fs1".into()),
+            allowed_fee_schedule_source_id: Some("fs2".into()),
             frequency_limits: vec![PlanFrequencyLimitRow {
                 category: "prophy".into(),
                 max_count: 2,
                 window_months: 12,
                 same_tooth: false,
             }],
+            category_coinsurance: vec![PlanCategoryCoinsuranceRow {
+                category: "preventive".into(),
+                coinsurance_percent: 100,
+                deductible_applies: false,
+            }],
         })
         .unwrap(),
         "insurance_plans.schema.json",
+    );
+
+    let code_v2_schema = load_v2("procedure_codes.schema.json");
+    assert_object_schema_matches_value(
+        &code_v2_schema,
+        &serde_json::to_value(ProcedureCodeRow {
+            code: "D0150".into(),
+            chart_effect: None,
+            description: "Comprehensive exam".into(),
+            coverage_category: Some("diagnostic".into()),
+        })
+        .unwrap(),
+        "v2/procedure_codes.schema.json",
     );
 
     let cov_schema = load_v2("patient_coverages.schema.json");
@@ -1941,6 +2088,8 @@ fn v2_json_schemas_match_rust_bundle_types_and_reject_unknown_properties() {
             occurred_on: "2026-10-15".into(),
             debit_cents: 12500,
             credit_cents: 0,
+            kind: Some("charge".into()),
+            provider_source_id: Some("prov1".into()),
         })
         .unwrap(),
         "historical_ledger_lines.schema.json",
@@ -1953,6 +2102,7 @@ fn v2_json_schemas_match_rust_bundle_types_and_reject_unknown_properties() {
             source_id: "tp1".into(),
             patient_source_id: "p1".into(),
             label: "Active plan".into(),
+            presented_on: Some("2026-10-15".into()),
             items: vec![TreatmentPlanItemRow {
                 source_id: "tpi1".into(),
                 code: "X2000".into(),
@@ -1960,12 +2110,52 @@ fn v2_json_schemas_match_rust_bundle_types_and_reject_unknown_properties() {
                 tooth: Some("14".into()),
                 surfaces: Some("MO".into()),
                 status: "accepted".into(),
+                presented_on: Some("2026-10-15".into()),
                 material: Some("composite".into()),
                 alloy: None,
+                appointment_source_id: Some("a1".into()),
             }],
         })
         .unwrap(),
         "treatment_plans.schema.json",
+    );
+    let tp_item_val = serde_json::to_value(TreatmentPlanItemRow {
+        source_id: "tpi1".into(),
+        code: "X2000".into(),
+        phase: 1,
+        tooth: Some("14".into()),
+        surfaces: Some("MO".into()),
+        status: "accepted".into(),
+        presented_on: Some("2026-10-15".into()),
+        material: Some("composite".into()),
+        alloy: None,
+        appointment_source_id: Some("a1".into()),
+    })
+    .unwrap();
+    assert_object_schema_matches_value(
+        &tp_schema["properties"]["items"]["items"],
+        &tp_item_val,
+        "treatment_plans.items[]",
+    );
+    let proc_v2_schema = load_v2("completed_procedures.schema.json");
+    assert_object_schema_matches_value(
+        &proc_v2_schema,
+        &serde_json::to_value(CompletedProcedureRow {
+            source_id: "pr1".into(),
+            patient_source_id: "p1".into(),
+            office_source_id: "o1".into(),
+            provider_source_id: "prov1".into(),
+            code: "D2392".into(),
+            service_date: "2026-09-10".into(),
+            tooth: Some("14".into()),
+            surfaces: Some("MO".into()),
+            material: Some("composite".into()),
+            alloy: None,
+            appointment_source_id: Some("a1".into()),
+            fee_cents: Some(15000),
+        })
+        .unwrap(),
+        "v2/completed_procedures.schema.json",
     );
 
     let note_schema = load_v2("clinical_notes.schema.json");
@@ -2102,6 +2292,7 @@ fn v2_bundle_imports_carriers_plans_primary_secondary_coverages_and_reports_exce
                 home_office_source_id: "o1".into(),
                 provider_of_record_source_id: None,
                 chart_number: Some("C-100".into()),
+                fee_schedule_override_source_id: None,
                 additional_external_ids: vec![],
             },
             PatientRow {
@@ -2115,6 +2306,7 @@ fn v2_bundle_imports_carriers_plans_primary_secondary_coverages_and_reports_exce
                 home_office_source_id: "o1".into(),
                 provider_of_record_source_id: None,
                 chart_number: Some("C-101".into()),
+                fee_schedule_override_source_id: None,
                 additional_external_ids: vec![],
             },
         ],
@@ -2158,6 +2350,8 @@ fn v2_bundle_imports_carriers_plans_primary_secondary_coverages_and_reports_exce
                 is_medicaid: false,
                 plan_kind: "ppo".into(),
                 monthly_capitation_cents: None,
+                fee_schedule_source_id: None,
+                allowed_fee_schedule_source_id: None,
                 frequency_limits: vec![
                     PlanFrequencyLimitRow {
                         category: "prophy".into(),
@@ -2178,6 +2372,7 @@ fn v2_bundle_imports_carriers_plans_primary_secondary_coverages_and_reports_exce
                         same_tooth: false,
                     },
                 ],
+                category_coinsurance: vec![],
             },
             InsurancePlanRow {
                 source_id: "pl2".into(),
@@ -2194,7 +2389,10 @@ fn v2_bundle_imports_carriers_plans_primary_secondary_coverages_and_reports_exce
                 is_medicaid: false,
                 plan_kind: "dhmo".into(),
                 monthly_capitation_cents: Some(1800),
+                fee_schedule_source_id: None,
+                allowed_fee_schedule_source_id: None,
                 frequency_limits: vec![],
+                category_coinsurance: vec![],
             },
             InsurancePlanRow {
                 source_id: "pl_orphan".into(),
@@ -2211,7 +2409,10 @@ fn v2_bundle_imports_carriers_plans_primary_secondary_coverages_and_reports_exce
                 is_medicaid: false,
                 plan_kind: "ppo".into(),
                 monthly_capitation_cents: None,
+                fee_schedule_source_id: None,
+                allowed_fee_schedule_source_id: None,
                 frequency_limits: vec![],
+                category_coinsurance: vec![],
             },
         ],
     );
@@ -2441,6 +2642,7 @@ fn v2_bundle_imports_positive_ar_negative_credit_and_historical_ledger_lines_wit
                 home_office_source_id: "o1".into(),
                 provider_of_record_source_id: None,
                 chart_number: Some("L-1".into()),
+                fee_schedule_override_source_id: None,
                 additional_external_ids: vec![],
             },
             PatientRow {
@@ -2454,6 +2656,7 @@ fn v2_bundle_imports_positive_ar_negative_credit_and_historical_ledger_lines_wit
                 home_office_source_id: "o1".into(),
                 provider_of_record_source_id: None,
                 chart_number: Some("L-2".into()),
+                fee_schedule_override_source_id: None,
                 additional_external_ids: vec![],
             },
             PatientRow {
@@ -2467,6 +2670,7 @@ fn v2_bundle_imports_positive_ar_negative_credit_and_historical_ledger_lines_wit
                 home_office_source_id: "o1".into(),
                 provider_of_record_source_id: None,
                 chart_number: Some("L-3".into()),
+                fee_schedule_override_source_id: None,
                 additional_external_ids: vec![],
             },
         ],
@@ -2495,6 +2699,8 @@ fn v2_bundle_imports_positive_ar_negative_credit_and_historical_ledger_lines_wit
                 occurred_on: "2026-10-10".into(),
                 debit_cents: 30000,
                 credit_cents: 0,
+                kind: None,
+                provider_source_id: None,
             },
             HistoricalLedgerLineRow {
                 source_id: "hl_2".into(),
@@ -2502,6 +2708,8 @@ fn v2_bundle_imports_positive_ar_negative_credit_and_historical_ledger_lines_wit
                 occurred_on: "2026-10-20".into(),
                 debit_cents: 0,
                 credit_cents: 12500,
+                kind: None,
+                provider_source_id: None,
             },
             HistoricalLedgerLineRow {
                 source_id: "hl_mix_conflict".into(),
@@ -2509,6 +2717,8 @@ fn v2_bundle_imports_positive_ar_negative_credit_and_historical_ledger_lines_wit
                 occurred_on: "2026-10-15".into(),
                 debit_cents: 5000,
                 credit_cents: 0,
+                kind: None,
+                provider_source_id: None,
             },
         ],
     );
@@ -2602,11 +2812,13 @@ fn v2_bundle_imports_treatment_plans_clinical_notes_perio_exams_and_documents() 
                 code: "X2000".into(),
                 chart_effect: Some("restoration".into()),
                 description: "Synthetic restoration".into(),
+                coverage_category: None,
             },
             ProcedureCodeRow {
                 code: "X3000".into(),
                 chart_effect: Some("crown".into()),
                 description: "Synthetic crown".into(),
+                coverage_category: None,
             },
         ],
     );
@@ -2623,6 +2835,7 @@ fn v2_bundle_imports_treatment_plans_clinical_notes_perio_exams_and_documents() 
             home_office_source_id: "o1".into(),
             provider_of_record_source_id: None,
             chart_number: Some("CR-1".into()),
+            fee_schedule_override_source_id: None,
             additional_external_ids: vec![],
         }],
     );
@@ -2632,6 +2845,7 @@ fn v2_bundle_imports_treatment_plans_clinical_notes_perio_exams_and_documents() 
             source_id: "tp1".into(),
             patient_source_id: "p1".into(),
             label: "Active Plan".into(),
+            presented_on: Some("2025-11-01".into()),
             items: vec![
                 TreatmentPlanItemRow {
                     source_id: "tpi1".into(),
@@ -2640,8 +2854,10 @@ fn v2_bundle_imports_treatment_plans_clinical_notes_perio_exams_and_documents() 
                     tooth: Some("14".into()),
                     surfaces: Some("MO".into()),
                     status: "accepted".into(),
+                    presented_on: Some("2025-11-01".into()),
                     material: Some("composite".into()),
                     alloy: None,
+                    appointment_source_id: None,
                 },
                 TreatmentPlanItemRow {
                     source_id: "tpi2".into(),
@@ -2650,8 +2866,10 @@ fn v2_bundle_imports_treatment_plans_clinical_notes_perio_exams_and_documents() 
                     tooth: Some("3".into()),
                     surfaces: None,
                     status: "proposed".into(),
+                    presented_on: Some("2025-11-01".into()),
                     material: None,
                     alloy: None,
+                    appointment_source_id: None,
                 },
                 TreatmentPlanItemRow {
                     source_id: "tpi_missing_code".into(),
@@ -2660,8 +2878,10 @@ fn v2_bundle_imports_treatment_plans_clinical_notes_perio_exams_and_documents() 
                     tooth: None,
                     surfaces: None,
                     status: "proposed".into(),
+                    presented_on: Some("2025-11-01".into()),
                     material: None,
                     alloy: None,
+                    appointment_source_id: None,
                 },
             ],
         }],
@@ -2878,6 +3098,7 @@ fn v2_reconciliation_ties_out_exact_cents_and_flags_one_cent_discrepancy() {
                 home_office_source_id: "o1".into(),
                 provider_of_record_source_id: None,
                 chart_number: Some("R-1".into()),
+                fee_schedule_override_source_id: None,
                 additional_external_ids: vec![],
             },
             PatientRow {
@@ -2891,6 +3112,7 @@ fn v2_reconciliation_ties_out_exact_cents_and_flags_one_cent_discrepancy() {
                 home_office_source_id: "o1".into(),
                 provider_of_record_source_id: None,
                 chart_number: Some("R-2".into()),
+                fee_schedule_override_source_id: None,
                 additional_external_ids: vec![],
             },
         ],
@@ -3047,6 +3269,7 @@ fn v2_bundle_accepts_primary_tooth_s_and_supernumerary_designations() {
             role: Some("dentist".into()),
             hidden: false,
             terminated_on: None,
+            fee_schedule_source_id: None,
             offices: vec![ProviderOfficeMembership {
                 office_source_id: "o1".into(),
                 effective_from: "2020-01-01".into(),
@@ -3060,6 +3283,7 @@ fn v2_bundle_accepts_primary_tooth_s_and_supernumerary_designations() {
             code: "D2391".into(),
             chart_effect: Some("restoration".into()),
             description: "Resin composite - one surface, posterior".into(),
+            coverage_category: None,
         }],
     );
     builder.push_rows(
@@ -3075,6 +3299,7 @@ fn v2_bundle_accepts_primary_tooth_s_and_supernumerary_designations() {
             home_office_source_id: "o1".into(),
             provider_of_record_source_id: None,
             chart_number: Some("CH-S".into()),
+            fee_schedule_override_source_id: None,
             additional_external_ids: vec![],
         }],
     );
@@ -3092,6 +3317,8 @@ fn v2_bundle_accepts_primary_tooth_s_and_supernumerary_designations() {
                 surfaces: Some("O".into()),
                 material: Some("composite".into()),
                 alloy: None,
+                appointment_source_id: None,
+                fee_cents: None,
             },
             CompletedProcedureRow {
                 source_id: "proc_super_ss".into(),
@@ -3104,6 +3331,8 @@ fn v2_bundle_accepts_primary_tooth_s_and_supernumerary_designations() {
                 surfaces: Some("O".into()),
                 material: None,
                 alloy: None,
+                appointment_source_id: None,
+                fee_cents: None,
             },
             CompletedProcedureRow {
                 source_id: "proc_super_1s".into(),
@@ -3116,6 +3345,8 @@ fn v2_bundle_accepts_primary_tooth_s_and_supernumerary_designations() {
                 surfaces: None,
                 material: None,
                 alloy: None,
+                appointment_source_id: None,
+                fee_cents: None,
             },
             CompletedProcedureRow {
                 source_id: "proc_invalid_z".into(),
@@ -3128,6 +3359,8 @@ fn v2_bundle_accepts_primary_tooth_s_and_supernumerary_designations() {
                 surfaces: None,
                 material: None,
                 alloy: None,
+                appointment_source_id: None,
+                fee_cents: None,
             },
         ],
     );
@@ -3137,6 +3370,7 @@ fn v2_bundle_accepts_primary_tooth_s_and_supernumerary_designations() {
             source_id: "tp_s".into(),
             patient_source_id: "pat1".into(),
             label: "Primary Plan".into(),
+            presented_on: Some("2026-10-15".into()),
             items: vec![TreatmentPlanItemRow {
                 source_id: "tpi_primary_s".into(),
                 code: "D2391".into(),
@@ -3144,8 +3378,10 @@ fn v2_bundle_accepts_primary_tooth_s_and_supernumerary_designations() {
                 tooth: Some("S".into()),
                 surfaces: Some("O".into()),
                 status: "proposed".into(),
+                presented_on: Some("2026-10-15".into()),
                 material: None,
                 alloy: None,
+                appointment_source_id: None,
             }],
         }],
     );
@@ -3206,6 +3442,7 @@ fn bundle_import_normalizes_legacy_sex_codes_and_patient_audit_labels_them_clean
             home_office_source_id: "o1".to_string(),
             provider_of_record_source_id: None,
             chart_number: None,
+            fee_schedule_override_source_id: None,
             additional_external_ids: vec![],
         })
         .collect();
@@ -3335,4 +3572,1405 @@ fn bundle_import_normalizes_legacy_sex_codes_and_patient_audit_labels_them_clean
             "after label mismatch for {source_id}"
         );
     }
+}
+
+#[test]
+fn bundle_import_normalizes_working_hours_times_and_day_book_loads_cleanly() {
+    let tmp = dir("working_hours_day_book");
+    let bundle_dir = tmp.join("bundle");
+    let db_path = tmp.join("imported.sqlite");
+
+    let mut builder = BundleBuilder::minimal();
+    builder.push_rows(
+        PROVIDERS_FILE,
+        &[ProviderRow {
+            source_id: "p1".into(),
+            name: "Dr. Jane".into(),
+            role: Some("dentist".into()),
+            offices: vec![ProviderOfficeMembership {
+                office_source_id: "o1".into(),
+                effective_from: "2020-01-01".into(),
+                effective_to: None,
+            }],
+            terminated_on: None,
+            hidden: false,
+            fee_schedule_source_id: None,
+        }],
+    );
+    builder.push_rows(
+        OPERATORIES_FILE,
+        &[OperatoryRow {
+            source_id: "op1".into(),
+            office_source_id: "o1".into(),
+            name: "Op 1".into(),
+            kind: "chair".into(),
+            terminated_on: None,
+            hidden: false,
+        }],
+    );
+    builder.push_rows(
+        AVAILABILITY_RULES_FILE,
+        &[
+            AvailabilityRuleRow {
+                kind: "working_hours".into(),
+                office_source_id: "o1".into(),
+                provider_source_id: None,
+                operatory_source_id: None,
+                weekday: Some(1),
+                date: None,
+                effective_from: Some("2026-01-01".into()),
+                effective_to: None,
+                repeat_weeks: Some(1),
+                start_local: "08:00:00".into(),
+                end_local: "17:00:00".into(),
+            },
+            AvailabilityRuleRow {
+                kind: "working_hours".into(),
+                office_source_id: "o1".into(),
+                provider_source_id: Some("p1".into()),
+                operatory_source_id: None,
+                weekday: Some(1),
+                date: None,
+                effective_from: Some("2026-01-01".into()),
+                effective_to: None,
+                repeat_weeks: Some(1),
+                start_local: "08:30:45".into(),
+                end_local: "16:45:15".into(),
+            },
+            AvailabilityRuleRow {
+                kind: "working_hours".into(),
+                office_source_id: "o1".into(),
+                provider_source_id: None,
+                operatory_source_id: Some("op1".into()),
+                weekday: Some(1),
+                date: None,
+                effective_from: Some("2026-01-01".into()),
+                effective_to: None,
+                repeat_weeks: Some(1),
+                start_local: "08:00:00".into(),
+                end_local: "08:00:30".into(),
+            },
+        ],
+    );
+    builder.write_to(&bundle_dir);
+
+    let report = import_bundle(&bundle_dir, &db_path, test_clock()).unwrap();
+    assert_eq!(report.summary.count(keys::AVAILABILITY_SKIPPED), 1);
+    assert!(
+        report
+            .exceptions
+            .iter()
+            .any(|e| e.category == "availability" && e.reason.contains("minute precision")),
+        "expected sub-minute working_hours exception, got {:?}",
+        report.exceptions
+    );
+
+    let db = Db::open_prakari(&db_path, test_clock()).unwrap();
+    let stored_times: Vec<(Option<String>, String, String)> = {
+        let mut stmt = db
+            .conn()
+            .prepare("SELECT provider_id, start_time, end_time FROM availability_rule ORDER BY id")
+            .unwrap();
+        stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap()
+    };
+    assert_eq!(stored_times.len(), 2);
+    assert_eq!(stored_times[0].0, None);
+    assert_eq!(stored_times[0].1, "08:00");
+    assert_eq!(stored_times[0].2, "17:00");
+    assert!(stored_times[1].0.is_some());
+    assert_eq!(stored_times[1].1, "08:30");
+    assert_eq!(stored_times[1].2, "16:45");
+
+    let office_id: String = db
+        .conn()
+        .query_row("SELECT id FROM office LIMIT 1", [], |row| row.get(0))
+        .unwrap();
+    let viewer = "01JA000000000000000000V001";
+    crate::common::insert_user(&db, viewer, "Schedule Viewer");
+    crate::common::create_role(&db, "role-sched-view", "Sched View", &[Permission::ScheduleView]);
+    crate::common::assign_role(&db, viewer, "role-sched-view", None);
+
+    let monday = chrono::NaiveDate::from_ymd_opt(2026, 11, 2).unwrap();
+    let book = prakari::day_book::day_book(&db, &Reader { user_id: viewer }, &office_id, monday)
+        .expect("day_book should load imported availability_rule rows");
+    let open = book.open_hours.expect("Monday should have open_hours");
+    assert_eq!(
+        open.opens_local,
+        monday.and_hms_opt(8, 0, 0).unwrap()
+    );
+    assert_eq!(
+        open.closes_local,
+        monday.and_hms_opt(17, 0, 0).unwrap()
+    );
+}
+
+#[test]
+fn v2_bundle_attaches_planned_and_completed_items_to_appointments_for_day_book() {
+    let tmp = dir("appt_items_day_book");
+    let bundle_dir = tmp.join("bundle");
+    let db_path = tmp.join("imported.sqlite");
+
+    let mut builder = BundleBuilder::minimal_v2();
+    builder.push_rows(
+        PROCEDURE_CODES_FILE,
+        &[
+            ProcedureCodeRow {
+                code: "D2391".into(),
+                chart_effect: Some("restoration".into()),
+                description: "Resin-based composite - one surface, posterior".into(),
+                coverage_category: None,
+            },
+            ProcedureCodeRow {
+                code: "D1110".into(),
+                chart_effect: None,
+                description: "Prophylaxis - adult".into(),
+                coverage_category: None,
+            },
+        ],
+    );
+    builder.push_rows(
+        PROVIDERS_FILE,
+        &[ProviderRow {
+            source_id: "pr1".into(),
+            name: "Dr. Jane".into(),
+            role: Some("dentist".into()),
+            offices: vec![ProviderOfficeMembership {
+                office_source_id: "o1".into(),
+                effective_from: "2020-01-01".into(),
+                effective_to: None,
+            }],
+            terminated_on: None,
+            hidden: false,
+            fee_schedule_source_id: None,
+        }],
+    );
+    builder.push_rows(
+        OPERATORIES_FILE,
+        &[OperatoryRow {
+            source_id: "op1".into(),
+            office_source_id: "o1".into(),
+            name: "Op 1".into(),
+            kind: "chair".into(),
+            terminated_on: None,
+            hidden: false,
+        }],
+    );
+    builder.push_rows(
+        PATIENTS_FILE,
+        &[
+            PatientRow {
+                source_id: "pat1".into(),
+                first_name: "Ada".into(),
+                last_name: "Lovelace".into(),
+                preferred_name: None,
+                birth_date: Some("1985-12-10".into()),
+                sex: Some("female".into()),
+                language: Some("en".into()),
+                home_office_source_id: "o1".into(),
+                provider_of_record_source_id: Some("pr1".into()),
+                chart_number: None,
+                fee_schedule_override_source_id: None,
+                additional_external_ids: vec![],
+            },
+            PatientRow {
+                source_id: "pat2".into(),
+                first_name: "Grace".into(),
+                last_name: "Hopper".into(),
+                preferred_name: None,
+                birth_date: Some("1980-12-09".into()),
+                sex: Some("female".into()),
+                language: Some("en".into()),
+                home_office_source_id: "o1".into(),
+                provider_of_record_source_id: Some("pr1".into()),
+                chart_number: None,
+                fee_schedule_override_source_id: None,
+                additional_external_ids: vec![],
+            },
+        ],
+    );
+    builder.push_rows(
+        APPOINTMENTS_FILE,
+        &[
+            AppointmentRow {
+                source_id: "a1".into(),
+                patient_source_id: "pat1".into(),
+                office_source_id: "o1".into(),
+                operatory_source_id: Some("op1".into()),
+                appointment_type_source_id: None,
+                starts_local: "2026-11-02T09:00:00".into(),
+                duration_minutes: 60,
+                status: "scheduled".into(),
+                confirmation: "unconfirmed".into(),
+                flow: "none".into(),
+                provider_segments: vec![ProviderSegmentRow {
+                    role: "dentist".into(),
+                    provider_source_id: "pr1".into(),
+                    offset_minutes: 0,
+                    duration_minutes: 60,
+                }],
+                events: vec![AppointmentEventRow {
+                    event_type: "booked".into(),
+                    occurred_at: "2026-10-30T15:00:00Z".into(),
+                }],
+            },
+            AppointmentRow {
+                source_id: "a2".into(),
+                patient_source_id: "pat2".into(),
+                office_source_id: "o1".into(),
+                operatory_source_id: Some("op1".into()),
+                appointment_type_source_id: None,
+                starts_local: "2026-10-15T10:00:00".into(),
+                duration_minutes: 60,
+                status: "completed".into(),
+                confirmation: "confirmed".into(),
+                flow: "checked out".into(),
+                provider_segments: vec![ProviderSegmentRow {
+                    role: "dentist".into(),
+                    provider_source_id: "pr1".into(),
+                    offset_minutes: 0,
+                    duration_minutes: 60,
+                }],
+                events: vec![
+                    AppointmentEventRow {
+                        event_type: "booked".into(),
+                        occurred_at: "2026-10-10T15:00:00Z".into(),
+                    },
+                    AppointmentEventRow {
+                        event_type: "confirmed".into(),
+                        occurred_at: "2026-10-14T15:00:00Z".into(),
+                    },
+                    AppointmentEventRow {
+                        event_type: "arrived".into(),
+                        occurred_at: "2026-10-15T15:55:00Z".into(),
+                    },
+                    AppointmentEventRow {
+                        event_type: "seated".into(),
+                        occurred_at: "2026-10-15T16:00:00Z".into(),
+                    },
+                    AppointmentEventRow {
+                        event_type: "checked out".into(),
+                        occurred_at: "2026-10-15T17:00:00Z".into(),
+                    },
+                ],
+            },
+        ],
+    );
+    builder.push_rows(
+        COMPLETED_PROCEDURES_FILE,
+        &[
+            CompletedProcedureRow {
+                source_id: "proc_ok".into(),
+                patient_source_id: "pat2".into(),
+                office_source_id: "o1".into(),
+                provider_source_id: "pr1".into(),
+                code: "D1110".into(),
+                service_date: "2026-10-15".into(),
+                tooth: None,
+                surfaces: None,
+                material: None,
+                alloy: None,
+                appointment_source_id: Some("a2".into()),
+                fee_cents: None,
+            },
+            CompletedProcedureRow {
+                source_id: "proc_other_patient".into(),
+                patient_source_id: "pat2".into(),
+                office_source_id: "o1".into(),
+                provider_source_id: "pr1".into(),
+                code: "D1110".into(),
+                service_date: "2026-10-15".into(),
+                tooth: None,
+                surfaces: None,
+                material: None,
+                alloy: None,
+                appointment_source_id: Some("a1".into()),
+                fee_cents: None,
+            },
+        ],
+    );
+    builder.push_rows(
+        TREATMENT_PLANS_FILE,
+        &[TreatmentPlanRow {
+            source_id: "tp1".into(),
+            patient_source_id: "pat1".into(),
+            label: "Restorative Plan".into(),
+            presented_on: Some("2026-10-15".into()),
+            items: vec![
+                TreatmentPlanItemRow {
+                    source_id: "tpi1".into(),
+                    code: "D2391".into(),
+                    phase: 1,
+                    tooth: Some("14".into()),
+                    surfaces: Some("O".into()),
+                    status: "proposed".into(),
+                    presented_on: Some("2026-10-15".into()),
+                    material: None,
+                    alloy: None,
+                    appointment_source_id: Some("a1".into()),
+                },
+                TreatmentPlanItemRow {
+                    source_id: "tpi_missing_appt".into(),
+                    code: "D1110".into(),
+                    phase: 1,
+                    tooth: None,
+                    surfaces: None,
+                    status: "proposed".into(),
+                    presented_on: Some("2026-10-15".into()),
+                    material: None,
+                    alloy: None,
+                    appointment_source_id: Some("missing_appt".into()),
+                },
+            ],
+        }],
+    );
+    builder.write_to(&bundle_dir);
+
+    let report = import_bundle(&bundle_dir, &db_path, test_clock()).unwrap();
+    assert_eq!(report.summary.count(keys::APPOINTMENT_ITEMS), 2);
+    assert!(
+        report
+            .exceptions
+            .iter()
+            .any(|e| e.source_id == "proc_other_patient" && e.reason.contains("another patient")),
+        "expected cross-patient warning, got {:?}",
+        report.exceptions
+    );
+    assert!(
+        report
+            .exceptions
+            .iter()
+            .any(|e| e.source_id == "tpi_missing_appt" && e.reason.contains("unmapped appointment_source_id")),
+        "expected unmapped appointment warning, got {:?}",
+        report.exceptions
+    );
+
+    let db = Db::open_prakari(&db_path, test_clock()).unwrap();
+    let office_id: String = db
+        .conn()
+        .query_row("SELECT id FROM office LIMIT 1", [], |row| row.get(0))
+        .unwrap();
+    let viewer = "01JA000000000000000000V002";
+    crate::common::insert_user(&db, viewer, "Schedule Viewer");
+    crate::common::create_role(
+        &db,
+        "role-sched-view-items",
+        "Sched View Items",
+        &[Permission::ScheduleView, Permission::PatientView],
+    );
+    crate::common::assign_role(&db, viewer, "role-sched-view-items", None);
+
+    let scheduled_day = chrono::NaiveDate::from_ymd_opt(2026, 11, 2).unwrap();
+    let scheduled_book =
+        prakari::day_book::day_book(&db, &Reader { user_id: viewer }, &office_id, scheduled_day)
+            .unwrap();
+    assert_eq!(scheduled_book.appointments.len(), 1);
+    assert_eq!(scheduled_book.appointments[0].items.len(), 1);
+    assert_eq!(scheduled_book.appointments[0].items[0].code, "D2391");
+    assert_eq!(
+        scheduled_book.appointments[0].items[0].target.as_deref(),
+        Some("14")
+    );
+
+    let completed_day = chrono::NaiveDate::from_ymd_opt(2026, 10, 15).unwrap();
+    let completed_book =
+        prakari::day_book::day_book(&db, &Reader { user_id: viewer }, &office_id, completed_day)
+            .unwrap();
+    assert_eq!(completed_book.appointments.len(), 1);
+    assert_eq!(completed_book.appointments[0].items.len(), 1);
+    assert_eq!(completed_book.appointments[0].items[0].code, "D1110");
+}
+
+#[test]
+fn v2_bundle_imports_fee_schedules_fees_and_populates_day_book_fees() {
+    let tmp = dir("v2_fee_schedules_and_fees");
+    let bundle_dir = tmp.join("bundle");
+    let db_path = tmp.join("prakari.sqlite");
+
+    let mut v1_bad = BundleBuilder::minimal();
+    v1_bad.practice.default_fee_schedule_source_id = Some("fs1".into());
+    let v1_dir = tmp.join("v1_bad");
+    let v1_db = tmp.join("v1_bad.sqlite");
+    v1_bad.write_to(&v1_dir);
+    let err = import_bundle(&v1_dir, &v1_db, test_clock()).unwrap_err();
+    assert!(
+        err.to_string().contains("format_version 2"),
+        "expected v2 rejection on v1 practice default_fee_schedule_source_id, got: {err}"
+    );
+
+    let mut builder = BundleBuilder::minimal_v2();
+    builder.practice.default_fee_schedule_source_id = Some("fs_office".into());
+    builder.practice.offices[0].default_fee_schedule_source_id = Some("fs_office".into());
+    builder.push_rows(
+        PROCEDURE_CODES_FILE,
+        &[ProcedureCodeRow {
+            code: "D2391".into(),
+            chart_effect: Some("restoration".into()),
+            description: "Resin 1s posterior".into(),
+            coverage_category: None,
+        }],
+    );
+    builder.push_rows(
+        FEE_SCHEDULES_FILE,
+        &[
+            FeeScheduleRow {
+                source_id: "fs_office".into(),
+                name: "Office Fees".into(),
+                hidden: false,
+            },
+            FeeScheduleRow {
+                source_id: "fs_allowed".into(),
+                name: "Allowed PPO".into(),
+                hidden: false,
+            },
+        ],
+    );
+    builder.push_rows(
+        PROVIDERS_FILE,
+        &[ProviderRow {
+            source_id: "pr1".into(),
+            name: "Dr. Jane".into(),
+            role: Some("dentist".into()),
+            offices: vec![ProviderOfficeMembership {
+                office_source_id: "o1".into(),
+                effective_from: "2020-01-01".into(),
+                effective_to: None,
+            }],
+            terminated_on: None,
+            hidden: false,
+            fee_schedule_source_id: Some("fs_office".into()),
+        }],
+    );
+    builder.push_rows(
+        OPERATORIES_FILE,
+        &[OperatoryRow {
+            source_id: "op1".into(),
+            office_source_id: "o1".into(),
+            name: "Op 1".into(),
+            kind: "chair".into(),
+            terminated_on: None,
+            hidden: false,
+        }],
+    );
+    builder.push_rows(
+        FEES_FILE,
+        &[
+            FeeRow {
+                fee_schedule_source_id: "fs_office".into(),
+                code: "D2391".into(),
+                office_source_id: None,
+                provider_source_id: None,
+                effective_from: "1900-01-01".into(),
+                amount_cents: Some(19500),
+            },
+            FeeRow {
+                fee_schedule_source_id: "fs_allowed".into(),
+                code: "D2391".into(),
+                office_source_id: Some("o1".into()),
+                provider_source_id: Some("pr1".into()),
+                effective_from: "1900-01-01".into(),
+                amount_cents: Some(15000),
+            },
+        ],
+    );
+    builder.push_rows(
+        PATIENTS_FILE,
+        &[PatientRow {
+            source_id: "pat1".into(),
+            first_name: "Ada".into(),
+            last_name: "Lovelace".into(),
+            preferred_name: None,
+            birth_date: Some("1985-12-10".into()),
+            sex: Some("female".into()),
+            language: Some("en".into()),
+            home_office_source_id: "o1".into(),
+            provider_of_record_source_id: Some("pr1".into()),
+            chart_number: None,
+            fee_schedule_override_source_id: Some("fs_office".into()),
+            additional_external_ids: vec![],
+        }],
+    );
+    builder.push_rows(
+        INSURANCE_CARRIERS_FILE,
+        &[InsuranceCarrierRow {
+            source_id: "car1".into(),
+            name: "Acme Carrier".into(),
+        }],
+    );
+    builder.push_rows(
+        INSURANCE_PLANS_FILE,
+        &[InsurancePlanRow {
+            source_id: "pl1".into(),
+            carrier_source_id: "car1".into(),
+            name: "Acme PPO".into(),
+            deductible_kind: "amount".into(),
+            deductible_cents: Some(5000),
+            coinsurance_kind: "percent".into(),
+            coinsurance_percent: Some(80),
+            annual_max_kind: "amount".into(),
+            annual_max_cents: Some(150000),
+            family_annual_max_cents: None,
+            benefit_year_start_month: 1,
+            is_medicaid: false,
+            plan_kind: "ppo".into(),
+            monthly_capitation_cents: None,
+            fee_schedule_source_id: None,
+            allowed_fee_schedule_source_id: Some("fs_allowed".into()),
+            frequency_limits: vec![],
+            category_coinsurance: vec![],
+        }],
+    );
+    builder.push_rows(
+        APPOINTMENTS_FILE,
+        &[AppointmentRow {
+            source_id: "a1".into(),
+            patient_source_id: "pat1".into(),
+            office_source_id: "o1".into(),
+            operatory_source_id: Some("op1".into()),
+            appointment_type_source_id: None,
+            starts_local: "2026-11-02T09:00:00".into(),
+            duration_minutes: 60,
+            status: "scheduled".into(),
+            confirmation: "unconfirmed".into(),
+            flow: "none".into(),
+            provider_segments: vec![ProviderSegmentRow {
+                role: "dentist".into(),
+                provider_source_id: "pr1".into(),
+                offset_minutes: 0,
+                duration_minutes: 60,
+            }],
+            events: vec![AppointmentEventRow {
+                event_type: "booked".into(),
+                occurred_at: "2026-10-30T15:00:00Z".into(),
+            }],
+        }],
+    );
+    builder.push_rows(
+        TREATMENT_PLANS_FILE,
+        &[TreatmentPlanRow {
+            source_id: "tp1".into(),
+            patient_source_id: "pat1".into(),
+            label: "Active".into(),
+            presented_on: Some("2026-10-30".into()),
+            items: vec![TreatmentPlanItemRow {
+                source_id: "tpi1".into(),
+                code: "D2391".into(),
+                phase: 1,
+                tooth: Some("14".into()),
+                surfaces: Some("O".into()),
+                status: "proposed".into(),
+                presented_on: Some("2026-10-30".into()),
+                material: None,
+                alloy: None,
+                appointment_source_id: Some("a1".into()),
+            }],
+        }],
+    );
+    builder.write_to(&bundle_dir);
+
+    let report = import_bundle(&bundle_dir, &db_path, test_clock()).unwrap();
+    assert_eq!(report.summary.count(keys::FEE_SCHEDULES), 2);
+    assert_eq!(report.summary.count(keys::FEES), 2);
+    assert_eq!(report.summary.count(keys::FEES_SKIPPED), 0);
+
+    let db = Db::open_prakari(&db_path, test_clock()).unwrap();
+    let practice_default: Option<String> = db
+        .conn()
+        .query_row("SELECT default_fee_schedule_id FROM practice LIMIT 1", [], |r| r.get(0))
+        .unwrap();
+    let office_default: Option<String> = db
+        .conn()
+        .query_row("SELECT default_fee_schedule_id FROM office LIMIT 1", [], |r| r.get(0))
+        .unwrap();
+    let provider_sched: Option<String> = db
+        .conn()
+        .query_row("SELECT fee_schedule_id FROM provider LIMIT 1", [], |r| r.get(0))
+        .unwrap();
+    let chart_override: Option<String> = db
+        .conn()
+        .query_row("SELECT fee_schedule_override_id FROM chart LIMIT 1", [], |r| r.get(0))
+        .unwrap();
+    let plan_allowed: Option<String> = db
+        .conn()
+        .query_row("SELECT allowed_fee_schedule_id FROM insurance_plan LIMIT 1", [], |r| r.get(0))
+        .unwrap();
+    assert!(practice_default.is_some());
+    assert_eq!(office_default, practice_default);
+    assert_eq!(provider_sched, practice_default);
+    assert_eq!(chart_override, practice_default);
+    assert!(plan_allowed.is_some());
+    assert_ne!(plan_allowed, practice_default);
+
+    let office_id: String = db
+        .conn()
+        .query_row("SELECT id FROM office LIMIT 1", [], |row| row.get(0))
+        .unwrap();
+    let viewer = "01JA000000000000000000V003";
+    crate::common::insert_user(&db, viewer, "Schedule Viewer Fees");
+    crate::common::create_role(
+        &db,
+        "role-sched-view-fees",
+        "Sched View Fees",
+        &[Permission::ScheduleView, Permission::PatientView],
+    );
+    crate::common::assign_role(&db, viewer, "role-sched-view-fees", None);
+    let day = chrono::NaiveDate::from_ymd_opt(2026, 11, 2).unwrap();
+    let book = prakari::day_book::day_book(&db, &Reader { user_id: viewer }, &office_id, day).unwrap();
+    assert_eq!(book.appointments[0].items[0].fee_cents, Some(19500));
+    assert_eq!(book.appointments[0].items[0].patient_cents, Some(19500));
+    assert_eq!(
+        book.appointments[0].items[0]
+            .estimate_basis
+            .as_ref()
+            .map(|b| b.kind()),
+        Some("self_pay")
+    );
+}
+
+#[test]
+fn v2_bundle_imports_category_coinsurance_and_completed_procedure_fees() {
+    let tmp = dir("v2_category_coinsurance");
+    let bundle_dir = tmp.join("bundle");
+    let db_path = tmp.join("prakari.sqlite");
+
+    let mut builder = BundleBuilder::minimal_v2();
+    builder.practice.default_fee_schedule_source_id = Some("fs_office".into());
+    builder.push_rows(
+        PROCEDURE_CODES_FILE,
+        &[
+            ProcedureCodeRow {
+                code: "T1356".into(),
+                chart_effect: None,
+                description: "Exam".into(),
+                coverage_category: Some("preventive".into()),
+            },
+            ProcedureCodeRow {
+                code: "T3541".into(),
+                chart_effect: Some("restoration".into()),
+                description: "Prophy".into(),
+                coverage_category: Some("restorative".into()),
+            },
+        ],
+    );
+    builder.push_rows(
+        FEE_SCHEDULES_FILE,
+        &[FeeScheduleRow {
+            source_id: "fs_office".into(),
+            name: "Office Fees".into(),
+            hidden: false,
+        }],
+    );
+    builder.push_rows(
+        FEES_FILE,
+        &[
+            FeeRow {
+                fee_schedule_source_id: "fs_office".into(),
+                code: "T1356".into(),
+                office_source_id: None,
+                provider_source_id: None,
+                effective_from: "1900-01-01".into(),
+                amount_cents: Some(6000),
+            },
+            FeeRow {
+                fee_schedule_source_id: "fs_office".into(),
+                code: "T3541".into(),
+                office_source_id: None,
+                provider_source_id: None,
+                effective_from: "1900-01-01".into(),
+                amount_cents: Some(7000),
+            },
+        ],
+    );
+    builder.push_rows(
+        PROVIDERS_FILE,
+        &[ProviderRow {
+            source_id: "pr1".into(),
+            name: "Dr. Jane".into(),
+            role: Some("dentist".into()),
+            offices: vec![ProviderOfficeMembership {
+                office_source_id: "o1".into(),
+                effective_from: "2020-01-01".into(),
+                effective_to: None,
+            }],
+            terminated_on: None,
+            hidden: false,
+            fee_schedule_source_id: Some("fs_office".into()),
+        }],
+    );
+    builder.push_rows(
+        OPERATORIES_FILE,
+        &[OperatoryRow {
+            source_id: "op1".into(),
+            office_source_id: "o1".into(),
+            name: "Op 1".into(),
+            kind: "chair".into(),
+            terminated_on: None,
+            hidden: false,
+        }],
+    );
+    builder.push_rows(
+        PATIENTS_FILE,
+        &[PatientRow {
+            source_id: "pat1".into(),
+            first_name: "John".into(),
+            last_name: "Smith".into(),
+            preferred_name: None,
+            birth_date: Some("1979-06-23".into()),
+            sex: Some("male".into()),
+            language: Some("en".into()),
+            home_office_source_id: "o1".into(),
+            provider_of_record_source_id: Some("pr1".into()),
+            chart_number: None,
+            fee_schedule_override_source_id: None,
+            additional_external_ids: vec![],
+        }],
+    );
+    builder.push_rows(
+        INSURANCE_CARRIERS_FILE,
+        &[InsuranceCarrierRow {
+            source_id: "car1".into(),
+            name: "REI".into(),
+        }],
+    );
+    builder.push_rows(
+        INSURANCE_PLANS_FILE,
+        &[InsurancePlanRow {
+            source_id: "pl1".into(),
+            carrier_source_id: "car1".into(),
+            name: "REI".into(),
+            deductible_kind: "amount".into(),
+            deductible_cents: Some(0),
+            coinsurance_kind: "unknown".into(),
+            coinsurance_percent: None,
+            annual_max_kind: "unlimited".into(),
+            annual_max_cents: None,
+            family_annual_max_cents: None,
+            benefit_year_start_month: 1,
+            is_medicaid: false,
+            plan_kind: "ppo".into(),
+            monthly_capitation_cents: None,
+            fee_schedule_source_id: None,
+            allowed_fee_schedule_source_id: None,
+            frequency_limits: vec![],
+            category_coinsurance: vec![
+                PlanCategoryCoinsuranceRow {
+                    category: "preventive".into(),
+                    coinsurance_percent: 100,
+                    deductible_applies: false,
+                },
+                PlanCategoryCoinsuranceRow {
+                    category: "restorative".into(),
+                    coinsurance_percent: 80,
+                    deductible_applies: true,
+                },
+            ],
+        }],
+    );
+    builder.push_rows(
+        PATIENT_COVERAGES_FILE,
+        &[PatientCoverageRow {
+            source_id: "cov1".into(),
+            patient_source_id: "pat1".into(),
+            insurance_plan_source_id: "pl1".into(),
+            subscriber_patient_source_id: "pat1".into(),
+            subscriber_relationship: "self".into(),
+            member_id: Some("M1".into()),
+            group_number: None,
+            ordinal: "primary".into(),
+            effective_from: "1900-01-01".into(),
+            effective_to: None,
+            accumulator_adjustments: vec![],
+        }],
+    );
+    builder.push_rows(
+        APPOINTMENTS_FILE,
+        &[AppointmentRow {
+            source_id: "a1".into(),
+            patient_source_id: "pat1".into(),
+            office_source_id: "o1".into(),
+            operatory_source_id: Some("op1".into()),
+            appointment_type_source_id: None,
+            starts_local: "2025-12-13T09:00:00".into(),
+            duration_minutes: 60,
+            status: "completed".into(),
+            confirmation: "confirmed".into(),
+            flow: "checked out".into(),
+            provider_segments: vec![ProviderSegmentRow {
+                role: "dentist".into(),
+                provider_source_id: "pr1".into(),
+                offset_minutes: 0,
+                duration_minutes: 60,
+            }],
+            events: vec![
+                AppointmentEventRow {
+                    event_type: "booked".into(),
+                    occurred_at: "2025-12-10T15:00:00Z".into(),
+                },
+                AppointmentEventRow {
+                    event_type: "confirmed".into(),
+                    occurred_at: "2025-12-12T15:00:00Z".into(),
+                },
+                AppointmentEventRow {
+                    event_type: "arrived".into(),
+                    occurred_at: "2025-12-13T15:55:00Z".into(),
+                },
+                AppointmentEventRow {
+                    event_type: "seated".into(),
+                    occurred_at: "2025-12-13T16:00:00Z".into(),
+                },
+                AppointmentEventRow {
+                    event_type: "checked out".into(),
+                    occurred_at: "2025-12-13T17:00:00Z".into(),
+                },
+            ],
+        }],
+    );
+    builder.push_rows(
+        COMPLETED_PROCEDURES_FILE,
+        &[
+            CompletedProcedureRow {
+                source_id: "cp1".into(),
+                patient_source_id: "pat1".into(),
+                office_source_id: "o1".into(),
+                provider_source_id: "pr1".into(),
+                code: "T1356".into(),
+                service_date: "2025-12-13".into(),
+                tooth: None,
+                surfaces: None,
+                material: None,
+                alloy: None,
+                appointment_source_id: Some("a1".into()),
+                fee_cents: Some(6000),
+            },
+            CompletedProcedureRow {
+                source_id: "cp2".into(),
+                patient_source_id: "pat1".into(),
+                office_source_id: "o1".into(),
+                provider_source_id: "pr1".into(),
+                code: "T3541".into(),
+                service_date: "2025-12-13".into(),
+                tooth: None,
+                surfaces: None,
+                material: None,
+                alloy: None,
+                appointment_source_id: Some("a1".into()),
+                fee_cents: Some(7000),
+            },
+        ],
+    );
+    builder.write_to(&bundle_dir);
+
+    let report = import_bundle(&bundle_dir, &db_path, test_clock()).unwrap();
+    assert_eq!(report.summary.count(keys::INSURANCE_PLAN_CATEGORY_COINSURANCE), 2);
+    assert_eq!(
+        report.summary.count(keys::APPOINTMENTS),
+        1,
+        "exceptions: {:?}",
+        report.exceptions
+    );
+    assert_eq!(
+        report.summary.count(keys::APPOINTMENT_ITEMS),
+        2,
+        "exceptions: {:?}",
+        report.exceptions
+    );
+
+    let db = Db::open_prakari(&db_path, test_clock()).unwrap();
+    let office_id: String = db
+        .conn()
+        .query_row("SELECT id FROM office LIMIT 1", [], |row| row.get(0))
+        .unwrap();
+    let viewer = "01JA000000000000000000V004";
+    crate::common::insert_user(&db, viewer, "Schedule Viewer Cat");
+    crate::common::create_role(
+        &db,
+        "role-sched-view-cat",
+        "Sched View Cat",
+        &[Permission::ScheduleView, Permission::PatientView],
+    );
+    crate::common::assign_role(&db, viewer, "role-sched-view-cat", None);
+    let day = chrono::NaiveDate::from_ymd_opt(2025, 12, 13).unwrap();
+    let book = prakari::day_book::day_book(&db, &Reader { user_id: viewer }, &office_id, day).unwrap();
+    assert_eq!(book.appointments[0].items[0].fee_cents, Some(6000));
+    assert_eq!(book.appointments[0].items[0].patient_cents, Some(0));
+    assert_eq!(book.appointments[0].items[1].fee_cents, Some(7000));
+    assert_eq!(book.appointments[0].items[1].patient_cents, Some(1400));
+    assert_eq!(
+        book.appointments[0].items[0]
+            .estimate_basis
+            .as_ref()
+            .map(|b| b.kind()),
+        Some("estimate")
+    );
+}
+
+#[test]
+fn bundle_import_preserves_historical_dates_and_reports_date_fallbacks() {
+    let temp = dir("historical_dates_and_fallbacks");
+    let bundle_dir = temp.join("bundle");
+    let db_path = temp.join("prakari.sqlite");
+
+    let mut builder = BundleBuilder::minimal_v2();
+    builder.push_rows(
+        PROVIDERS_FILE,
+        &[ProviderRow {
+            source_id: "pr1".into(),
+            name: "Dr. Jane".into(),
+            role: Some("dentist".into()),
+            offices: vec![ProviderOfficeMembership {
+                office_source_id: "o1".into(),
+                effective_from: "2020-01-01".into(),
+                effective_to: None,
+            }],
+            terminated_on: None,
+            hidden: false,
+            fee_schedule_source_id: None,
+        }],
+    );
+    builder.push_rows(
+        PATIENTS_FILE,
+        &[PatientRow {
+            source_id: "pat1".into(),
+            first_name: "Pat".into(),
+            last_name: "History".into(),
+            preferred_name: None,
+            birth_date: Some("1980-01-01".into()),
+            sex: None,
+            language: None,
+            home_office_source_id: "o1".into(),
+            provider_of_record_source_id: Some("pr1".into()),
+            chart_number: None,
+            fee_schedule_override_source_id: None,
+            additional_external_ids: vec![],
+        }],
+    );
+    builder.push_rows(
+        PROCEDURE_CODES_FILE,
+        &[ProcedureCodeRow {
+            code: "D2391".into(),
+            description: "Resin 1S".into(),
+            chart_effect: Some("restoration".into()),
+            coverage_category: Some("restorative".into()),
+        }],
+    );
+    builder.push_rows(
+        COMPLETED_PROCEDURES_FILE,
+        &[CompletedProcedureRow {
+            source_id: "proc_hist".into(),
+            patient_source_id: "pat1".into(),
+            office_source_id: "o1".into(),
+            provider_source_id: "pr1".into(),
+            code: "D2391".into(),
+            service_date: "2022-07-19".into(),
+            tooth: Some("14".into()),
+            surfaces: Some("O".into()),
+            material: None,
+            alloy: None,
+            appointment_source_id: None,
+            fee_cents: None,
+        }],
+    );
+    builder.push_rows(
+        TREATMENT_PLANS_FILE,
+        &[
+            TreatmentPlanRow {
+                source_id: "tp_hist".into(),
+                patient_source_id: "pat1".into(),
+                label: "Historical Plan".into(),
+                presented_on: Some("2023-05-10".into()),
+                items: vec![TreatmentPlanItemRow {
+                    source_id: "tpi_hist".into(),
+                    code: "D2391".into(),
+                    phase: 1,
+                    tooth: Some("14".into()),
+                    surfaces: Some("O".into()),
+                    status: "accepted".into(),
+                    presented_on: Some("2023-03-14".into()),
+                    material: None,
+                    alloy: None,
+                    appointment_source_id: None,
+                }],
+            },
+            TreatmentPlanRow {
+                source_id: "tp_fallback".into(),
+                patient_source_id: "pat1".into(),
+                label: "Undated Plan".into(),
+                presented_on: None,
+                items: vec![TreatmentPlanItemRow {
+                    source_id: "tpi_fallback".into(),
+                    code: "D2391".into(),
+                    phase: 1,
+                    tooth: Some("19".into()),
+                    surfaces: Some("O".into()),
+                    status: "proposed".into(),
+                    presented_on: None,
+                    material: None,
+                    alloy: None,
+                    appointment_source_id: None,
+                }],
+            },
+        ],
+    );
+    builder.push_rows(
+        CLINICAL_NOTES_FILE,
+        &[ClinicalNoteRow {
+            source_id: "note_undated".into(),
+            patient_source_id: "pat1".into(),
+            authored_at: None,
+            author_name: None,
+            kind: "progress".into(),
+            body: "No date in legacy system.".into(),
+            signed: true,
+        }],
+    );
+    builder.push_rows(
+        PERIO_EXAMS_FILE,
+        &[PerioExamRow {
+            source_id: "pe_hist".into(),
+            patient_source_id: "pat1".into(),
+            exam_on: "2021-09-08".into(),
+            finished: true,
+            readings: vec![PerioReadingRow {
+                tooth: 14,
+                site: "B".into(),
+                depth_mm: Some(3),
+                recession_mm: None,
+                bleeding: None,
+                suppuration: None,
+                mobility: None,
+                furcation: None,
+                mgj_mm: None,
+            }],
+        }],
+    );
+    builder.push_rows(
+        DOCUMENTS_FILE,
+        &[DocumentRow {
+            source_id: "doc_hist".into(),
+            patient_source_id: "pat1".into(),
+            kind: "radiograph".into(),
+            media_type: "image/jpeg".into(),
+            relative_path: "pat1/hist.jpg".into(),
+            checksum: sha256_hex(b"hist"),
+            acquired_on: Some("2020-02-11".into()),
+            provider_source_id: None,
+            procedure_source_id: None,
+            teeth: vec![],
+            legacy_reference: None,
+        }],
+    );
+    builder.write_to(&bundle_dir);
+
+    let report = import_bundle(&bundle_dir, &db_path, test_clock()).unwrap();
+    // Expect 4 fallback events: tp_fallback plan, tpi_fallback item, note_undated, plus hidden/none if any (here 3).
+    assert_eq!(report.summary.count(keys::DATE_FALLBACKS), 3);
+    assert!(report.exceptions.iter().any(|e| {
+        e.category == "date_fallback" && e.source_id == "tp_fallback"
+    }));
+    assert!(report.exceptions.iter().any(|e| {
+        e.category == "date_fallback" && e.source_id == "tpi_fallback"
+    }));
+    assert!(report.exceptions.iter().any(|e| {
+        e.category == "date_fallback" && e.source_id == "note_undated"
+    }));
+
+    let db = Db::open_prakari(&db_path, test_clock()).unwrap();
+    let recorded_at = |stream_type: &str, event_type: &str, min_prefix: &str| -> Vec<String> {
+        let mut stmt = db
+            .conn()
+            .prepare(
+                "SELECT recorded_at FROM chart_event \
+                 WHERE stream_type = ?1 AND type = ?2 AND recorded_at LIKE ?3 \
+                 ORDER BY position",
+            )
+            .unwrap();
+        stmt.query_map(rusqlite::params![stream_type, event_type, min_prefix], |r| {
+            r.get(0)
+        })
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap()
+    };
+    assert_eq!(recorded_at("procedure", "completed", "2022-07-19%").len(), 1);
+    assert_eq!(
+        recorded_at("treatment_plan", "version_created", "2023-05-10%").len(),
+        1
+    );
+    assert_eq!(
+        recorded_at("treatment_plan", "item_added", "2023-03-14%").len(),
+        1
+    );
+    assert_eq!(
+        recorded_at("treatment_plan", "item_accepted", "2023-03-14%").len(),
+        1
+    );
+    assert_eq!(recorded_at("perio_exam", "recorded", "2021-09-08%").len(), 1);
+    assert_eq!(recorded_at("document", "registered", "2020-02-11%").len(), 1);
+}
+
+#[test]
+fn v2_bundle_classified_historical_ledger_lines_populate_scorecard_trends_and_preserve_equity() {
+    let temp = dir("v2_classified_ledger_analytics");
+    let bundle_dir = temp.join("bundle");
+    let db_path = temp.join("office.sqlite");
+
+    let mut builder = BundleBuilder::minimal_v2();
+    builder.cutoff_on = Some("2026-10-31".into());
+    builder.push_rows(
+        PROVIDERS_FILE,
+        &[
+            ProviderRow {
+                source_id: "prov_dds".into(),
+                name: "Dr. Dentist".into(),
+                role: Some("dentist".into()),
+                offices: vec![ProviderOfficeMembership {
+                    office_source_id: "o1".into(),
+                    effective_from: "2020-01-01".into(),
+                    effective_to: None,
+                }],
+                terminated_on: None,
+                hidden: false,
+                fee_schedule_source_id: None,
+            },
+            ProviderRow {
+                source_id: "prov_hyg".into(),
+                name: "Hygienist".into(),
+                role: Some("hygienist".into()),
+                offices: vec![ProviderOfficeMembership {
+                    office_source_id: "o1".into(),
+                    effective_from: "2020-01-01".into(),
+                    effective_to: None,
+                }],
+                terminated_on: None,
+                hidden: false,
+                fee_schedule_source_id: None,
+            },
+        ],
+    );
+    builder.push_rows(
+        PATIENTS_FILE,
+        &[PatientRow {
+            source_id: "p1".into(),
+            first_name: "Maya".into(),
+            last_name: "Patel".into(),
+            preferred_name: None,
+            birth_date: Some("1985-04-12".into()),
+            sex: Some("F".into()),
+            language: Some("en".into()),
+            home_office_source_id: "o1".into(),
+            provider_of_record_source_id: Some("prov_dds".into()),
+            chart_number: Some("H-1".into()),
+            fee_schedule_override_source_id: None,
+            additional_external_ids: vec![],
+        }],
+    );
+    builder.push_rows(
+        HISTORICAL_LEDGER_LINES_FILE,
+        &[
+            HistoricalLedgerLineRow {
+                source_id: "chg_dds".into(),
+                patient_source_id: "p1".into(),
+                occurred_on: "2026-10-05".into(),
+                debit_cents: 100_000,
+                credit_cents: 0,
+                kind: Some("charge".into()),
+                provider_source_id: Some("prov_dds".into()),
+            },
+            HistoricalLedgerLineRow {
+                source_id: "chg_hyg".into(),
+                patient_source_id: "p1".into(),
+                occurred_on: "2026-10-06".into(),
+                debit_cents: 25_000,
+                credit_cents: 0,
+                kind: Some("charge".into()),
+                provider_source_id: Some("prov_hyg".into()),
+            },
+            HistoricalLedgerLineRow {
+                source_id: "wo_1".into(),
+                patient_source_id: "p1".into(),
+                occurred_on: "2026-10-10".into(),
+                debit_cents: 0,
+                credit_cents: 10_000,
+                kind: Some("contractual_write_off".into()),
+                provider_source_id: Some("prov_dds".into()),
+            },
+            HistoricalLedgerLineRow {
+                source_id: "adj_credit".into(),
+                patient_source_id: "p1".into(),
+                occurred_on: "2026-10-11".into(),
+                debit_cents: 0,
+                credit_cents: 5_000,
+                kind: Some("adjustment".into()),
+                provider_source_id: Some("prov_dds".into()),
+            },
+            HistoricalLedgerLineRow {
+                source_id: "adj_debit".into(),
+                patient_source_id: "p1".into(),
+                occurred_on: "2026-10-12".into(),
+                debit_cents: 2_000,
+                credit_cents: 0,
+                kind: Some("adjustment".into()),
+                provider_source_id: Some("prov_dds".into()),
+            },
+            HistoricalLedgerLineRow {
+                source_id: "pay_pat".into(),
+                patient_source_id: "p1".into(),
+                occurred_on: "2026-10-15".into(),
+                debit_cents: 0,
+                credit_cents: 40_000,
+                kind: Some("patient_payment".into()),
+                provider_source_id: Some("prov_dds".into()),
+            },
+            HistoricalLedgerLineRow {
+                source_id: "pay_ins".into(),
+                patient_source_id: "p1".into(),
+                occurred_on: "2026-10-16".into(),
+                debit_cents: 0,
+                credit_cents: 50_000,
+                kind: Some("insurance_payment".into()),
+                provider_source_id: Some("prov_dds".into()),
+            },
+            HistoricalLedgerLineRow {
+                source_id: "ref_pat".into(),
+                patient_source_id: "p1".into(),
+                occurred_on: "2026-10-18".into(),
+                debit_cents: 3_000,
+                credit_cents: 0,
+                kind: Some("patient_refund".into()),
+                provider_source_id: Some("prov_dds".into()),
+            },
+            HistoricalLedgerLineRow {
+                source_id: "rec_ins".into(),
+                patient_source_id: "p1".into(),
+                occurred_on: "2026-10-19".into(),
+                debit_cents: 2_000,
+                credit_cents: 0,
+                kind: Some("insurance_recoupment".into()),
+                provider_source_id: Some("prov_dds".into()),
+            },
+            HistoricalLedgerLineRow {
+                source_id: "xfer_1".into(),
+                patient_source_id: "p1".into(),
+                occurred_on: "2026-10-20".into(),
+                debit_cents: 7_500,
+                credit_cents: 0,
+                kind: Some("balance_transfer".into()),
+                provider_source_id: None,
+            },
+        ],
+    );
+    builder.write_to(&bundle_dir);
+
+    let report = import_bundle(&bundle_dir, &db_path, test_clock()).unwrap();
+    assert_eq!(report.summary.count(keys::HISTORICAL_LEDGER_LINES), 10);
+
+    let db = Db::open_prakari(&db_path, test_clock()).unwrap();
+    let actor = "01JA0000000000000000000999";
+    crate::common::insert_user(&db, actor, "Analytics Auditor");
+    crate::common::create_role(
+        &db,
+        "role-hist-analytics",
+        "Hist Analytics",
+        &[
+            Permission::ReportFinancial,
+            Permission::ReportProduction,
+            Permission::MoneyReverseAny,
+            Permission::MoneyReverseOwn,
+        ],
+    );
+    crate::common::assign_role(&db, actor, "role-hist-analytics", None);
+    let reader = Reader { user_id: actor };
+
+    let role_balance = |role: &str| -> i64 {
+        db.conn()
+            .query_row(
+                "SELECT COALESCE(SUM(jl.debit_cents - jl.credit_cents), 0) \
+                 FROM journal_line jl JOIN account a ON a.id = jl.account_id \
+                 WHERE a.role = ?1",
+                [role],
+                |row| row.get(0),
+            )
+            .unwrap()
+    };
+    assert_eq!(role_balance("accounts_receivable"), 34_500);
+    assert_eq!(-role_balance("opening_balance_equity"), 34_500);
+    assert_eq!(role_balance("undeposited_funds"), 0);
+    assert_eq!(role_balance("bank"), 0);
+
+    let oct_req = prakari::analytics::ScorecardRequest {
+        period: None,
+        from: Some(crate::common::date("2026-10-01")),
+        to: Some(crate::common::date("2026-10-31")),
+        office_id: None,
+    };
+    let sc = prakari::analytics::practice_scorecard(&db, &reader, &oct_req).unwrap();
+    assert_eq!(sc.gross_production_cents.current, Some(125_000));
+    assert_eq!(sc.net_production_cents.current, Some(112_000));
+    assert_eq!(sc.net_collections_cents.current, Some(85_000));
+    assert_eq!(sc.collection_rate_bp.current, Some(7589));
+    assert_eq!(sc.hygiene_production_share_bp.current, Some(2230));
+
+    let trends = prakari::analytics::practice_scorecard_trends(
+        &db,
+        &reader,
+        &prakari::analytics::ScorecardRequest::default(),
+    )
+    .unwrap();
+    let oct_bucket = trends
+        .months
+        .iter()
+        .find(|m| m.month == "2026-10")
+        .expect("2026-10 bucket present");
+    assert_eq!(oct_bucket.gross_production_cents, Some(125_000));
+    assert_eq!(oct_bucket.net_production_cents, Some(112_000));
+    assert_eq!(oct_bucket.net_collections_cents, Some(85_000));
+    assert_eq!(oct_bucket.collection_rate_bp, Some(7589));
+    assert_eq!(oct_bucket.hygiene_production_share_bp, Some(2230));
+
+    let entry_id_for = |raw_value: &str| -> String {
+        db.conn()
+            .query_row(
+                "SELECT target_id FROM external_identifier \
+                 WHERE entity_type = 'historical_line' AND raw_value = ?1",
+                [raw_value],
+                |row| row.get(0),
+            )
+            .unwrap()
+    };
+    let rev_date = crate::common::date("2026-11-03");
+    prakari::journal::reverse_entry(
+        &db,
+        &prakari::commands::CommandRequest {
+            user_id: actor,
+            idempotency_key: "rev-hist-chg-dds",
+            request_hash: "rev-hist-chg-dds-hash",
+        },
+        &entry_id_for("chg_dds"),
+        rev_date,
+    )
+    .unwrap();
+    prakari::journal::reverse_entry(
+        &db,
+        &prakari::commands::CommandRequest {
+            user_id: actor,
+            idempotency_key: "rev-hist-pay-pat",
+            request_hash: "rev-hist-pay-pat-hash",
+        },
+        &entry_id_for("pay_pat"),
+        rev_date,
+    )
+    .unwrap();
+
+    let combined_req = prakari::analytics::ScorecardRequest {
+        period: None,
+        from: Some(crate::common::date("2026-10-01")),
+        to: Some(crate::common::date("2026-11-30")),
+        office_id: None,
+    };
+    let after_rev = prakari::analytics::practice_scorecard(&db, &reader, &combined_req).unwrap();
+    assert_eq!(after_rev.gross_production_cents.current, Some(25_000));
+    assert_eq!(after_rev.net_production_cents.current, Some(12_000));
+    assert_eq!(after_rev.net_collections_cents.current, Some(45_000));
 }

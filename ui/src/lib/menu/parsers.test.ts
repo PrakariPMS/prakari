@@ -45,6 +45,20 @@ test('dates accept plus and minus day offsets across month ends', () => {
   assert.equal(dateValue('+25d'), '2026-12-05');
 });
 
+test('dates accept plus and minus week, month, and year offsets and clamp month ends', () => {
+  assert.equal(dateValue('+4w'), '2026-12-08');
+  assert.equal(dateValue('-2w'), '2026-10-27');
+  assert.equal(dateValue('+3m'), '2027-02-10');
+  assert.equal(dateValue('+6m'), '2027-05-10');
+  assert.equal(dateValue('-1m'), '2026-10-10');
+  assert.equal(dateValue('+1y'), '2027-11-10');
+  assert.equal(dateValue('-1y'), '2025-11-10');
+  assert.equal(dateValue('+1m', '2026-01-31'), '2026-02-28');
+  assert.equal(dateValue('+1m', '2024-01-31'), '2024-02-29');
+  assert.equal(dateValue('+1y', '2024-02-29'), '2025-02-28');
+  assert.deepEqual(parseDate('+999999y', TODAY), { ok: false, message: DATE_UNREAL });
+});
+
 test('weekday names mean the next such day and never today', () => {
   assert.equal(dateValue('tuesday'), '2026-11-17');
   assert.equal(dateValue('wed'), '2026-11-11');
@@ -141,6 +155,16 @@ test('typed steps dispatch to the parser of their kind and canonicalise the valu
     ok: true,
     value: '2026-11-11',
     display: 'Wednesday, November 11, 2026',
+  });
+  assert.deepEqual(parseTyped({ kind: 'schedule_date', today: TODAY }, '12 13 25'), {
+    ok: true,
+    value: '2025-12-13',
+    display: 'Saturday, December 13, 2025',
+  });
+  assert.deepEqual(parseTyped({ kind: 'schedule_date', today: TODAY, anchor: '2025-12-13' }, '-6m'), {
+    ok: true,
+    value: '2025-06-13',
+    display: 'Friday, June 13, 2025',
   });
   assert.deepEqual(parseTyped({ kind: 'time' }, '2pm'), { ok: true, value: '14:00', display: '2:00 PM' });
   assert.deepEqual(parseTyped({ kind: 'number' }, '5'), { ok: true, value: '5', display: '5' });

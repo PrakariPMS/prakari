@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
   import type { PerioComparisonPayload, PerioSiteReadingPayload, PerioToothReadingPayload } from '../api/types';
   import { toothArt, type ToothArt } from './geometry';
   import {
@@ -296,11 +297,56 @@
   }
   let draftWarnMm = $state(DEFAULT_PERIO_THRESHOLDS.warnMm);
   let draftAlertMm = $state(DEFAULT_PERIO_THRESHOLDS.alertMm);
+  const PERIO_NATURAL_WIDTH = 938;
+  let gridScrollEl = $state<HTMLDivElement | null>(null);
+  let gridInnerEl = $state<HTMLDivElement | null>(null);
+  let gridScrollWidth = $state(0);
+  let gridNaturalHeight = $state(0);
+  let coarsePointer = $state(
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia('(any-pointer: coarse)').matches
+      : false,
+  );
   let padOpen = $state(
     typeof window !== 'undefined' && typeof window.matchMedia === 'function'
       ? window.matchMedia('(pointer: coarse)').matches
       : false,
   );
+  const gridScale = $derived(
+    coarsePointer && zoom === 'full' && gridScrollWidth > 0 && gridScrollWidth < PERIO_NATURAL_WIDTH
+      ? gridScrollWidth / PERIO_NATURAL_WIDTH
+      : 1,
+  );
+
+  $effect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mq = window.matchMedia('(any-pointer: coarse)');
+    coarsePointer = mq.matches;
+    const onChange = (event: MediaQueryListEvent) => {
+      coarsePointer = event.matches;
+    };
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  });
+
+  $effect(() => {
+    const outer = gridScrollEl;
+    const inner = gridInnerEl;
+    if (!outer || !inner || typeof ResizeObserver === 'undefined') return;
+    const measure = () => {
+      const nextW = Math.floor(outer.clientWidth);
+      const prevW = untrack(() => gridScrollWidth);
+      if (Math.abs(nextW - prevW) >= 2) gridScrollWidth = nextW;
+      const nextH = inner.offsetHeight;
+      const prevH = untrack(() => gridNaturalHeight);
+      if (nextH !== prevH) gridNaturalHeight = nextH;
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(outer);
+    observer.observe(inner);
+    return () => observer.disconnect();
+  });
   const skipped = $derived(skippedTeeth(absentTeeth, implantTeeth, skipImplants));
 
   const activeSite = $derived.by((): ProbeSite | null => {
@@ -1171,7 +1217,17 @@
     {/if}
   {/if}
   <div class="perio-workspace">
-    <div class="perio-grid-scroll">
+    <div class="perio-grid-scroll" bind:this={gridScrollEl} class:is-scaled={gridScale < 1}>
+      <div
+        class="perio-scale-box"
+        style:height={gridScale < 1 && gridNaturalHeight > 0 ? `${Math.ceil(gridNaturalHeight * gridScale)}px` : undefined}
+      >
+        <div
+          class="perio-scale-inner"
+          bind:this={gridInnerEl}
+          style:width={gridScale < 1 ? `${PERIO_NATURAL_WIDTH}px` : undefined}
+          style:transform={gridScale < 1 ? `scale(${gridScale})` : undefined}
+        >
       {#if patientView && patientSummary !== null}
         <PerioPatientSummary
           summary={patientSummary}
@@ -1265,6 +1321,8 @@
       {/each}
     </section>
   {/each}
+        </div>
+      </div>
     </div>
     {#if !readonly && !patientView && padOpen}
       <PerioPad
@@ -1800,7 +1858,50 @@
     overflow: auto;
     display: flex;
     flex-direction: column;
+  }
+
+  .perio-scale-box {
+    flex: 1 1 auto;
+    min-height: 0;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .perio-scale-inner {
+    flex: 1 1 auto;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
     gap: 8px;
+  }
+
+  .perio-grid-scroll.is-scaled {
+    overflow-x: hidden;
+  }
+
+  .perio-grid-scroll.is-scaled .perio-scale-box {
+    flex: 0 0 auto;
+    display: block;
+    width: 100%;
+    overflow: hidden;
+  }
+
+  .perio-grid-scroll.is-scaled .perio-scale-inner {
+    flex: none;
+    transform-origin: top left;
+  }
+
+  @media (max-width: 1199px), (any-pointer: coarse) and (max-width: 1400px) {
+    .perio-workspace {
+      flex-direction: column;
+      align-items: stretch;
+    }
+
+    .perio-grid-scroll {
+      flex: 0 0 auto;
+      width: 100%;
+    }
   }
 
   .probe-script-control {
@@ -2247,6 +2348,16 @@
     .legend-row,
     .arch {
       grid-template-columns: 4.5rem repeat(16, minmax(0, 1fr));
+    }
+
+    .perio-scale-box {
+      height: auto !important;
+      overflow: visible !important;
+    }
+
+    .perio-scale-inner {
+      width: auto !important;
+      transform: none !important;
     }
 
     .row-labels {

@@ -167,7 +167,7 @@ pub fn registered_practice_tools() -> Vec<RegisteredTool> {
                         "report": { "type": "string" },
                         "period": {
                             "type": "string",
-                            "enum": ["this_month", "last_month", "this_quarter", "last_quarter", "this_year", "last_year", "trailing_90_days", "last_12_months"]
+                            "enum": ["this_month", "last_month", "this_quarter", "last_quarter", "this_year", "last_year", "trailing_90_days", "last_6_months", "last_12_months"]
                         },
                         "from": { "type": "string", "description": "YYYY-MM-DD start date (requires to)" },
                         "to": { "type": "string", "description": "YYYY-MM-DD end date (requires from)" },

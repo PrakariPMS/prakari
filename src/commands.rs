@@ -760,22 +760,22 @@ pub fn audit_success_with_reason(
     reason: Option<&str>,
 ) -> rusqlite::Result<()> {
     let reason = reason.map(str::trim).filter(|text| !text.is_empty());
-    db.conn().execute(
+    let mut statement = db.conn().prepare_cached(
         "INSERT INTO audit_event \
          (id, position, occurred_at, user_id, action, target_table, target_id, patient_id, command_id, outcome, reason) \
          VALUES (?8, (SELECT COALESCE(MAX(position), 0) + 1 FROM audit_event), ?1, ?2, ?3, ?4, ?5, ?6, ?7, 'success', ?9)",
-        params![
-            SqlInstant(db.now_utc()),
-            request.user_id,
-            action,
-            target_table,
-            target_id,
-            patient_id,
-            command_id,
-            new_ulid(db)?,
-            reason,
-        ],
     )?;
+    statement.execute(params![
+        SqlInstant(db.now_utc()),
+        request.user_id,
+        action,
+        target_table,
+        target_id,
+        patient_id,
+        command_id,
+        new_ulid(db)?,
+        reason,
+    ])?;
     Ok(())
 }
 

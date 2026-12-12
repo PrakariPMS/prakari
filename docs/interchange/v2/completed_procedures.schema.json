@@ -40,6 +40,8 @@
     "alloy": {
       "type": ["string", "null"],
       "enum": ["high_noble", "noble", "base", null]
-    }
+    },
+    "fee_cents": { "type": ["integer", "null"], "minimum": 0 },
+    "appointment_source_id": { "type": ["string", "null"] }
   }
 }

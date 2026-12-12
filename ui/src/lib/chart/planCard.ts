@@ -72,7 +72,7 @@ export function itemName(item: SummaryPlanItemPayload): string {
 }
 
 export function basisMark(basis: BasisPayload | null): BasisMark | null {
-  if (basis === null) return null;
+  if (basis === null || basis.kind === 'self_pay') return null;
   if (basis.kind === 'estimate') return { word: 'est.', title: `Estimate: ${basis.note}` };
   if (basis.kind === 'dhmo') return { word: 'DHMO', title: `DHMO: ${basis.note}` };
   if (basis.kind === 'frequency_limit') return { word: 'Frequency limit', title: `Frequency limit: ${basis.note}` };

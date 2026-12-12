@@ -6,7 +6,7 @@ use rusqlite::{OptionalExtension, params};
 use crate::bundle_import::batch::{
     BatchCtx, BatchSpec, lookup_patient_and_person, lookup_patient_refs,
 };
-use crate::bundle_import::core_entities::BundleOrganization;
+use crate::bundle_import::core_entities::{BundleOrganization, ENTITY_FEE_SCHEDULE};
 use crate::bundle_import::types::*;
 use crate::bundle_import::validate::parse_iso_date;
 use crate::commands::{self, CommandError, CommandRequest};
@@ -150,19 +150,44 @@ fn import_one_insurance_plan(
     else {
         return Ok(());
     };
+    let fee_schedule_id =
+        ctx.optional_ref(ENTITY_FEE_SCHEDULE, row.fee_schedule_source_id.as_deref())?;
+    if let Some(source_sched) = row.fee_schedule_source_id.as_deref()
+        && fee_schedule_id.is_none()
+    {
+        ctx.warn(
+            &row.source_id,
+            format!("unmapped fee_schedule_source_id {source_sched}"),
+        );
+    }
+    let allowed_fee_schedule_id = ctx.optional_ref(
+        ENTITY_FEE_SCHEDULE,
+        row.allowed_fee_schedule_source_id.as_deref(),
+    )?;
+    if let Some(source_sched) = row.allowed_fee_schedule_source_id.as_deref()
+        && allowed_fee_schedule_id.is_none()
+    {
+        ctx.warn(
+            &row.source_id,
+            format!("unmapped allowed_fee_schedule_source_id {source_sched}"),
+        );
+    }
     let plan_id = new_ulid(ctx.db)?;
     ctx.db.conn().execute(
         "INSERT INTO insurance_plan \
-         (id, practice_id, carrier_id, name, deductible_kind, deductible_cents, \
+         (id, practice_id, carrier_id, name, fee_schedule_id, allowed_fee_schedule_id, \
+          deductible_kind, deductible_cents, \
           coinsurance_kind, coinsurance_percent, annual_max_kind, annual_max_cents, \
           family_annual_max_cents, benefit_year_start_month, is_medicaid, plan_kind, \
           monthly_capitation_cents) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
         params![
             plan_id,
             &ctx.org.practice_id,
             carrier_id,
             &row.name,
+            fee_schedule_id,
+            allowed_fee_schedule_id,
             &row.deductible_kind,
             row.deductible_cents,
             &row.coinsurance_kind,
@@ -177,12 +202,47 @@ fn import_one_insurance_plan(
         ],
     )?;
     insert_plan_frequency_limits(ctx, &plan_id, row)?;
+    insert_plan_category_coinsurance(ctx, &plan_id, row)?;
     ctx.finish_row(
         Some((ENTITY_INSURANCE_PLAN, &row.source_id)),
         "insurance_plan",
         &plan_id,
         None,
     )
+}
+
+fn insert_plan_category_coinsurance(
+    ctx: &mut BatchCtx<'_>,
+    plan_id: &str,
+    row: &InsurancePlanRow,
+) -> rusqlite::Result<()> {
+    let mut seen_categories = BTreeSet::new();
+    for rule in &row.category_coinsurance {
+        if !seen_categories.insert(rule.category.as_str()) {
+            ctx.warn_as(
+                "insurance_plan_category_coinsurance",
+                &row.source_id,
+                format!(
+                    "duplicate category coinsurance '{}' skipped",
+                    rule.category
+                ),
+            );
+            continue;
+        }
+        ctx.db.conn().execute(
+            "INSERT INTO insurance_plan_category_coinsurance \
+             (insurance_plan_id, category, coinsurance_percent, deductible_applies) \
+             VALUES (?1, ?2, ?3, ?4)",
+            params![
+                plan_id,
+                &rule.category,
+                rule.coinsurance_percent,
+                i64::from(rule.deductible_applies),
+            ],
+        )?;
+        ctx.summary.add(keys::INSURANCE_PLAN_CATEGORY_COINSURANCE, 1);
+    }
+    Ok(())
 }
 
 fn insert_plan_frequency_limits(

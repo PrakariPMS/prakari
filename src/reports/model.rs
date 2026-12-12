@@ -143,6 +143,7 @@ pub enum PeriodName {
     ThisYear,
     LastYear,
     Trailing90Days,
+    Last6Months,
     Last12Months,
 }
 
@@ -156,6 +157,7 @@ impl PeriodName {
             "this_year" => Some(PeriodName::ThisYear),
             "last_year" => Some(PeriodName::LastYear),
             "trailing_90_days" => Some(PeriodName::Trailing90Days),
+            "last_6_months" => Some(PeriodName::Last6Months),
             "last_12_months" => Some(PeriodName::Last12Months),
             _ => None,
         }
@@ -170,6 +172,7 @@ impl PeriodName {
             PeriodName::ThisYear => "this_year",
             PeriodName::LastYear => "last_year",
             PeriodName::Trailing90Days => "trailing_90_days",
+            PeriodName::Last6Months => "last_6_months",
             PeriodName::Last12Months => "last_12_months",
         }
     }
@@ -179,6 +182,12 @@ impl PeriodName {
             PeriodName::Trailing90Days => {
                 let from = today.checked_sub_days(Days::new(89))?;
                 return Some((from, today));
+            }
+            PeriodName::Last6Months => {
+                let this_month = NaiveDate::from_ymd_opt(today.year(), today.month(), 1)?;
+                let from = this_month.checked_sub_months(Months::new(5))?;
+                let to = this_month.checked_add_months(Months::new(1))?.pred_opt()?;
+                return Some((from, to));
             }
             PeriodName::Last12Months => {
                 let this_month = NaiveDate::from_ymd_opt(today.year(), today.month(), 1)?;
@@ -195,7 +204,9 @@ impl PeriodName {
             PeriodName::LastQuarter => (3, 1),
             PeriodName::ThisYear => (12, 0),
             PeriodName::LastYear => (12, 1),
-            PeriodName::Trailing90Days | PeriodName::Last12Months => unreachable!(),
+            PeriodName::Trailing90Days | PeriodName::Last6Months | PeriodName::Last12Months => {
+                unreachable!()
+            }
         };
         let block_start = (today.month() - 1) / months * months + 1;
         let from = NaiveDate::from_ymd_opt(today.year(), block_start, 1)?

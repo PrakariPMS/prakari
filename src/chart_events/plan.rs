@@ -34,6 +34,22 @@ pub(crate) fn count_active_plans(db: &Db) -> rusqlite::Result<i64> {
     )
 }
 
+pub(crate) fn all_latest_item_decisions(db: &Db) -> rusqlite::Result<BTreeMap<String, String>> {
+    let mut statement = db.conn().prepare_cached(
+        "SELECT plan_item_id, decision \
+         FROM treatment_plan_item_acceptance \
+         ORDER BY plan_item_id, position DESC",
+    )?;
+    let mut rows = statement.query([])?;
+    let mut decisions = BTreeMap::new();
+    while let Some(row) = rows.next()? {
+        let item_id: String = row.get(0)?;
+        let decision: String = row.get(1)?;
+        decisions.entry(item_id).or_insert(decision);
+    }
+    Ok(decisions)
+}
+
 pub(crate) fn replay(db: &Db, plan_id: &str) -> rusqlite::Result<Option<PlanProjection>> {
     read_stream(db, StreamType::TreatmentPlan, plan_id)?
         .iter()
@@ -45,16 +61,13 @@ pub(crate) fn replay(db: &Db, plan_id: &str) -> rusqlite::Result<Option<PlanProj
 pub(crate) fn load(db: &Db, plan_id: &str) -> rusqlite::Result<Option<PlanProjection>> {
     let plan: Option<(String, String)> = db
         .conn()
-        .query_row(
-            "SELECT chart_id, last_event_id FROM treatment_plan WHERE id = ?1",
-            [plan_id],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
+        .prepare_cached("SELECT chart_id, last_event_id FROM treatment_plan WHERE id = ?1")?
+        .query_row([plan_id], |row| Ok((row.get(0)?, row.get(1)?)))
         .optional()?;
     let Some((chart_id, last_event_id)) = plan else {
         return Ok(None);
     };
-    let mut statement = db.conn().prepare(
+    let mut statement = db.conn().prepare_cached(
         "SELECT id, version_number, label, status, last_event_id FROM treatment_plan_version \
          WHERE plan_id = ?1 ORDER BY version_number",
     )?;
@@ -1537,7 +1550,7 @@ fn accepted_item_id(db: &Db, event: &StoredEvent) -> rusqlite::Result<String> {
 }
 
 fn stored_items(db: &Db, version_id: &str) -> rusqlite::Result<Vec<PlanItemProjection>> {
-    let mut statement = db.conn().prepare(&format!(
+    let mut statement = db.conn().prepare_cached(&format!(
         "SELECT item.id, item.procedure_code_id, item.phase, item.status, item.material, \
                 item.alloy, item.referred, item.alternative_to_item_id, item.longevity_note, \
                 item.last_event_id \
@@ -1579,7 +1592,7 @@ fn stored_items(db: &Db, version_id: &str) -> rusqlite::Result<Vec<PlanItemProje
 }
 
 fn stored_acceptances(db: &Db, plan_item_id: &str) -> rusqlite::Result<Vec<AcceptanceProjection>> {
-    let mut statement = db.conn().prepare(
+    let mut statement = db.conn().prepare_cached(
         "SELECT decision, reason, follow_up_on, estimate_id, last_event_id \
          FROM treatment_plan_item_acceptance \
          WHERE plan_item_id = ?1 ORDER BY position",

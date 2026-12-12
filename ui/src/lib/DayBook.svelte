@@ -117,6 +117,7 @@
     rowActions,
     visitChoice,
   } from './unscheduled';
+  import DateJumpPopover from './DateJumpPopover.svelte';
   import Rail from './Rail.svelte';
   import Recall from './Recall.svelte';
   import type { RecallView } from './recall';
@@ -166,11 +167,12 @@
     recallStamp: number;
     formsStamp: number;
     onresubmitpredetermination?: () => void;
+    onshowgoals?: () => void;
     initialPlace?: SchedulePlace | null;
     onplace?: (place: SchedulePlace) => void;
   };
 
-  let { onsignedout, onopenchart, onshowledger, ongoodfaith, onscancard, onshowreviews, reviewCounts, exceptionBadge = null, onshowexceptions = undefined, onmenu, menuOpen, recallFirst, intent, onintentdone, placedVisit, recallStamp, formsStamp, onresubmitpredetermination, initialPlace = null, onplace = undefined }: Props = $props();
+  let { onsignedout, onopenchart, onshowledger, ongoodfaith, onscancard, onshowreviews, reviewCounts, exceptionBadge = null, onshowexceptions = undefined, onmenu, menuOpen, recallFirst, intent, onintentdone, placedVisit, recallStamp, formsStamp, onresubmitpredetermination, onshowgoals = undefined, initialPlace = null, onplace = undefined }: Props = $props();
 
   let seenPlacedStamp = untrack(() => placedVisit?.stamp ?? 0);
   let seenRecallStamp = untrack(() => recallStamp);
@@ -226,7 +228,34 @@
   let userId = $state('');
   let userName = $state('');
   let accountOpen = $state(false);
+  let datePickerOpen = $state(false);
+  let dateLabelButton: HTMLButtonElement | undefined = $state();
   let closedDates = $state<string[]>([]);
+
+  function closeDatePicker(restoreFocus = false) {
+    datePickerOpen = false;
+    if (restoreFocus) dateLabelButton?.focus();
+  }
+
+  function toggleDatePicker() {
+    if (datePickerOpen) {
+      closeDatePicker(false);
+      return;
+    }
+    if (date === '') return;
+    accountOpen = false;
+    if (gapFill !== null) {
+      gapFillToken += 1;
+      gapFill = null;
+    }
+    datePickerOpen = true;
+  }
+
+  function selectScheduleDate(nextDate: string) {
+    date = nextDate;
+    datePickerOpen = false;
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+  }
   let monthOpenings = $state<MonthOpeningsPayload | null>(null);
   let monthRefresh = $state(0);
   type GapFillState = {
@@ -609,6 +638,17 @@
     return () => {
       current = false;
     };
+  });
+
+  $effect(() => {
+    void officeId;
+    datePickerOpen = false;
+  });
+
+  $effect(() => {
+    if (commandMenu.isOpen() || shellState.locked()) {
+      datePickerOpen = false;
+    }
   });
 
   $effect(() => {
@@ -1256,7 +1296,20 @@
     return shiftDate(from, span === 'week' ? 7 * direction : direction);
   }
 
-  function openDay(day: string) {
+  function openDay(day: string, appointmentId?: string) {
+    if (appointmentId !== undefined) {
+      if (
+        date === day &&
+        book !== null &&
+        book.appointments.some((entry) => entry.appointment_id === appointmentId)
+      ) {
+        selectedId = appointmentId;
+        pendingSelection = null;
+      } else {
+        pendingSelection = appointmentId;
+        if (date === day) reload += 1;
+      }
+    }
     date = day;
     span = 'day';
   }
@@ -1576,6 +1629,20 @@
     }
   }
 
+  async function chooseScheduleDate(fromToday: string, fromDate: string): Promise<void> {
+    const baseToday = fromToday !== '' ? fromToday : today || date;
+    const anchor = fromDate !== '' ? fromDate : date || baseToday;
+    await Promise.resolve();
+    try {
+      const chosen = await commandMenu.typed('Go to date', { kind: 'schedule_date', today: baseToday, anchor });
+      date = chosen;
+      datePickerOpen = false;
+      recallOpen = false;
+    } catch (error) {
+      if (!(error instanceof MenuCancel)) throw error;
+    }
+  }
+
   function bookCurrent(ctx: MenuContext): void {
     const patient = ctx.current;
     const from = ctx.date;
@@ -1855,6 +1922,9 @@
     open_day: (ctx) => {
       void chooseDay(ctx.date ?? '');
     },
+    goto_date: (ctx) => {
+      void chooseScheduleDate(ctx.today ?? '', ctx.date ?? '');
+    },
     find_opening_clear: () => {
       openingMinutes = null;
     },
@@ -2069,6 +2139,14 @@
         return;
       }
     }
+    if (datePickerOpen) {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        closeDatePicker(true);
+      }
+      return;
+    }
     if (blocksHotkey(event.target, event.key)) return;
     if (event.key === 'Escape' && appointmentToast !== null) {
       event.preventDefault();
@@ -2239,6 +2317,12 @@
   onkeydown={onKeyDown}
   onclick={(event) => {
     if (accountOpen) accountOpen = false;
+    if (
+      datePickerOpen &&
+      !(event.target instanceof Element && event.target.closest('[data-testid="date-picker-anchor"]') !== null)
+    ) {
+      datePickerOpen = false;
+    }
     if (jumpColumn !== null) jumpColumn = null;
     if (
       gapFill !== null &&
@@ -2277,7 +2361,32 @@
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6l6 6-6 6"></path></svg>
           </button>
         </div>
-        <span class="date" data-testid="date-label" data-date={date}><span class="date-long">{date ? longDate(date) : ''}</span><span class="date-short">{date ? shortDayDate(date) : ''}</span></span>
+        <div class="date-picker-anchor" data-testid="date-picker-anchor">
+          <button
+            type="button"
+            class="date"
+            class:open={datePickerOpen}
+            bind:this={dateLabelButton}
+            data-testid="date-label"
+            data-date={date}
+            aria-haspopup="dialog"
+            aria-expanded={datePickerOpen}
+            title="Choose schedule date"
+            onclick={(event) => {
+              event.stopPropagation();
+              toggleDatePicker();
+            }}
+          ><span class="date-long">{date ? longDate(date) : ''}</span><span class="date-short">{date ? shortDayDate(date) : ''}</span></button>
+          {#if datePickerOpen && date}
+            <DateJumpPopover
+              {date}
+              {today}
+              {closedDates}
+              onselect={selectScheduleDate}
+              onclose={closeDatePicker}
+            />
+          {/if}
+        </div>
 
         <div class="seg" role="group" aria-label="Range">
           <button type="button" class="btn" class:on={span === 'day'} aria-pressed={span === 'day'} onclick={() => (span = 'day')}>Day</button>
@@ -2289,43 +2398,55 @@
           <button type="button" class="btn" class:on={view === 'provider'} aria-pressed={view === 'provider'} title="Provider view is read only" onclick={() => (view = 'provider')}>Provider{#if view === 'provider'}<span class="ro">· read only</span>{/if}</button>
         </div>
       {/if}
-      {#if commandMenu.offered('find')}
-        <button type="button" class="btn find" data-testid="find-patient-button" onclick={() => commandMenu.summon('find')}>Find patient <kbd aria-hidden="true">{FIND_PATIENT_CAP}</kbd></button>
-      {/if}
-      {#if commandMenu.offered('opening')}
-        <button type="button" class="btn primary" data-testid="find-opening-button" onclick={() => commandMenu.summon('opening')}>Find opening <kbd aria-hidden="true">{FIND_OPENING_CAP}</kbd></button>
-      {/if}
+      <div class="center-actions">
+        {#if commandMenu.offered('find')}
+          <button type="button" class="btn find" data-testid="find-patient-button" onclick={() => commandMenu.summon('find')}>Find patient <kbd aria-hidden="true">{FIND_PATIENT_CAP}</kbd></button>
+        {/if}
+        {#if commandMenu.offered('opening')}
+          <button type="button" class="btn primary" data-testid="find-opening-button" onclick={() => commandMenu.summon('opening')}>Find opening <kbd aria-hidden="true">{FIND_OPENING_CAP}</kbd></button>
+        {/if}
 
-      {#if commandMenu.offered('view.density')}
-        <button
-          type="button"
-          class="btn icon"
-          class:on={density === 'compact'}
-          aria-pressed={density === 'compact'}
-          aria-label={density === 'compact' ? 'Switch to comfortable density' : 'Switch to compact density'}
-          title={density === 'compact' ? 'Compact rows (click for comfortable)' : 'Comfortable rows (click for compact)'}
-          onclick={() => (density = density === 'compact' ? 'comfortable' : 'compact')}
-        >
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"></path></svg>
-        </button>
-      {/if}
+        {#if commandMenu.offered('view.density')}
+          <button
+            type="button"
+            class="btn icon"
+            class:on={density === 'compact'}
+            aria-pressed={density === 'compact'}
+            aria-label={density === 'compact' ? 'Switch to comfortable density' : 'Switch to compact density'}
+            title={density === 'compact' ? 'Compact rows (click for comfortable)' : 'Comfortable rows (click for compact)'}
+            onclick={() => (density = density === 'compact' ? 'comfortable' : 'compact')}
+          >
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"></path></svg>
+          </button>
+        {/if}
 
-      {#if commandMenu.offered('view.privacy')}
-        <button
-          type="button"
-          class="btn icon"
-          class:on={privacy}
-          aria-pressed={privacy}
-          aria-label="Privacy view"
-          title="Privacy view: initials only"
-          onclick={() => shellState.togglePrivacy()}
-        >
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3l18 18"></path><path d="M10.6 5.1A10.4 10.4 0 0 1 12 5c5.5 0 9 5.5 9 7a8.6 8.6 0 0 1-2.2 3.2M6.5 6.6C4.2 8 3 10.4 3 12c0 1.5 3.5 7 9 7 1.7 0 3.2-.5 4.5-1.2"></path></svg>
-        </button>
-      {/if}
+        {#if commandMenu.offered('view.privacy')}
+          <button
+            type="button"
+            class="btn icon"
+            class:on={privacy}
+            aria-pressed={privacy}
+            aria-label="Privacy view"
+            title="Privacy view: initials only"
+            onclick={() => shellState.togglePrivacy()}
+          >
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3l18 18"></path><path d="M10.6 5.1A10.4 10.4 0 0 1 12 5c5.5 0 9 5.5 9 7a8.6 8.6 0 0 1-2.2 3.2M6.5 6.6C4.2 8 3 10.4 3 12c0 1.5 3.5 7 9 7 1.7 0 3.2-.5 4.5-1.2"></path></svg>
+          </button>
+        {/if}
+      </div>
     </div>
 
     <div class="right">
+      {#if onshowgoals && (held.includes('report.production') || heldAnywhere.includes('report.production'))}
+        <button
+          type="button"
+          class="btn"
+          data-testid="nav-practice-goals"
+          onclick={onshowgoals}
+        >
+          Practice analytics
+        </button>
+      {/if}
       <button
         type="button"
         class="btn"
@@ -2348,6 +2469,7 @@
           title={userName === '' ? 'Account' : userName}
           onclick={(event) => {
             event.stopPropagation();
+            datePickerOpen = false;
             accountOpen = !accountOpen;
           }}
         >
@@ -2725,11 +2847,39 @@
     letter-spacing: -0.02em;
   }
 
+  .date-picker-anchor {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+  }
+
   .date {
+    display: inline-flex;
+    align-items: center;
+    height: 32px;
+    padding: 0 8px;
+    border: 1px solid transparent;
+    border-radius: var(--radius-card);
+    background: transparent;
+    color: var(--ink);
+    font: inherit;
     font-weight: 600;
     font-size: 14px;
     letter-spacing: -0.01em;
     white-space: nowrap;
+    cursor: pointer;
+  }
+
+  .date:hover,
+  .date:focus-visible {
+    background: var(--hover);
+    border-color: var(--hairline);
+  }
+
+  .date.open {
+    background: var(--accent-soft);
+    border-color: var(--accent-line);
+    color: var(--accent-ink);
   }
 
   .date-short {
@@ -2832,8 +2982,57 @@
     font-weight: 400;
   }
 
-  .find {
+  .center-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
     margin-left: auto;
+  }
+
+  @media (max-width: 1199px) {
+    .bar {
+      padding: 8px 12px;
+      gap: 8px 12px;
+    }
+
+    .left {
+      order: 1;
+      flex: 1 1 auto;
+      min-width: 0;
+      gap: 8px;
+    }
+
+    .left .select {
+      min-width: 0;
+      max-width: 100%;
+    }
+
+    .right {
+      order: 2;
+      margin-left: auto;
+      gap: 8px;
+    }
+
+    .center {
+      order: 3;
+      flex: 1 0 100%;
+      gap: 8px;
+      padding-top: 8px;
+      border-top: 1px solid var(--hairline);
+    }
+  }
+
+  @media (max-width: 959px) {
+    .center-actions {
+      margin-left: 0;
+      flex-wrap: wrap;
+    }
+  }
+
+  @media (any-pointer: coarse), (max-width: 899px) {
+    .bar .btn kbd {
+      display: none;
+    }
   }
 
   .btn.on {

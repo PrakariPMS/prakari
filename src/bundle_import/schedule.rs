@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use chrono::{DateTime, Duration, LocalResult, NaiveDateTime, Offset, TimeZone};
+use chrono::{DateTime, Duration, LocalResult, NaiveDateTime, Offset, TimeZone, Timelike};
 use chrono_tz::Tz;
 use rusqlite::{OptionalExtension, params};
 
@@ -12,7 +12,7 @@ use crate::bundle_import::validate::{
     parse_iso_date, parse_iso_local_datetime, parse_iso_time, parse_utc_timestamp,
 };
 use crate::commands::{self, CommandError, CommandRequest};
-use crate::dates::{SqlInstant, local_datetime_text};
+use crate::dates::{SqlInstant, SqlTimeOfDay, local_datetime_text};
 use crate::db::Db;
 use crate::ids::new_ulid;
 use crate::local_time;
@@ -25,7 +25,7 @@ const IMPORT_AVAILABILITY: &str = "import_bundle_availability";
 const IMPORT_APPOINTMENTS: &str = "import_bundle_appointments";
 
 const ENTITY_APPOINTMENT_TYPE: &str = "appointment_type";
-const ENTITY_APPOINTMENT: &str = "appointment";
+pub(crate) const ENTITY_APPOINTMENT: &str = "appointment";
 
 const IMPORT: Access = Access {
     permission: Permission::ImportRun,
@@ -327,6 +327,25 @@ fn import_working_hours_rule(
         (None, None) => None,
         (Some(_), Some(_)) => return Ok(()),
     };
+    let (Ok(start_t), Ok(end_t)) = (
+        parse_iso_time(
+            AVAILABILITY_RULES_FILE,
+            None,
+            "start_local",
+            &row.start_local,
+        ),
+        parse_iso_time(AVAILABILITY_RULES_FILE, None, "end_local", &row.end_local),
+    ) else {
+        ctx.skip(row_label, "invalid working hours time");
+        return Ok(());
+    };
+    if (start_t.hour(), start_t.minute()) >= (end_t.hour(), end_t.minute()) {
+        ctx.skip(
+            row_label,
+            "working hours end_local is not after start_local at minute precision",
+        );
+        return Ok(());
+    }
     let weekday = row.weekday.unwrap_or(0);
     let repeat_weeks = row.repeat_weeks.unwrap_or(1);
     let effective_from = row.effective_from.as_deref().unwrap_or("0001-01-01");
@@ -343,8 +362,8 @@ fn import_working_hours_rule(
                     office_id,
                     res_id,
                     weekday,
-                    row.start_local,
-                    row.end_local,
+                    SqlTimeOfDay(start_t),
+                    SqlTimeOfDay(end_t),
                     effective_from,
                     row.effective_to,
                     repeat_weeks,
@@ -360,8 +379,8 @@ fn import_working_hours_rule(
                 params![
                     office_id,
                     weekday,
-                    row.start_local,
-                    row.end_local,
+                    SqlTimeOfDay(start_t),
+                    SqlTimeOfDay(end_t),
                     effective_from,
                     row.effective_to,
                     repeat_weeks,
@@ -860,5 +879,53 @@ fn insert_reservation(
             source_system,
         ],
     )?;
+    Ok(())
+}
+
+/// Attach an imported treatment-plan item or completed procedure to its imported appointment.
+pub(super) fn attach_imported_appointment_item(
+    ctx: &mut BatchCtx<'_>,
+    item_source_id: &str,
+    chart_id: &str,
+    appointment_source_id: &str,
+    plan_item_id: Option<&str>,
+    procedure_id: Option<&str>,
+) -> rusqlite::Result<()> {
+    let Some(appointment_id) = lookup_external_id(
+        ctx.db,
+        &ctx.org.source_system,
+        ENTITY_APPOINTMENT,
+        appointment_source_id,
+    )?
+    else {
+        ctx.warn(
+            item_source_id,
+            format!("unmapped appointment_source_id '{appointment_source_id}' skipped"),
+        );
+        return Ok(());
+    };
+    let appt_chart_id: Option<String> = ctx
+        .db
+        .conn()
+        .query_row(
+            "SELECT chart_id FROM appointment WHERE id = ?1",
+            [&appointment_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if appt_chart_id.as_deref() != Some(chart_id) {
+        ctx.warn(
+            item_source_id,
+            format!("appointment_source_id '{appointment_source_id}' belongs to another patient"),
+        );
+        return Ok(());
+    }
+    let item_id = new_ulid(ctx.db)?;
+    ctx.db.conn().execute(
+        "INSERT INTO appointment_item (id, position, appointment_id, plan_item_id, procedure_id) \
+         VALUES (?1, (SELECT COALESCE(MAX(position), 0) + 1 FROM appointment_item), ?2, ?3, ?4)",
+        params![item_id, appointment_id, plan_item_id, procedure_id],
+    )?;
+    ctx.summary.add(keys::APPOINTMENT_ITEMS, 1);
     Ok(())
 }

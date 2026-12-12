@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { tick, untrack, type Snippet } from 'svelte';
+  import { flushSync, tick, untrack, type Snippet } from 'svelte';
   import CommandBar from './lib/CommandBar.svelte';
   import {
     ApiError,
@@ -93,7 +93,7 @@
     importRemittance,
     readDaySheet,
     readMorningHuddle,
-    readPracticeScorecard,
+    readPracticeScorecardTrends,
     readAnalyticsGoals,
     setAnalyticsGoals,
     exportPractice,
@@ -262,7 +262,7 @@
   import type { ReviewChange, ReviewCounts, ReviewsState } from './lib/menu/breakglass';
   import DaySheetCard from './lib/DaySheetCard.svelte';
   import HuddleCard from './lib/HuddleCard.svelte';
-  import ScorecardCard from './lib/ScorecardCard.svelte';
+  import PracticeGoalsView from './lib/PracticeGoalsView.svelte';
   import ExportCard from './lib/ExportCard.svelte';
   import EstimateCard from './lib/EstimateCard.svelte';
   import GoodFaithEstimateCard from './lib/GoodFaithEstimateCard.svelte';
@@ -389,13 +389,13 @@
   import { TaskFlowStopped } from './lib/menu/tasks';
   import { failureText } from './lib/failureText';
   import { needsPermission } from './lib/labels';
-  import type { ApiClientPayload, AppointmentPayload, BatchActionSpecPayload, BreakglassReviewPayload, CreatedApiClientPayload, DaySheetPayload, FamilyStatementPayload, GlobalAutomationStatusPayload, IntegrationPayload, LedgerPayload, ModeKind, MorningHuddlePayload, OfficePayload, OutboundMessagingStatusPayload, PatientClaimsPayload, PatientFormsPayload, PatientReliabilityPayload, PerioExamVersionsPayload, PracticeExportPayload, PracticeScorecardPayload, RecordBundlePayload, ReportIndexEntryPayload, RegistrationPayload, RulePackImportPreviewPayload, RulePackImportResultPayload, SavedWorklistPayload, SessionPayload, StaffTaskPayload, TakePaymentRequest, TlsStatusPayload, WaitlistBoardPayload, WaitlistEntryPayload, WaitlistOfferPayload, WebIntakeRequestPayload, WorkflowAlertPayload, WorkflowApprovalPayload, WorkflowRulePayload, WorkflowRuleVersionPayload, WorkflowRunPayload, WorklistBatchTargetPayload } from './lib/api/types';
+  import type { ApiClientPayload, AppointmentPayload, BatchActionSpecPayload, BreakglassReviewPayload, CreatedApiClientPayload, DaySheetPayload, FamilyStatementPayload, GlobalAutomationStatusPayload, IntegrationPayload, LedgerPayload, ModeKind, MorningHuddlePayload, OfficePayload, OutboundMessagingStatusPayload, PatientClaimsPayload, PatientFormsPayload, PatientReliabilityPayload, PerioExamVersionsPayload, PracticeExportPayload, PracticeScorecardTrendsPayload, RecordBundlePayload, ReportIndexEntryPayload, RegistrationPayload, RulePackImportPreviewPayload, RulePackImportResultPayload, SavedWorklistPayload, SessionPayload, SetAnalyticsGoalsRequest, StaffTaskPayload, TakePaymentRequest, TlsStatusPayload, WaitlistBoardPayload, WaitlistEntryPayload, WaitlistOfferPayload, WebIntakeRequestPayload, WorkflowAlertPayload, WorkflowApprovalPayload, WorkflowRulePayload, WorkflowRuleVersionPayload, WorkflowRunPayload, WorklistBatchTargetPayload } from './lib/api/types';
   import { watchIdle, type IdleWatcher } from './lib/idle';
   import LockScreen from './lib/LockScreen.svelte';
   import { clockSkewNotice, displayName, onServerNoted, serverNow, shiftDate, todayIn } from './lib/time';
   import SignIn from './lib/SignIn.svelte';
 
-  type Screen = 'checking' | 'sign-in' | 'day-book' | 'chart';
+  type Screen = 'checking' | 'sign-in' | 'day-book' | 'chart' | 'goals';
 
   let screen = $state<Screen>('checking');
   let commandContent = $state<Snippet | null>(null);
@@ -430,8 +430,12 @@
   const daySheetView = $derived(daySheetCard.view);
   let huddleCard = $state.raw<Card<HuddleView>>(closedCard());
   const huddleView = $derived(huddleCard.view);
-  let scorecardCard = $state.raw<Card<ScorecardView>>(closedCard());
-  const scorecardView = $derived(scorecardCard.view);
+  let goalsTrends = $state.raw<PracticeScorecardTrendsPayload | null>(null);
+  let goalsLoading = $state(false);
+  let goalsError = $state<string | null>(null);
+  let goalsPeriod = $state('last_6_months');
+  let goalsOfficeId = $state<string | null>(null);
+  let goalsRequestToken = 0;
   let reportCard = $state.raw<Card<ReportView>>(closedCard());
   const reportView = $derived(reportCard.view);
   let estimateCard = $state.raw<Card<EstimateView>>(closedCard());
@@ -454,7 +458,6 @@
 
   type DaySheetView = { sheet: DaySheetPayload; officeName: string; timeZone: string };
   type HuddleView = { huddle: MorningHuddlePayload; timeZone: string };
-  type ScorecardView = { scorecard: PracticeScorecardPayload; period: string; timeZone: string };
 
   type LedgerView = { patient: CurrentPatient; ledger: LedgerPayload; familyStatement: FamilyStatementPayload | null; officeName: string; timeZone: string; today: string; receipt: boolean; highlightedKey: string | null };
 
@@ -463,12 +466,16 @@
   const MENU_HASH_PREFIX = '#menu=';
 
   function writeRoute(push: boolean): void {
-    if (screen !== 'day-book' && screen !== 'chart') return;
+    if (screen !== 'day-book' && screen !== 'chart' && screen !== 'goals') return;
     if (window.location.hash.startsWith(MENU_HASH_PREFIX)) return;
     const patient = current;
     const opened = screen === 'chart' ? chartId : null;
     const patientId = patient !== null && (opened === null || patient.chartId === opened) ? patient.patientId : null;
-    const next = serializeRoute({ chartId: opened, patientId });
+    const next = serializeRoute({
+      chartId: opened,
+      patientId,
+      view: screen === 'goals' ? 'goals' : null,
+    });
     if (window.location.hash === next) return;
     const url = `${window.location.pathname}${window.location.search}${next}`;
     if (push) history.pushState(null, '', url);
@@ -666,6 +673,21 @@
   const shell = createMenuShell({
     read: () => untrack(() => overlay),
     write: (next) => {
+      const prev = untrack(() => overlay);
+      if (prev.type !== 'menu' && next.type === 'menu') {
+        try {
+          flushSync(() => {
+            overlay = next;
+          });
+        } catch {
+          overlay = next;
+        }
+        if (typeof document !== 'undefined') {
+          document.querySelector<HTMLInputElement>('[data-testid="menu-filter"]')?.focus();
+        }
+        return;
+      }
+      if (prev.type === 'closed' && next.type === 'closed') return;
       overlay = next;
     },
     onAltChange: (held) => {
@@ -739,7 +761,7 @@
       ledger_family_statement: () => void printFamilyStatement(),
       show_day_sheet: () => void loadDaySheet(),
       show_morning_huddle: () => void loadMorningHuddle(),
-      show_practice_scorecard: () => void loadPracticeScorecard(),
+      show_practice_scorecard: () => void enterGoals(),
       set_analytics_goals: () => void startSetAnalyticsGoals(),
       print_day_sheet: () => window.print(),
       choose_day_sheet_day: () => void chooseDaySheetDay(),
@@ -1097,7 +1119,7 @@
   let emergencyTypeCount = $state<number | null>(null);
   let placedVisit = $state<{ stamp: number; appointmentId: string; date: string } | null>(null);
   let chartScreen = $state<ReturnType<typeof Chart> | null>(null);
-  const signedIn = $derived(screen === 'day-book' || screen === 'chart');
+  const signedIn = $derived(screen === 'day-book' || screen === 'chart' || screen === 'goals');
   const scheduleAnywhere = $derived(holds('schedule.view'));
   const isMenuOverlayAdmin = $derived(
     sessionHeldAnywhere.includes('setup.catalog') || sessionHeldAnywhere.includes('security.admin'),
@@ -1696,7 +1718,6 @@
       dailyExceptions: exceptionsState.phase !== 'closed',
       workflows: workflowsView !== null,
       huddle: huddleView !== null,
-      scorecard: scorecardView !== null,
     }),
   );
 
@@ -1746,14 +1767,6 @@
 
   function stepHuddle(event: CardEvent<HuddleView>): void {
     huddleCard = advance(huddleCard, event);
-  }
-
-  function closeScorecard(): void {
-    scorecardCard = advance(scorecardCard, { type: 'close' });
-  }
-
-  function stepScorecard(event: CardEvent<ScorecardView>): void {
-    scorecardCard = advance(scorecardCard, event);
   }
 
   function closePerioHistory(): void {
@@ -1835,7 +1848,6 @@
         dailyExceptions: closeExceptions,
         workflows: closeWorkflows,
         huddle: closeHuddle,
-        scorecard: closeScorecard,
       },
       keep,
     );
@@ -3952,61 +3964,93 @@
     }
   }
 
-  async function loadPracticeScorecard(period?: string): Promise<boolean> {
-    registrationToast = null;
-    const wantedPeriod = period ?? scorecardView?.period ?? 'this_month';
-    closeOtherCards('scorecard');
-    stepScorecard({ type: 'open' });
-    const token = scorecardCard.token;
+  const GOALS_PERIOD_OPTIONS = [
+    { id: 'last_6_months', label: 'Last 6 months', key: '6', glyph: 'calendar' as const },
+    { id: 'last_12_months', label: 'Last 12 months', key: '2', glyph: 'calendar' as const },
+    { id: 'this_quarter', label: 'This quarter', key: 'q', glyph: 'calendar' as const },
+    { id: 'last_quarter', label: 'Last quarter', key: 'u', glyph: 'calendar' as const },
+    { id: 'trailing_90_days', label: 'Trailing 90 days', key: '9', glyph: 'calendar' as const },
+    { id: 'this_month', label: 'This month', key: 'm', glyph: 'calendar' as const },
+    { id: 'last_month', label: 'Last month', key: 'l', glyph: 'calendar' as const },
+    { id: 'this_year', label: 'This year', key: 'y', glyph: 'calendar' as const },
+    { id: 'last_year', label: 'Last year', key: 'a', glyph: 'calendar' as const },
+  ];
+
+  async function loadPracticeGoalsTrends(period?: string, scopeOffice?: string | null): Promise<boolean> {
+    const wantedPeriod = period ?? goalsPeriod ?? 'last_6_months';
+    const wantedOffice = scopeOffice === undefined ? goalsOfficeId : scopeOffice;
+    goalsPeriod = wantedPeriod;
+    goalsOfficeId = wantedOffice;
+    const token = ++goalsRequestToken;
+    goalsLoading = true;
+    goalsError = null;
     try {
       const offices = await listOffices();
-      const office = offices.find((entry) => entry.id === officeId) ?? offices[0] ?? null;
-      const scorecard = await readPracticeScorecard({ period: wantedPeriod });
-      if (!isLive(scorecardCard, token)) return false;
-      stepScorecard({
-        type: 'loaded',
-        token,
-        view: {
-          scorecard,
-          period: wantedPeriod,
-          timeZone: office?.timezone ?? 'America/Denver',
-        },
+      knownOffices = offices;
+      const trends = await readPracticeScorecardTrends({
+        period: wantedPeriod,
+        office_id: wantedOffice ?? undefined,
       });
+      if (token !== goalsRequestToken) return false;
+      goalsTrends = trends;
       return true;
     } catch (error) {
-      const live = isLive(scorecardCard, token);
-      stepScorecard({ type: 'failed', token });
-      if (live) reportFailure(error);
+      if (token !== goalsRequestToken) return false;
+      if (error instanceof ApiError && error.status === 401) {
+        handle401(error);
+        return false;
+      }
+      goalsError = failureText(error);
       return false;
+    } finally {
+      if (token === goalsRequestToken) goalsLoading = false;
     }
   }
 
-  async function chooseScorecardPeriod(): Promise<void> {
-    const view = scorecardView;
-    if (view === null) return;
+  function enterGoals(period?: string, scopeOffice?: string | null, push = true): void {
+    if (!holds('report.production')) {
+      screen = 'day-book';
+      writeRoute(false);
+      showRegistrationToast(needsPermission('report.production'));
+      return;
+    }
+    registrationToast = null;
+    closeOtherCards('huddle');
+    closeHuddle();
+    closePerioHistory();
+    chartHistory = [];
+    chartId = null;
+    screen = 'goals';
+    writeRoute(push);
+    void loadPracticeGoalsTrends(period ?? goalsPeriod, scopeOffice);
+  }
+
+  function leaveGoals(push = true): void {
+    if (screen !== 'goals') return;
+    screen = 'day-book';
+    writeRoute(push);
+  }
+
+  async function chooseGoalsPeriod(): Promise<void> {
+    if (screen !== 'goals') return;
     registrationToast = null;
     try {
-      const options = [
-        { id: 'this_month', label: 'This month', key: 'm', glyph: 'calendar' as const },
-        { id: 'last_month', label: 'Last month', key: 'l', glyph: 'calendar' as const },
-        { id: 'this_quarter', label: 'This quarter', key: 'q', glyph: 'calendar' as const },
-        { id: 'last_quarter', label: 'Last quarter', key: 'u', glyph: 'calendar' as const },
-        { id: 'trailing_90_days', label: 'Trailing 90 days', key: '9', glyph: 'calendar' as const },
-        { id: 'last_12_months', label: 'Last 12 months', key: '2', glyph: 'calendar' as const },
-        { id: 'this_year', label: 'This year', key: 'y', glyph: 'calendar' as const },
-        { id: 'last_year', label: 'Last year', key: 'a', glyph: 'calendar' as const },
-      ];
-      const picked = await shell.select(options, { prompt: 'Scorecard period' });
-      if (typeof picked !== 'string' || scorecardView === null) return;
-      await loadPracticeScorecard(picked);
+      const picked = await shell.select(GOALS_PERIOD_OPTIONS, { prompt: 'Practice analytics period' });
+      if (typeof picked !== 'string' || screen !== 'goals') return;
+      await loadPracticeGoalsTrends(picked, goalsOfficeId);
     } catch (error) {
       reportFailure(error);
     }
   }
 
+  async function saveGoalsInline(body: SetAnalyticsGoalsRequest): Promise<void> {
+    await setAnalyticsGoals(body);
+    showRegistrationToast(analyticsGoalsToast());
+    await loadPracticeGoalsTrends(goalsPeriod, goalsOfficeId);
+  }
+
   async function startSetAnalyticsGoals(): Promise<void> {
     registrationToast = null;
-    const reopenPeriod = scorecardView?.period ?? null;
     try {
       await runSetAnalyticsGoals({
         menu: shell,
@@ -4015,8 +4059,8 @@
         newKey: newIdempotencyKey,
       });
       showRegistrationToast(analyticsGoalsToast());
-      if (reopenPeriod !== null) {
-        await loadPracticeScorecard(reopenPeriod);
+      if (screen === 'goals') {
+        await loadPracticeGoalsTrends(goalsPeriod, goalsOfficeId);
       }
     } catch (error) {
       if (error instanceof AnalyticsGoalsStopped) {
@@ -4843,9 +4887,26 @@
       return;
     }
     heldFindEnter = false;
+    if (
+      field &&
+      !(typedInput && inputting) &&
+      (event.isComposing || event.key === 'Unidentified' || event.key === 'Process')
+    ) {
+      return;
+    }
     const key = menuKeyForEvent(event);
-    if (shell.press(key, event.altKey) !== null) event.preventDefault();
+    const pressed = shell.press(key, event.altKey);
+    if (pressed !== null) event.preventDefault();
     else if (event.altKey && event.key === 'Dead') event.preventDefault();
+    else if (
+      field &&
+      !(typedInput && inputting) &&
+      !event.metaKey &&
+      !event.ctrlKey &&
+      (event.key.length === 1 || event.key === 'Backspace')
+    ) {
+      event.preventDefault();
+    }
   }
 
   function onSpace(event: KeyboardEvent): void {
@@ -5024,16 +5085,6 @@
     if (event.isComposing || event.altKey || event.metaKey || event.ctrlKey) return;
     if (event.key === 'Escape') closeHuddle();
     else if (event.key === 't') void chooseHuddleDay();
-    else if (event.key === 'p') window.print();
-    else if (event.key === '?') shell.summon('help');
-  }
-
-  function holdKeysForScorecard(event: KeyboardEvent): void {
-    event.preventDefault();
-    event.stopPropagation();
-    if (event.isComposing || event.altKey || event.metaKey || event.ctrlKey) return;
-    if (event.key === 'Escape') closeScorecard();
-    else if (event.key === 't') void chooseScorecardPeriod();
     else if (event.key === 'p') window.print();
     else if (event.key === '?') shell.summon('help');
   }
@@ -5499,9 +5550,6 @@
       case 'huddle':
         holdKeysForHuddle(event);
         return;
-      case 'scorecard':
-        holdKeysForScorecard(event);
-        return;
     }
     if (contribution === null) return;
     if (event.isComposing) return;
@@ -5566,6 +5614,23 @@
         event.preventDefault();
         event.stopImmediatePropagation();
         armScheduleBackslash();
+        return;
+      }
+    }
+    if (screen === 'goals' && fieldKind(event.target) !== 'text' && fieldKind(event.target) !== 'select') {
+      if (key === 'Escape') {
+        event.preventDefault();
+        leaveGoals();
+        return;
+      }
+      if (key === 't' || key === 'T') {
+        event.preventDefault();
+        void chooseGoalsPeriod();
+        return;
+      }
+      if (key === 'p' || key === 'P') {
+        event.preventDefault();
+        window.print();
         return;
       }
     }
@@ -5714,6 +5779,7 @@
     if (mode !== null) sessionMode = mode;
     const route = parseRoute(window.location.hash);
     if (route.chartId !== null) enterChart(route.chartId, false);
+    else if (route.view === 'goals') enterGoals(undefined, undefined, false);
     else screen = 'day-book';
     if (route.patientId !== null) void readCurrent(route.patientId, route.chartId);
   }
@@ -5753,7 +5819,11 @@
         enterChart(route.chartId, false);
         return;
       }
-      if (screen === 'chart') {
+      if (route.view === 'goals') {
+        enterGoals(undefined, undefined, false);
+        return;
+      }
+      if (screen === 'chart' || screen === 'goals') {
         chartId = null;
         screen = 'day-book';
       }
@@ -5812,7 +5882,25 @@
       {/each}
     </div>
   {/if}
-  <DayBook {placedVisit} {recallStamp} {formsStamp} onmenu={setMenu} menuOpen={overlay.type === 'menu'} {recallFirst} {intent} onintentdone={() => { intent = null; void refreshOfficeWorkflowAlerts(); }} onsignedout={handleScreenSignedOut} onopenchart={enterChart} onshowledger={(patient) => void openLedger(patient)} ongoodfaith={(visit) => void openGoodFaith(visit)} onscancard={(visit) => void startScanInsuranceCard(visit)} {reviewCounts} onshowreviews={() => void openReviews()} {exceptionBadge} onshowexceptions={() => void openDailyExceptions()} onresubmitpredetermination={resubmitPredetermination} initialPlace={schedulePlace} onplace={(place) => (schedulePlace = place)} />
+  <DayBook {placedVisit} {recallStamp} {formsStamp} onmenu={setMenu} menuOpen={overlay.type === 'menu'} {recallFirst} {intent} onintentdone={() => { intent = null; void refreshOfficeWorkflowAlerts(); }} onsignedout={handleScreenSignedOut} onopenchart={enterChart} onshowledger={(patient) => void openLedger(patient)} ongoodfaith={(visit) => void openGoodFaith(visit)} onscancard={(visit) => void startScanInsuranceCard(visit)} {reviewCounts} onshowreviews={() => void openReviews()} {exceptionBadge} onshowexceptions={() => void openDailyExceptions()} onresubmitpredetermination={resubmitPredetermination} onshowgoals={() => enterGoals()} initialPlace={schedulePlace} onplace={(place) => (schedulePlace = place)} />
+{:else if screen === 'goals'}
+  <PracticeGoalsView
+    trends={goalsTrends}
+    loading={goalsLoading}
+    error={goalsError}
+    selectedPeriod={goalsPeriod}
+    offices={knownOffices}
+    selectedOfficeId={goalsOfficeId}
+    permissions={sessionHeldAnywhere}
+    canEditGoals={canEditExceptionThresholds}
+    menuOpen={overlay.type === 'menu'}
+    onback={() => leaveGoals()}
+    onperiodchange={(nextPeriod) => void loadPracticeGoalsTrends(nextPeriod, goalsOfficeId)}
+    onofficechange={(nextOffice) => void loadPracticeGoalsTrends(goalsPeriod, nextOffice)}
+    onsavegoals={saveGoalsInline}
+    onmenu={() => shell.open()}
+    onmenucontribution={setMenu}
+  />
 {/if}
 
 {#if menuView}
@@ -5828,6 +5916,9 @@
     onchoose={shell.choose}
     onconfirm={shell.confirm}
     onclose={shell.close}
+    onpress={(key) => {
+      shell.press(key, false);
+    }}
     ontype={typedInput ? shell.type : undefined}
     oninputconfirm={typedInput ? shell.confirm : undefined}
   />
@@ -5976,17 +6067,6 @@
     onclose={closeHuddle}
     onchangeday={() => void chooseHuddleDay()}
     onopenpatient={(pid) => void openHuddlePatient(pid)}
-  />
-{/if}
-
-{#if scorecardView !== null}
-  <ScorecardCard
-    scorecard={scorecardView.scorecard}
-    selectedPeriod={scorecardView.period}
-    canEditGoals={canEditExceptionThresholds}
-    onclose={closeScorecard}
-    onperiodchange={(nextPeriod) => void loadPracticeScorecard(nextPeriod)}
-    oneditgoals={() => void startSetAnalyticsGoals()}
   />
 {/if}
 

@@ -44,7 +44,7 @@ fn registered_prompts() -> Vec<RegisteredPrompt> {
                 arguments: vec![
                     PromptArgument {
                         name: "period",
-                        description: "Optional period name (this_month, last_month, this_quarter, last_quarter, trailing_90_days, last_12_months).",
+                        description: "Optional period name (this_month, last_month, this_quarter, last_quarter, trailing_90_days, last_6_months, last_12_months).",
                         required: false,
                     },
                     PromptArgument {

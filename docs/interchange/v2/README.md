@@ -10,27 +10,29 @@ A `v2` bundle is a UTF-8 directory containing:
 - `practice.json` (required) — practice name, IANA `timezone`, `buildings[]` (each with address and IANA `timezone`), and `offices[]` (each referencing a `building_source_id`).
 - Optional typed NDJSON (`.jsonl`) streams (one JSON object per line, `additionalProperties: false`, omitted from `manifest.files` when empty):
   1. `procedure_codes.jsonl`
-  2. `providers.jsonl`
-  3. `operatories.jsonl`
-  4. `patients.jsonl`
-  5. `responsible_parties.jsonl`
-  6. `insurance_carriers.jsonl` (`v2`)
-  7. `insurance_plans.jsonl` (`v2`)
-  8. `patient_coverages.jsonl` (`v2`)
-  9. `appointment_types.jsonl`
-  10. `availability_rules.jsonl`
-  11. `appointments.jsonl`
-  12. `completed_procedures.jsonl`
-  13. `treatment_plans.jsonl` (`v2`)
-  14. `clinical_notes.jsonl` (`v2`)
-  15. `perio_exams.jsonl` (`v2`)
-  16. `documents.jsonl` (`v2`)
-  17. `opening_balances.jsonl`
-  18. `historical_ledger_lines.jsonl` (`v2`)
-  19. `historical_claims.jsonl`
-  20. `recall_types.jsonl`
-  21. `patient_recalls.jsonl`
-  22. `exceptions.jsonl`
+  2. `fee_schedules.jsonl` (`v2`)
+  3. `fees.jsonl` (`v2`)
+  4. `providers.jsonl`
+  5. `operatories.jsonl`
+  6. `patients.jsonl`
+  7. `responsible_parties.jsonl`
+  8. `insurance_carriers.jsonl` (`v2`)
+  9. `insurance_plans.jsonl` (`v2`)
+  10. `patient_coverages.jsonl` (`v2`)
+  11. `appointment_types.jsonl`
+  12. `availability_rules.jsonl`
+  13. `appointments.jsonl`
+  14. `completed_procedures.jsonl`
+  15. `treatment_plans.jsonl` (`v2`)
+  16. `clinical_notes.jsonl` (`v2`)
+  17. `perio_exams.jsonl` (`v2`)
+  18. `documents.jsonl` (`v2`)
+  19. `opening_balances.jsonl`
+  20. `historical_ledger_lines.jsonl` (`v2`)
+  21. `historical_claims.jsonl`
+  22. `recall_types.jsonl`
+  23. `patient_recalls.jsonl`
+  24. `exceptions.jsonl`
 - Optional pre-cutover summary (`v2`):
   - `reconciliation_totals.json` — expected source financial totals (positive AR, patient credit, net AR, open claim billed cents, per-account balances), operational counts, and accounted exception counts verified by `prakari-admin reconcile --db <file> --from <bundle-dir>`.
 

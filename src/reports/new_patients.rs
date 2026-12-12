@@ -13,7 +13,7 @@ use crate::permissions::Permission;
 use crate::schedule::BOOKED_EVENT;
 use crate::visit_state::AppointmentStatus;
 
-use super::common::basis_points_cell;
+use super::common::{basis_points_cell, local_day_bounds};
 use super::model::{
     AppliedFilter, Cell, Column, ColumnKind, DefaultPeriod, Definition, Filter, GroupByOption,
     Period, Report, ReportDef, ReportError, ReportGroup, ReportRequest, Row,
@@ -243,8 +243,7 @@ fn first_visits(
     office_id: Option<&str>,
     period: &Period,
 ) -> rusqlite::Result<Vec<StoredNewcomer>> {
-    let from = date_text(period.from);
-    let to = date_text(period.to);
+    let (from, to_exclusive) = local_day_bounds(period);
     let mut statement = db.conn().prepare(
         "SELECT patient.id, person.first_name, person.last_name, \
                 patient.referral_source_id, referral_source.name, referral_source.position, \
@@ -262,7 +261,8 @@ fn first_visits(
          LEFT JOIN referral_source ON referral_source.id = patient.referral_source_id \
          WHERE patient.record_state = ?1 \
            AND (?3 IS NULL OR first.office_id = ?3) \
-           AND substr(first.starts_local, 1, 10) BETWEEN ?4 AND ?5",
+           AND first.starts_local >= ?4 \
+           AND first.starts_local < ?5",
     )?;
     statement
         .query_map(
@@ -271,7 +271,7 @@ fn first_visits(
                 AppointmentStatus::Completed.as_str(),
                 office_id,
                 from,
-                to
+                to_exclusive
             ],
             stored_newcomer,
         )?

@@ -1,6 +1,5 @@
 import type { AnalyticsGoalsPayload, SetAnalyticsGoalsRequest } from '../api/types.ts';
 import { MenuCancel, type MenuSurface } from './controller.ts';
-import { formatCents } from './ledger.ts';
 import type { SelectOption } from './model.ts';
 import { confirmWith } from './register.ts';
 
@@ -22,6 +21,14 @@ export type AnalyticsGoalsFlow = {
   newKey: () => string;
 };
 
+export function formatAnalyticsCents(cents: number): string {
+  const sign = cents < 0 ? '-' : '';
+  const magnitude = Math.abs(cents);
+  const dollars = Math.floor(magnitude / 100).toLocaleString('en-US');
+  const rest = String(magnitude % 100).padStart(2, '0');
+  return `${sign}$${dollars}.${rest}`;
+}
+
 export function formatBasisPoints(bp: number | null): string {
   if (bp === null) return '—';
   return `${(bp / 100).toFixed(1)}%`;
@@ -30,7 +37,7 @@ export function formatBasisPoints(bp: number | null): string {
 export function formatDeltaCents(delta: number | null): string {
   if (delta === null) return '—';
   if (delta === 0) return '$0.00';
-  return delta > 0 ? `+${formatCents(delta)}` : formatCents(delta);
+  return delta > 0 ? `+${formatAnalyticsCents(delta)}` : formatAnalyticsCents(delta);
 }
 
 export function formatDeltaBp(delta: number | null): string {
@@ -83,7 +90,7 @@ export async function runSetAnalyticsGoals(flow: AnalyticsGoalsFlow): Promise<An
       description:
         current.monthly_production_goal_cents === null
           ? 'Not set'
-          : formatCents(current.monthly_production_goal_cents),
+          : formatAnalyticsCents(current.monthly_production_goal_cents),
     },
     {
       id: 'collection_rate_target_pct',
@@ -146,7 +153,7 @@ export async function runSetAnalyticsGoals(flow: AnalyticsGoalsFlow): Promise<An
         throw new AnalyticsGoalsStopped(INVALID_GOAL_AMOUNT);
       }
       next.monthly_production_goal_cents = cents;
-      summary = `Set monthly production goal to ${formatCents(cents)}`;
+      summary = `Set monthly production goal to ${formatAnalyticsCents(cents)}`;
     }
   } else if (picked === 'no_show_rate_max_pct') {
     const raw = (

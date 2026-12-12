@@ -21,8 +21,9 @@ use crate::plans;
 use crate::registration::PlanKind;
 use crate::visit_state::AppointmentStatus;
 pub use prakari_rules::money::{
-    Basis, Coinsurance, FrequencyLimitFacts, Limit, Line, PayerAmounts, Split, Terms,
-    UnknownReason, Used, share, split,
+    Basis, Coinsurance, FrequencyLimitFacts, Limit, Line, LineRule, PayerAmounts, Split, Terms,
+    UnknownReason, Used, cdt_coverage_category, coverage_category_fallback, share, share_lines,
+    split,
 };
 
 const STORE_ESTIMATE: &str = "store_estimate";
@@ -82,6 +83,7 @@ struct ActiveCoverage {
     fee_schedule_id: Option<String>,
     allowed_fee_schedule_id: Option<String>,
     terms: Terms,
+    category_coinsurance: BTreeMap<String, (i64, bool)>,
     family_annual_max_cents: Option<i64>,
     benefit_year_start_month: u32,
     effective_from: NaiveDate,
@@ -97,6 +99,28 @@ impl ActiveCoverage {
         self.allowed_fee_schedule_id
             .as_deref()
             .or(self.fee_schedule_id.as_deref())
+    }
+
+    fn limits_known(&self) -> bool {
+        self.terms.deductible != Limit::Unknown && self.terms.annual_max != Limit::Unknown
+    }
+
+    fn has_coinsurance_terms(&self) -> bool {
+        self.terms.coinsurance != Coinsurance::Unknown || !self.category_coinsurance.is_empty()
+    }
+
+    fn line_terms(&self, category: Option<&str>) -> (Coinsurance, bool) {
+        if let Some(cat) = category {
+            if let Some(&(percent, deductible_applies)) = self.category_coinsurance.get(cat) {
+                return (Coinsurance::Percent(percent), deductible_applies);
+            }
+            if let Some(fallback) = coverage_category_fallback(cat)
+                && let Some(&(percent, deductible_applies)) = self.category_coinsurance.get(fallback)
+            {
+                return (Coinsurance::Percent(percent), deductible_applies);
+            }
+        }
+        (self.terms.coinsurance, true)
     }
 }
 
@@ -182,16 +206,34 @@ fn store(
 }
 
 pub(crate) struct Computed {
-    coverage: ActiveCoverage,
+    coverage: Option<ActiveCoverage>,
     fee_cents: i64,
     allowed_cents: i64,
     in_network: bool,
+    coinsurance: Coinsurance,
     split: Split,
     year: Option<BenefitYearFigure>,
     limit: Option<LimitHit>,
 }
 
 impl Computed {
+    pub(crate) fn self_pay(fee_cents: i64) -> Self {
+        Computed {
+            coverage: None,
+            fee_cents,
+            allowed_cents: fee_cents,
+            in_network: false,
+            coinsurance: Coinsurance::Unknown,
+            split: Split {
+                writeoff_cents: 0,
+                deductible_cents: 0,
+                payer_cents: Some((0, fee_cents)),
+            },
+            year: None,
+            limit: None,
+        }
+    }
+
     pub(crate) fn amounts(&self) -> Option<PayerAmounts> {
         self.split
             .payer_cents
@@ -200,6 +242,10 @@ impl Computed {
                 insurer_cents,
                 patient_cents,
             })
+    }
+
+    pub(crate) fn has_coverage(&self) -> bool {
+        self.coverage.is_some()
     }
 
     pub(crate) fn allowed_cents(&self) -> i64 {
@@ -269,10 +315,11 @@ fn compute_on(
     if coverage.is_dhmo() {
         let copay_cents = dhmo_copay_cents(db, estimate, &coverage, fee_date)?;
         return Ok(Computed {
-            coverage,
+            coverage: Some(coverage),
             fee_cents,
             allowed_cents: copay_cents,
             in_network: true,
+            coinsurance: Coinsurance::Unknown,
             split: dhmo_split(fee_cents, copay_cents),
             year: None,
             limit: None,
@@ -293,20 +340,31 @@ fn compute_on(
         coverage.family_annual_max_cents,
         start,
     )?;
-    let line = Line {
-        fee_cents,
-        allowed_cents,
-        in_network,
+    let category = procedure_code_category(db, estimate.procedure_code_id)?;
+    let (coinsurance, deductible_applies) = coverage.line_terms(category.as_deref());
+    let rule = LineRule {
+        line: Line {
+            fee_cents,
+            allowed_cents,
+            in_network,
+        },
+        coinsurance,
+        deductible_applies,
     };
-    let split = share(&[line], &effective_terms, used)
+    let split = share_lines(&[rule], &effective_terms, used)
         .into_iter()
         .next()
-        .unwrap_or_else(|| split(line, &effective_terms));
+        .unwrap_or_else(|| Split {
+            writeoff_cents: 0,
+            deductible_cents: 0,
+            payer_cents: None,
+        });
     Ok(Computed {
-        coverage,
+        coverage: Some(coverage),
         fee_cents,
         allowed_cents,
         in_network,
+        coinsurance,
         split,
         year: None,
         limit: None,
@@ -347,7 +405,7 @@ pub(crate) fn expected_insurer_cents(
             lines.len()
         ]);
     }
-    if !terms_known(&coverage.terms) {
+    if !coverage.limits_known() || !coverage.has_coinsurance_terms() {
         return Ok(vec![ExpectedLine::default(); lines.len()]);
     }
     let excluding: Vec<&str> = lines.iter().map(|entry| entry.procedure_id).collect();
@@ -362,28 +420,39 @@ pub(crate) fn expected_insurer_cents(
         let window = BenefitWindow::of(coverage.clone(), start);
         let (effective_terms, used) =
             used_before_claim(db, chart_id, &window, first_id, &excluding)?;
-        let mut to_share = Vec::new();
+        let mut to_share: Vec<(usize, LineRule)> = Vec::new();
         for index in indices {
             let entry = &lines[index];
-            let subject = Subject {
-                chart_id,
-                target: Target::Procedure(entry.procedure_id),
-                procedure_code_id: entry.procedure_code_id,
-                phase_on: entry.service_date,
-            };
-            if frequency_limit::reached(db, &coverage.insurance_plan_id, &subject)?.is_some() {
-                expected[index] = ExpectedLine {
-                    expected_cents: Some(0),
-                    expected_deductible_cents: Some(0),
+            let category = procedure_code_category(db, entry.procedure_code_id)?;
+            let (coinsurance, deductible_applies) = coverage.line_terms(category.as_deref());
+            if coinsurance != Coinsurance::Unknown {
+                let subject = Subject {
+                    chart_id,
+                    target: Target::Procedure(entry.procedure_id),
+                    procedure_code_id: entry.procedure_code_id,
+                    phase_on: entry.service_date,
                 };
-            } else {
-                to_share.push(index);
+                if frequency_limit::reached(db, &coverage.insurance_plan_id, &subject)?.is_some() {
+                    expected[index] = ExpectedLine {
+                        expected_cents: Some(0),
+                        expected_deductible_cents: Some(0),
+                    };
+                    continue;
+                }
             }
+            to_share.push((
+                index,
+                LineRule {
+                    line: entry.line,
+                    coinsurance,
+                    deductible_applies,
+                },
+            ));
         }
-        let share_lines: Vec<Line> = to_share.iter().map(|&index| lines[index].line).collect();
-        for (index, split) in to_share
+        let share_rules: Vec<LineRule> = to_share.iter().map(|(_, rule)| *rule).collect();
+        for ((index, _), split) in to_share
             .into_iter()
-            .zip(share(&share_lines, &effective_terms, used))
+            .zip(share_lines(&share_rules, &effective_terms, used))
         {
             expected[index] = split
                 .payer_cents
@@ -450,7 +519,10 @@ pub(crate) fn computed_amounts_and_basis(
 ) -> (Option<PayerAmounts>, Basis) {
     match result {
         Ok(computed) => {
-            if computed.coverage.is_dhmo() {
+            let Some(coverage) = computed.coverage.as_ref() else {
+                return (computed.amounts(), Basis::SelfPay);
+            };
+            if coverage.is_dhmo() {
                 let basis = match &computed.limit {
                     Some(hit) => frequency_basis(hit),
                     None => Basis::Dhmo,
@@ -458,7 +530,7 @@ pub(crate) fn computed_amounts_and_basis(
                 return (computed.amounts(), basis);
             }
             let out_of_network =
-                !computed.in_network && computed.coverage.allowed_fee_schedule_id.is_some();
+                !computed.in_network && coverage.allowed_fee_schedule_id.is_some();
             let basis = match (
                 &computed.limit,
                 computed.split.payer_cents,
@@ -494,18 +566,13 @@ fn frequency_basis(hit: &LimitHit) -> Basis {
     })
 }
 
-fn terms_known(terms: &Terms) -> bool {
-    terms.deductible != Limit::Unknown
-        && terms.annual_max != Limit::Unknown
-        && terms.coinsurance != Coinsurance::Unknown
-}
-
 fn limited_computed(coverage: &ActiveCoverage, line: &PricedYearLine, hit: LimitHit) -> Computed {
     Computed {
-        coverage: coverage.clone(),
+        coverage: Some(coverage.clone()),
         fee_cents: line.fee_cents,
         allowed_cents: line.fee_cents,
         in_network: line.in_network,
+        coinsurance: line.coinsurance,
         split: Split {
             writeoff_cents: 0,
             deductible_cents: 0,
@@ -523,11 +590,15 @@ fn without_limited<'a>(
     priced: Vec<PricedYearLine>,
     results: &mut [Result<Computed, UnknownReason>],
 ) -> rusqlite::Result<Vec<PricedYearLine>> {
-    if !terms_known(&coverage.terms) {
+    if !coverage.limits_known() || (!coverage.is_dhmo() && !coverage.has_coinsurance_terms()) {
         return Ok(priced);
     }
     let mut shared = Vec::new();
     for entry in priced {
+        if !coverage.is_dhmo() && entry.coinsurance == Coinsurance::Unknown {
+            shared.push(entry);
+            continue;
+        }
         let subject = subject_of(entry.index);
         match frequency_limit::reached(db, &coverage.insurance_plan_id, &subject)? {
             Some(hit) => results[entry.index] = Ok(limited_computed(coverage, &entry, hit)),
@@ -549,9 +620,24 @@ pub(crate) fn shared_plan_item_computations(
         return Ok(Vec::new());
     }
     let Some(coverage) = active_primary_coverage_on(db, chart_id, coverage_date)? else {
-        return Ok((0..items.len())
-            .map(|_| Err(UnknownReason::NoCoverage))
-            .collect());
+        return items
+            .iter()
+            .map(|item| {
+                let estimate = NewEstimate {
+                    chart_id,
+                    procedure_code_id: item.procedure_code_id,
+                    office_id,
+                    provider_id,
+                    service_date: coverage_date,
+                };
+                match charged_fee_cents(db, &estimate, item.fee_date) {
+                    Ok(fee_cents) => Ok(Ok(Computed::self_pay(fee_cents))),
+                    Err(CoverageError::NoFee) => Ok(Err(UnknownReason::NoCoverage)),
+                    Err(CoverageError::Database(failure)) => Err(failure),
+                    Err(_) => Ok(Err(UnknownReason::NoCoverage)),
+                }
+            })
+            .collect();
     };
     let in_network = if coverage.is_dhmo() {
         true
@@ -604,11 +690,15 @@ pub(crate) fn shared_plan_item_computations(
                 continue;
             }
         };
+        let category = procedure_code_category(db, item.procedure_code_id)?;
+        let (coinsurance, deductible_applies) = coverage.line_terms(category.as_deref());
         priced.push(PricedYearLine {
             index,
             fee_cents,
             allowed_cents,
             in_network,
+            coinsurance,
+            deductible_applies,
         });
     }
     let subject_of = |index: usize| Subject {
@@ -621,10 +711,11 @@ pub(crate) fn shared_plan_item_computations(
     if coverage.is_dhmo() {
         for entry in priced {
             results[entry.index] = Ok(Computed {
-                coverage: coverage.clone(),
+                coverage: Some(coverage.clone()),
                 fee_cents: entry.fee_cents,
                 allowed_cents: entry.allowed_cents,
                 in_network: true,
+                coinsurance: entry.coinsurance,
                 split: dhmo_split(entry.fee_cents, entry.allowed_cents),
                 year: None,
                 limit: None,
@@ -648,6 +739,8 @@ struct PricedYearLine {
     fee_cents: i64,
     allowed_cents: i64,
     in_network: bool,
+    coinsurance: Coinsurance,
+    deductible_applies: bool,
 }
 
 fn share_by_benefit_year(
@@ -669,15 +762,23 @@ fn share_by_benefit_year(
     for (start, entries) in by_year {
         let window = BenefitWindow::of(coverage.clone(), start);
         let year_share = unclaimed_year_shares(db, chart_id, &window)?;
-        let lines: Vec<Line> = entries
+        let line_rules: Vec<LineRule> = entries
             .iter()
-            .map(|entry| Line {
-                fee_cents: entry.fee_cents,
-                allowed_cents: entry.allowed_cents,
-                in_network: entry.in_network,
+            .map(|entry| LineRule {
+                line: Line {
+                    fee_cents: entry.fee_cents,
+                    allowed_cents: entry.allowed_cents,
+                    in_network: entry.in_network,
+                },
+                coinsurance: entry.coinsurance,
+                deductible_applies: entry.deductible_applies,
             })
             .collect();
-        let splits = share(&lines, &year_share.effective_terms, year_share.used_after);
+        let splits = share_lines(
+            &line_rules,
+            &year_share.effective_terms,
+            year_share.used_after,
+        );
         let mut left =
             benefit_year::maximum_left_at_start(&year_share.effective_terms, year_share.used_after);
         for (entry, split) in entries.into_iter().zip(splits) {
@@ -686,15 +787,18 @@ fn share_by_benefit_year(
                 fee_cents,
                 allowed_cents,
                 in_network,
+                coinsurance,
+                deductible_applies: _,
             } = entry;
             left = left
                 .zip(split.payer_cents)
                 .map(|(left, (insurer_cents, _))| left - insurer_cents);
             results[index] = Ok(Computed {
-                coverage: coverage.clone(),
+                coverage: Some(coverage.clone()),
                 fee_cents,
                 allowed_cents,
                 in_network,
+                coinsurance,
                 split,
                 year: Some(BenefitYearFigure {
                     start,
@@ -932,15 +1036,19 @@ fn share_from(
     entries: Vec<PricedYearLine>,
     used: Used,
 ) -> Used {
-    let lines: Vec<Line> = entries
+    let line_rules: Vec<LineRule> = entries
         .iter()
-        .map(|entry| Line {
-            fee_cents: entry.fee_cents,
-            allowed_cents: entry.allowed_cents,
-            in_network: entry.in_network,
+        .map(|entry| LineRule {
+            line: Line {
+                fee_cents: entry.fee_cents,
+                allowed_cents: entry.allowed_cents,
+                in_network: entry.in_network,
+            },
+            coinsurance: entry.coinsurance,
+            deductible_applies: entry.deductible_applies,
         })
         .collect();
-    let splits = share(&lines, effective_terms, used);
+    let splits = share_lines(&line_rules, effective_terms, used);
     let mut after = used;
     for (entry, split) in entries.into_iter().zip(splits) {
         after.deductible_cents += split.deductible_cents;
@@ -948,10 +1056,11 @@ fn share_from(
             .payer_cents
             .map_or(0, |(insurer_cents, _)| insurer_cents);
         results[entry.index] = Ok(Computed {
-            coverage: coverage.clone(),
+            coverage: Some(coverage.clone()),
             fee_cents: entry.fee_cents,
             allowed_cents: entry.allowed_cents,
             in_network: entry.in_network,
+            coinsurance: entry.coinsurance,
             split,
             year: None,
             limit: None,
@@ -983,11 +1092,15 @@ fn price_claimable(
                         coverage.allowed_fee_schedule_id.as_deref(),
                     )?
                 };
+                let category = procedure_code_category(db, &one.procedure_code_id)?;
+                let (coinsurance, deductible_applies) = coverage.line_terms(category.as_deref());
                 priced.push(PricedYearLine {
                     index,
                     fee_cents: one.procedure.fee_cents,
                     allowed_cents,
                     in_network,
+                    coinsurance,
+                    deductible_applies,
                 });
                 results.push(Err(UnknownReason::NoCoverage));
             }
@@ -1015,10 +1128,11 @@ pub(crate) fn unclaimed_year_shares(
     if coverage.is_dhmo() {
         for entry in priced {
             results[entry.index] = Ok(Computed {
-                coverage: coverage.clone(),
+                coverage: Some(coverage.clone()),
                 fee_cents: entry.fee_cents,
                 allowed_cents: entry.allowed_cents,
                 in_network: true,
+                coinsurance: entry.coinsurance,
                 split: dhmo_split(entry.fee_cents, entry.allowed_cents),
                 year: None,
                 limit: None,
@@ -1069,11 +1183,16 @@ pub(crate) fn insert(
     computed: &Computed,
     command_id: &str,
 ) -> rusqlite::Result<String> {
+    let coverage = computed
+        .coverage
+        .as_ref()
+        .ok_or(rusqlite::Error::InvalidQuery)?;
     insert_estimate(
         db,
         estimate,
-        &computed.coverage,
+        coverage,
         (computed.fee_cents, computed.allowed_cents),
+        computed.coinsurance,
         &computed.split,
         command_id,
     )
@@ -1124,6 +1243,7 @@ fn active_coverage_row(row: &Row) -> rusqlite::Result<ActiveCoverage> {
         fee_schedule_id: row.get(14)?,
         allowed_fee_schedule_id: row.get(2)?,
         terms: plan_terms(row, 3)?,
+        category_coinsurance: BTreeMap::new(),
         family_annual_max_cents: row.get(9)?,
         benefit_year_start_month: row.get(10)?,
         effective_from: row.get::<_, SqlDate>(11)?.0,
@@ -1131,14 +1251,60 @@ fn active_coverage_row(row: &Row) -> rusqlite::Result<ActiveCoverage> {
     })
 }
 
+fn load_plan_category_coinsurance(
+    db: &Db,
+    insurance_plan_id: &str,
+) -> rusqlite::Result<BTreeMap<String, (i64, bool)>> {
+    let mut statement = db.conn().prepare_cached(
+        "SELECT category, coinsurance_percent, deductible_applies \
+         FROM insurance_plan_category_coinsurance \
+         WHERE insurance_plan_id = ?1",
+    )?;
+    statement
+        .query_map([insurance_plan_id], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                (row.get::<_, i64>(1)?, row.get::<_, bool>(2)?),
+            ))
+        })?
+        .collect()
+}
+
+fn procedure_code_category(
+    db: &Db,
+    procedure_code_id: &str,
+) -> rusqlite::Result<Option<String>> {
+    let row: Option<(String, Option<String>)> = db
+        .conn()
+        .prepare_cached("SELECT code, coverage_category FROM procedurecode WHERE id = ?1")?
+        .query_row([procedure_code_id], |row| Ok((row.get(0)?, row.get(1)?)))
+        .optional()?;
+    Ok(row.and_then(|(code, stored)| {
+        stored.or_else(|| cdt_coverage_category(&code).map(str::to_string))
+    }))
+}
+
+fn with_category_coinsurance(
+    db: &Db,
+    coverage: Option<ActiveCoverage>,
+) -> rusqlite::Result<Option<ActiveCoverage>> {
+    let Some(mut cov) = coverage else {
+        return Ok(None);
+    };
+    cov.category_coinsurance = load_plan_category_coinsurance(db, &cov.insurance_plan_id)?;
+    Ok(Some(cov))
+}
+
 fn coverage_by_id(db: &Db, coverage_id: &str) -> rusqlite::Result<Option<ActiveCoverage>> {
-    db.conn()
+    let coverage = db
+        .conn()
         .query_row(
             &format!("{ACTIVE_COVERAGE_SELECT} WHERE coverage.id = ?1"),
             [coverage_id],
             active_coverage_row,
         )
-        .optional()
+        .optional()?;
+    with_category_coinsurance(db, coverage)
 }
 
 fn active_primary_coverage_on(
@@ -1146,7 +1312,8 @@ fn active_primary_coverage_on(
     chart_id: &str,
     service_date: NaiveDate,
 ) -> rusqlite::Result<Option<ActiveCoverage>> {
-    db.conn()
+    let coverage = db
+        .conn()
         .query_row(
             &format!(
                 "{ACTIVE_COVERAGE_SELECT} \
@@ -1157,7 +1324,8 @@ fn active_primary_coverage_on(
             params![chart_id, PRIMARY_ORDINAL, SqlDate(service_date)],
             active_coverage_row,
         )
-        .optional()
+        .optional()?;
+    with_category_coinsurance(db, coverage)
 }
 
 fn plan_terms(row: &Row, first_column: usize) -> rusqlite::Result<Terms> {
@@ -1281,6 +1449,7 @@ fn insert_estimate(
     estimate: &NewEstimate,
     coverage: &ActiveCoverage,
     (fee_cents, allowed_cents): (i64, i64),
+    resolved_coinsurance: Coinsurance,
     split: &Split,
     command_id: &str,
 ) -> rusqlite::Result<String> {
@@ -1296,7 +1465,7 @@ fn insert_estimate(
         (AMOUNT, Some(0), PERCENT, Some(0), UNLIMITED, None)
     } else {
         let (deductible_kind, deductible_cents) = limit_parts(coverage.terms.deductible);
-        let (coinsurance_kind, coinsurance_percent) = coinsurance_parts(coverage.terms.coinsurance);
+        let (coinsurance_kind, coinsurance_percent) = coinsurance_parts(resolved_coinsurance);
         let (annual_max_kind, annual_max_cents) = limit_parts(coverage.terms.annual_max);
         (
             deductible_kind,

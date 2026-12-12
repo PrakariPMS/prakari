@@ -4580,10 +4580,19 @@ fn the_summary_estimate_is_the_split_the_decision_stores_on_the_fee_the_summary_
 }
 
 #[test]
-fn the_summary_estimate_is_absent_without_coverage() {
+fn the_summary_estimate_is_self_pay_without_coverage() {
     let books = books();
     planned_item(&books);
-    assert_eq!(summary_plan(&books).items[0].estimate, None);
+    let item = &summary_plan(&books).items[0];
+    assert_eq!(
+        item.estimate,
+        Some(prakari::coverage::PayerAmounts {
+            writeoff_cents: 0,
+            insurer_cents: 0,
+            patient_cents: PRACTICE_FEE,
+        })
+    );
+    assert_eq!(item.estimate_basis, Some(prakari::coverage::Basis::SelfPay));
 }
 
 #[test]
@@ -4620,11 +4629,21 @@ fn the_summary_estimate_uses_only_the_primary_coverage_active_on_the_office_day(
         let books = books();
         insert_decision_coverage(&books, &books.chart_id, ordinal, from, to, Some(80));
         planned_item(&books);
-        assert_eq!(
-            summary_plan(&books).items[0].estimate.is_some(),
-            shown,
-            "{ordinal} {from} {to:?}"
-        );
+        let item = &summary_plan(&books).items[0];
+        let insured = item.estimate.is_some()
+            && item.estimate_basis != Some(prakari::coverage::Basis::SelfPay);
+        assert_eq!(insured, shown, "{ordinal} {from} {to:?}");
+        if !shown {
+            assert_eq!(
+                item.estimate,
+                Some(prakari::coverage::PayerAmounts {
+                    writeoff_cents: 0,
+                    insurer_cents: 0,
+                    patient_cents: PRACTICE_FEE,
+                })
+            );
+            assert_eq!(item.estimate_basis, Some(prakari::coverage::Basis::SelfPay));
+        }
     }
 }
 
@@ -4641,7 +4660,16 @@ fn the_summary_estimate_ignores_another_charts_coverage() {
         Some(80),
     );
     planned_item(&books);
-    assert_eq!(summary_plan(&books).items[0].estimate, None);
+    let item = &summary_plan(&books).items[0];
+    assert_eq!(
+        item.estimate,
+        Some(prakari::coverage::PayerAmounts {
+            writeoff_cents: 0,
+            insurer_cents: 0,
+            patient_cents: PRACTICE_FEE,
+        })
+    );
+    assert_eq!(item.estimate_basis, Some(prakari::coverage::Basis::SelfPay));
 }
 
 #[test]
@@ -4720,17 +4748,38 @@ fn the_summary_estimate_basis_is_unknown_naming_the_terms_when_the_coverage_term
     assert_ne!(basis.note(), NO_FEE_NOTE);
 }
 
+const SELF_PAY_NOTE: &str = "No insurance coverage on file for this date; full fee is the patient's.";
+
 #[test]
-fn the_summary_estimate_basis_is_unknown_naming_no_coverage_without_coverage() {
+fn the_summary_estimate_basis_is_self_pay_with_fee_or_no_coverage_without_fee() {
     let books = books();
     planned_item(&books);
     let shown = &summary_plan(&books).items[0];
     assert_eq!(shown.fee_cents, Some(PRACTICE_FEE));
-    assert_eq!(shown.estimate, None);
+    assert_eq!(
+        shown.estimate,
+        Some(prakari::coverage::PayerAmounts {
+            writeoff_cents: 0,
+            insurer_cents: 0,
+            patient_cents: PRACTICE_FEE,
+        })
+    );
     let basis = shown.estimate_basis.as_ref().unwrap();
-    assert_eq!(basis.kind(), "unknown");
-    assert_eq!(basis.note(), NO_COVERAGE_NOTE);
+    assert_eq!(basis.kind(), "self_pay");
+    assert_eq!(basis.note(), SELF_PAY_NOTE);
     assert_ne!(basis.note(), NO_FEE_NOTE);
+
+    execute(
+        &books.db,
+        "UPDATE fee SET amount_cents = NULL WHERE fee_schedule_id = ?1 AND procedure_code_id = ?2",
+        [PRACTICE_SCHEDULE, CODE],
+    );
+    let no_fee_shown = &summary_plan(&books).items[0];
+    assert_eq!(no_fee_shown.fee_cents, None);
+    assert_eq!(no_fee_shown.estimate, None);
+    let no_fee_basis = no_fee_shown.estimate_basis.as_ref().unwrap();
+    assert_eq!(no_fee_basis.kind(), "unknown");
+    assert_eq!(no_fee_basis.note(), NO_COVERAGE_NOTE);
 }
 
 #[test]
@@ -5479,7 +5528,7 @@ fn a_decision_that_posts_back_the_figures_the_summary_showed_is_accepted_in_ever
                 execute(&books.db, "DELETE FROM coverage", []);
             },
             true,
-            false,
+            true,
         ),
         (
             "no fee",
@@ -5943,7 +5992,15 @@ fn an_existing_plan_item_picks_up_coverage_added_today_while_keeping_its_present
     let plan_before = summary_plan(&books);
     let before = summary_item(&plan_before, &item);
     assert_eq!(before.fee_cents, Some(PRACTICE_FEE));
-    assert_eq!(before.estimate, None);
+    assert_eq!(
+        before.estimate,
+        Some(prakari::coverage::PayerAmounts {
+            writeoff_cents: 0,
+            insurer_cents: 0,
+            patient_cents: PRACTICE_FEE,
+        })
+    );
+    assert_eq!(before.estimate_basis, Some(prakari::coverage::Basis::SelfPay));
 
     set_clock(&mut books.db, "2026-11-15T18:00:00Z");
     raise_practice_fee(&books, "raise-ucr-cov", "2026-11-15", RAISED_PRACTICE_FEE);
@@ -6077,4 +6134,105 @@ fn plan_items_are_found_by_the_item_they_are_an_alternative_to() {
         .collect::<Result<_, _>>()
         .unwrap();
     assert_eq!(columns, vec!["alternative_to_item_id".to_string()]);
+}
+
+#[test]
+fn a_phase_with_a_priced_item_and_an_unpriced_item_keeps_its_phase_estimate() {
+    const NO_FEE_CODE: &str = "01JA0000000000000000000901";
+    const NO_ALLOWED_CODE: &str = "01JA0000000000000000000902";
+
+    let books = covered_books();
+    execute(
+        &books.db,
+        "INSERT INTO procedurecode (id, practice_id, code) VALUES (?1, ?2, 'CHART')",
+        [NO_FEE_CODE, PRAKARI_PRACTICE],
+    );
+    execute(
+        &books.db,
+        "INSERT INTO procedurecode (id, practice_id, code) VALUES (?1, ?2, 'T0099')",
+        [NO_ALLOWED_CODE, PRAKARI_PRACTICE],
+    );
+    execute(
+        &books.db,
+        "INSERT INTO fee (fee_schedule_id, procedure_code_id, effective_from, amount_cents) \
+         VALUES (?1, ?2, '2020-01-01', 5000)",
+        [PRACTICE_SCHEDULE, NO_ALLOWED_CODE],
+    );
+
+    let items_with_unpriced = [
+        PlannedItem {
+            procedure_code_id: CODE,
+            phase: 1,
+            target: None,
+            material: None,
+            alloy: None,
+        },
+        PlannedItem {
+            procedure_code_id: NO_FEE_CODE,
+            phase: 1,
+            target: None,
+            material: None,
+            alloy: None,
+        },
+    ];
+    let saved = plans::save_plan_version(
+        &books.db,
+        &request("plan-with-unpriced", "plan-with-unpriced"),
+        &PlanVersion {
+            plan: PlanTarget::NewPlan {
+                chart_id: &books.chart_id,
+            },
+            label: "Option A",
+            items: &items_with_unpriced,
+        },
+    )
+    .unwrap();
+
+    let summary = summary_plan(&books);
+    let priced_estimate = summary.items[0].estimate.unwrap();
+    assert_eq!(summary.items[1].fee_cents, None);
+    assert_eq!(summary.items[1].estimate, None);
+    let phase = &summary.phases[0];
+    assert_eq!(phase.fee_cents, PRACTICE_FEE);
+    assert_eq!(phase.writeoff_cents, Some(priced_estimate.writeoff_cents));
+    assert_eq!(phase.insurer_cents, Some(priced_estimate.insurer_cents));
+    assert_eq!(phase.patient_cents, Some(priced_estimate.patient_cents));
+
+    let plan_id: String = books
+        .db
+        .conn()
+        .query_row(
+            "SELECT plan_id FROM treatment_plan_version WHERE id = ?1",
+            [&saved.version_id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let items_with_priced_unknown = [
+        items_with_unpriced[0].clone(),
+        items_with_unpriced[1].clone(),
+        PlannedItem {
+            procedure_code_id: NO_ALLOWED_CODE,
+            phase: 1,
+            target: None,
+            material: None,
+            alloy: None,
+        },
+    ];
+    plans::save_plan_version(
+        &books.db,
+        &request("plan-with-unknown-priced", "plan-with-unknown-priced"),
+        &PlanVersion {
+            plan: PlanTarget::ExistingPlan { plan_id: &plan_id },
+            label: "Option A",
+            items: &items_with_priced_unknown,
+        },
+    )
+    .unwrap();
+
+    let with_unknown = summary_plan(&books);
+    let phase_unknown = &with_unknown.phases[0];
+    assert_eq!(phase_unknown.fee_cents, PRACTICE_FEE + 5000);
+    assert_eq!(phase_unknown.writeoff_cents, None);
+    assert_eq!(phase_unknown.insurer_cents, None);
+    assert_eq!(phase_unknown.patient_cents, None);
 }

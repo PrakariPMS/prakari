@@ -41,7 +41,7 @@ function visitCard(page: Browser, visit: AppointmentPayload | RegExp, privacy = 
 
 async function selectLiveVisit(page: Browser, visit: AppointmentPayload, privacy = false) {
   await visitCard(page, visit, privacy).click();
-  await page.getByTestId('date-label').click();
+  await page.getByTestId('daybook-bar').locator('.brand').click();
 }
 
 async function billingSignIn(page: Browser): Promise<PermissionsPayload> {
@@ -91,14 +91,14 @@ test('j selects the next visit in time order, and bracket keys change the day', 
   assert.ok(before);
   const visits = (await liveBook(page)).appointments.filter((entry) => entry.status !== 'cancelled');
   assert.ok(visits.length >= 2);
-  await page.getByTestId('date-label').click();
+  await page.getByTestId('daybook-bar').locator('.brand').click();
   await page.press('j');
   await expect(page.getByTestId('panel-name')).toHaveText(visits[0].patient_name);
   await expect(visitCard(page, visits[0])).toHaveAttribute('aria-pressed', 'true');
   await page.press('j');
   await expect(page.getByTestId('panel-name')).toHaveText(visits[1].patient_name);
   await expect(visitCard(page, visits[1])).toHaveAttribute('aria-pressed', 'true');
-  await page.getByTestId('date-label').click();
+  await page.getByTestId('daybook-bar').locator('.brand').click();
   await page.press(']');
   await expect(page.getByTestId('date-label')).toHaveAttribute('data-date', nextIso(before ?? ''));
   await page.press('[');
@@ -107,7 +107,7 @@ test('j selects the next visit in time order, and bracket keys change the day', 
 
 test('question mark lists find patient on f and slash', async ({ page }) => {
   await signIn(page);
-  await page.getByTestId('date-label').click();
+  await page.getByTestId('daybook-bar').locator('.brand').click();
   await page.press('?');
   const list = page.getByRole('dialog', { name: 'Keybindings' });
   await expect(list).toBeVisible();
@@ -147,7 +147,7 @@ test('hash menu view opens view on load and on hashchange, and hash menu nope op
 });
 
 async function openFind(page: Browser) {
-  await page.getByTestId('date-label').click();
+  await page.getByTestId('daybook-bar').locator('.brand').click();
   await page.press('/');
   await expect(page.getByTestId('menu-title')).toHaveText('Find patient');
 }
@@ -209,7 +209,7 @@ test('bare space on the day book opens no menu and presses a focused button like
   await signIn(page);
   const before = await dateOf(page);
   assert.ok(before);
-  await page.getByTestId('date-label').click();
+  await page.getByTestId('daybook-bar').locator('.brand').click();
   await page.press('Space');
   await expect(page.getByRole('dialog', { name: 'Command menu' })).toHaveCount(0);
   await page.getByRole('button', { name: 'Next day' }).focus();
@@ -220,7 +220,7 @@ test('bare space on the day book opens no menu and presses a focused button like
 
 async function selectVisit(page: Browser, name: RegExp) {
   await page.getByRole('button', { name }).click();
-  await page.getByTestId('date-label').click();
+  await page.getByTestId('daybook-bar').locator('.brand').click();
 }
 
 test('control space a s shows In chair', async ({ page }) => {
@@ -232,7 +232,7 @@ test('control space a s shows In chair', async ({ page }) => {
   await page.press('a');
   await page.press('r');
   await expect(card).toContainText(/Waiting · \d+m/);
-  await page.getByTestId('date-label').click();
+  await page.getByTestId('daybook-bar').locator('.brand').click();
   await page.press('Control+Space');
   await page.press('a');
   await page.press('s');
@@ -344,7 +344,7 @@ test('a billing user without chart view breaks glass for the selected visit and 
 
 test('control space o 6 highlights 60 minute gaps and the pill removes them', async ({ page }) => {
   await signIn(page);
-  await page.getByTestId('date-label').click();
+  await page.getByTestId('daybook-bar').locator('.brand').click();
   const cursor = await page.fetchCursor();
   await page.press('Control+Space');
   await page.press('o');
@@ -391,7 +391,7 @@ async function showDate(page: Browser, iso: string) {
   for (let step = 0; step < 21; step += 1) {
     const shown = await dateOf(page);
     if (shown === iso) return;
-    await page.getByTestId('date-label').click();
+    await page.getByTestId('daybook-bar').locator('.brand').click();
     await page.press(shown !== null && shown > iso ? '[' : ']');
     await page.getByTestId('date-label').matches(`result.found && result.node.getAttribute('data-date') !== ${JSON.stringify(shown ?? '')}`);
   }

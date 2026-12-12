@@ -13,7 +13,7 @@ use crate::permissions::Permission;
 use crate::visit_state::AppointmentStatus;
 
 use super::availability_window::{AvailabilityQuery, load_resource_availability};
-use super::common::scoped_offices;
+use super::common::{local_day_bounds, scoped_offices};
 
 use super::model::{
     AppliedFilter, Cell, Column, ColumnKind, DefaultPeriod, Definition, Filter, Period, Report,
@@ -216,7 +216,8 @@ fn load(
          JOIN patient ON patient.id = chart.patient_id \
          JOIN person ON person.id = patient.person_id \
          WHERE appointment.status = ?1 \
-           AND substr(appointment.starts_local, 1, 10) BETWEEN ?4 AND ?5 \
+           AND appointment.starts_local >= ?4 \
+           AND appointment.starts_local < ?5 \
            AND (?6 IS NULL OR appointment.office_id = ?6) \
            AND EXISTS ( \
              SELECT 1 FROM resource_reservation \
@@ -224,11 +225,17 @@ fn load(
                AND resource_reservation.role = ?2 \
                AND (?3 IS NULL OR resource_reservation.provider_id = ?3))",
     )?;
-    let from = dates::date_text(period.from);
-    let to = dates::date_text(period.to);
+    let (from, to_exclusive) = local_day_bounds(period);
     let rows = statement
         .query_map(
-            params![COMPLETED, HYGIENIST, provider_id, from, to, office_id],
+            params![
+                COMPLETED,
+                HYGIENIST,
+                provider_id,
+                from,
+                to_exclusive,
+                office_id
+            ],
             |row| {
                 Ok(Stored {
                     appointment_id: row.get(0)?,
@@ -266,11 +273,12 @@ fn hygienist_name(
 
 fn next_hygiene(
     db: &Db,
+    practice_zone: chrono_tz::Tz,
     chart_id: &str,
     starts_local: &str,
     visit_on: NaiveDate,
 ) -> Result<Option<NextVisit>, ReportError> {
-    let mut statement = db.conn().prepare(
+    let mut statement = db.conn().prepare_cached(
         "SELECT appointment.starts_local, event.occurred_at \
          FROM appointment \
          JOIN resource_reservation reservation \
@@ -286,7 +294,7 @@ fn next_hygiene(
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     for (later_starts, occurred_at) in rows {
-        let booked_on = local_time::the_practice_date_at(db, occurred_at)?;
+        let booked_on = local_time::date_in_zone(practice_zone, occurred_at);
         if booked_on > visit_on {
             continue;
         }
@@ -317,6 +325,8 @@ fn hygiene_visits(
     provider_id: Option<&str>,
     period: &Period,
 ) -> Result<Vec<Visit>, ReportError> {
+    let practice_id = local_time::the_practice_id(db)?;
+    let practice_zone = local_time::practice_zone(db, &practice_id)?;
     let mut visits = Vec::new();
     for row in load(db, office_id, provider_id, period)? {
         let visit_on = date_of(&row.starts_local)?;
@@ -325,7 +335,13 @@ fn hygiene_visits(
         }
         let minutes = duration_minutes(&row.starts_local, &row.ends_local)?;
         visits.push(Visit {
-            next: next_hygiene(db, &row.chart_id, &row.starts_local, visit_on)?,
+            next: next_hygiene(
+                db,
+                practice_zone,
+                &row.chart_id,
+                &row.starts_local,
+                visit_on,
+            )?,
             hygienist: hygienist_name(db, &row.appointment_id, provider_id)?,
             appointment_id: row.appointment_id,
             patient_id: row.patient_id,
@@ -400,7 +416,8 @@ fn failed_appointment_counts(
         "SELECT appointment.office_id, appointment.starts_local, appointment.status \
          FROM appointment \
          WHERE appointment.status IN (?1, ?2, ?3, ?4) \
-           AND substr(appointment.starts_local, 1, 10) BETWEEN ?7 AND ?8 \
+           AND appointment.starts_local >= ?7 \
+           AND appointment.starts_local < ?8 \
            AND (?9 IS NULL OR appointment.office_id = ?9) \
            AND NOT EXISTS ( \
              SELECT 1 FROM appointment replacement \
@@ -411,8 +428,7 @@ fn failed_appointment_counts(
                AND resource_reservation.role = ?5 \
                AND (?6 IS NULL OR resource_reservation.provider_id = ?6))",
     )?;
-    let from = dates::date_text(period.from);
-    let to = dates::date_text(period.to);
+    let (from, to_exclusive) = local_day_bounds(period);
     let rows = statement
         .query_map(
             params![
@@ -423,7 +439,7 @@ fn failed_appointment_counts(
                 HYGIENIST,
                 provider_id,
                 from,
-                to,
+                to_exclusive,
                 office_id
             ],
             |row| {

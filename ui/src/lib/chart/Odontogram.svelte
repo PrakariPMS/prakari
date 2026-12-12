@@ -4,10 +4,10 @@
   import { FLAG_PATH, stateClass } from './chartStates';
   import { entryIdsForGlyph } from './glyphEntry';
   import {
-    CAPTION_Y,
     chartHeight,
     chartTop,
     CHART_W,
+    COL_W,
     SIDE_TRIM,
     VIEW_W,
     LOWER_Y,
@@ -15,10 +15,12 @@
     TOOTH_W,
     UPPER_Y,
     chipFrame,
+    chipFrames,
     columnX,
     crownMidY,
     labelLocal,
     midlineEnds,
+    orientationY,
     poseShift,
     regionBarY,
     regionLabelY,
@@ -115,11 +117,30 @@
   }
 
   const drawing = $derived(chartDrawing(state, selected, showPrimary));
-  const height = $derived(chartHeight(drawing.regions.some((region) => region.place === 'under')));
+  const height = $derived(chartHeight(drawing.regions));
   const top = $derived(chartTop(drawing.regions));
   const chip = chipFrame();
+  const chipFrameById = $derived.by(() => {
+    const frames = chipFrames(drawing.regions);
+    const map = new Map<string, { x: number; y: number; width: number; height: number }>();
+    let chipIndex = 0;
+    for (const region of drawing.regions) {
+      if (region.place !== 'chip') continue;
+      const frame = frames[chipIndex];
+      if (frame) map.set(region.testId, frame);
+      chipIndex += 1;
+    }
+    return map;
+  });
+  const sideY = orientationY();
   const midline = midlineEnds();
   const SURFACE_ORDER: SurfaceSlot[] = ['B', 'F', 'M', 'D', 'O', 'I', 'L'];
+
+  function fitLabel(text: string, maxPx: number): string {
+    const maxChars = Math.max(6, Math.floor(maxPx / 5.4));
+    if (text.length <= maxChars) return text;
+    return `${text.slice(0, maxChars - 1).trimEnd()}…`;
+  }
 
   function paintClass(legend: LegendPayload, shade: string, kind: string): string {
     const missing = kind === 'missing' ? 'kind-missing' : '';
@@ -173,7 +194,8 @@
 
   function regionFlagTransform(region: DrawnRegion): string {
     if (region.place === 'chip') {
-      return `translate(${chip.x + chip.width - 20} ${chip.y + 3}) scale(${FLAG_SCALE})`;
+      const frame = chipFrameById.get(region.testId) ?? chip;
+      return `translate(${frame.x + frame.width - 20} ${frame.y + 3}) scale(${FLAG_SCALE})`;
     }
     const x = columnX(region.toColumn) + TOOTH_W + 6 - FLAG_BESIDE_REGION_END;
     return `translate(${x} ${labelY(region) - FLAG_ABOVE_REGION_LABEL}) scale(${FLAG_SCALE})`;
@@ -195,22 +217,27 @@
   aria-label="Odontogram"
 >
   <rect class="stage" x={SIDE_TRIM} y={top} width={VIEW_W} height={height - top}></rect>
-  <text class="side" x={PAD_X} y={top + CAPTION_Y}>PATIENT RIGHT</text>
-  <text class="side" x={CHART_W - PAD_X} y={top + CAPTION_Y} text-anchor="end">PATIENT LEFT</text>
+  <text class="side" x={PAD_X} y={sideY}>PATIENT RIGHT</text>
+  <text class="side" x={CHART_W - PAD_X} y={sideY} text-anchor="end">PATIENT LEFT</text>
   <line class="midline" x1={midline.x} y1={midline.y1} x2={midline.x} y2={midline.y2}></line>
 
   {#each drawing.regions as region (region.testId)}
     {#if region.place === 'chip'}
+      {@const frame = chipFrameById.get(region.testId) ?? chip}
+      {@const labelMaxPx = frame.width - (region.referred ? 28 : 16)}
       <g data-testid={region.testId} class={paintClass(region.legend, region.shade, 'region')} stroke-dasharray={region.dash}>
-        <rect class="chip" x={chip.x} y={chip.y} width={chip.width} height={chip.height} rx="11"></rect>
-        <text class="label" x={CHART_W / 2} y={chip.y + 15} text-anchor="middle">{region.label}</text>
-        <title>{region.code}</title>
+        <rect class="chip" x={frame.x} y={frame.y} width={frame.width} height={frame.height} rx="11"></rect>
+        <text class="label" x={frame.x + (frame.width - (region.referred ? 12 : 0)) / 2} y={frame.y + 15} text-anchor="middle">
+          {fitLabel(region.label, labelMaxPx)}
+        </text>
+        <title>{region.code === region.label ? region.label : `${region.code} · ${region.label}`}</title>
       </g>
     {:else}
+      {@const bracketPx = (region.toColumn - region.fromColumn + 1) * COL_W - (region.referred ? 24 : 8)}
       <g data-testid={region.testId} class={paintClass(region.legend, region.shade, 'region')} stroke-dasharray={region.dash}>
         <path class="bracket" d={bracketPath(region)}></path>
-        <text class="label" x={labelX(region)} y={labelY(region)} text-anchor="middle">{region.label}</text>
-        <title>{region.code}</title>
+        <text class="label" x={labelX(region)} y={labelY(region)} text-anchor="middle">{fitLabel(region.label, bracketPx)}</text>
+        <title>{region.code === region.label ? region.label : `${region.code} · ${region.label}`}</title>
       </g>
     {/if}
     {#if region.referred}
@@ -350,7 +377,19 @@
         </g>
       {/if}
       {#if tooth.ghost || tooth.tags.length > 0}
-        <text class="tags" x={TOOTH_W / 2} y={labels.tag}>
+        {@const tagParts = [
+          tooth.ghost ? 'MISS' : '',
+          ...shown.map((tag) => tag.text),
+          tooth.tags.length > 2 ? '+' : '',
+        ].filter(Boolean)}
+        {@const tagLine = tagParts.join(' ')}
+        <text
+          class="tags"
+          x={TOOTH_W / 2}
+          y={labels.tag}
+          textLength={tagLine.length > 9 ? TOOTH_W - 4 : undefined}
+          lengthAdjust={tagLine.length > 9 ? 'spacingAndGlyphs' : undefined}
+        >
           {#if tooth.ghost}<tspan>MISS</tspan>{/if}{#each shown as tag, index (`${tag.text}~${tag.legend}`)}{#if tooth.ghost || index > 0}{' '}{/if}<tspan>{tag.text}</tspan>{/each}{#if tooth.tags.length > 2}{' +'}{/if}
         </text>
       {/if}

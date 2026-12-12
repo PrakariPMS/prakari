@@ -1438,7 +1438,9 @@ fn store_decision_estimate(
         deciding,
     )?;
     match version_estimates.get(plan_item_id) {
-        Some(Ok(computed)) => Ok(Some(coverage::insert(db, &estimate, computed, command_id)?)),
+        Some(Ok(computed)) if computed.has_coverage() => {
+            Ok(Some(coverage::insert(db, &estimate, computed, command_id)?))
+        }
         _ => Ok(None),
     }
 }

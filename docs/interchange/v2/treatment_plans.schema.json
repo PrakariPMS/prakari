@@ -8,6 +8,7 @@
     "source_id": { "type": "string", "minLength": 1 },
     "patient_source_id": { "type": "string", "minLength": 1 },
     "label": { "type": "string", "minLength": 1 },
+    "presented_on": { "type": ["string", "null"], "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
     "items": {
       "type": "array",
       "minItems": 1,
@@ -22,6 +23,7 @@
           "tooth": { "type": ["string", "null"] },
           "surfaces": { "type": ["string", "null"] },
           "status": { "type": "string", "enum": ["proposed", "accepted", "declined"] },
+          "presented_on": { "type": ["string", "null"], "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
           "material": {
             "type": ["string", "null"],
             "enum": [
@@ -39,7 +41,8 @@
           "alloy": {
             "type": ["string", "null"],
             "enum": ["high_noble", "noble", "base", null]
-          }
+          },
+          "appointment_source_id": { "type": ["string", "null"] }
         }
       }
     }

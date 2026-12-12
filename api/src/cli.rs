@@ -22,6 +22,7 @@ const SNAPSHOT_MINUTES_FLAG: &str = "--snapshot-minutes";
 const SNAPSHOT_KEEP_FLAG: &str = "--snapshot-keep";
 const TEST_CLOCK_FLAG: &str = "--test-clock";
 const OFFICE_NETWORK_FLAG: &str = "--office-network";
+const NO_REMOTE_SECOND_FACTOR_FLAG: &str = "--no-remote-second-factor";
 const TLS_BIND_FLAG: &str = "--tls-bind";
 const TLS_DIR_FLAG: &str = "--tls-dir";
 const MANAGED_BACKUP_KEYS_FLAG: &str = "--managed-backup-keys";
@@ -75,6 +76,7 @@ pub struct Config {
     pub share: Option<PathBuf>,
     pub test_clock: bool,
     pub office_networks: Vec<Cidr>,
+    pub no_remote_second_factor: bool,
     pub tls_bind: Option<SocketAddr>,
     pub tls_dir: Option<PathBuf>,
     pub managed_backup: Option<ManagedBackupSettings>,
@@ -151,6 +153,7 @@ pub fn parse(arguments: impl IntoIterator<Item = String>) -> Result<Config, CliE
     let mut share: Option<PathBuf> = None;
     let mut test_clock = false;
     let mut office_networks: Vec<Cidr> = Vec::new();
+    let mut no_remote_second_factor = false;
     let mut tls_bind: Option<String> = None;
     let mut tls_dir: Option<PathBuf> = None;
     let mut managed_backup_keys: Option<PathBuf> = None;
@@ -193,6 +196,7 @@ pub fn parse(arguments: impl IntoIterator<Item = String>) -> Result<Config, CliE
                 let cidr = Cidr::parse(&text).map_err(|_| CliError::InvalidOfficeNetwork(text))?;
                 office_networks.push(cidr);
             }
+            NO_REMOTE_SECOND_FACTOR_FLAG => no_remote_second_factor = true,
             TLS_BIND_FLAG => {
                 tls_bind = Some(
                     arguments
@@ -252,6 +256,7 @@ pub fn parse(arguments: impl IntoIterator<Item = String>) -> Result<Config, CliE
         share,
         test_clock,
         office_networks,
+        no_remote_second_factor,
         tls_bind: parsed_tls_bind,
         tls_dir,
         managed_backup,

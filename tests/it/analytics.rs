@@ -48,6 +48,16 @@ fn new_period_names_and_prior_period_resolve_consistently() {
     assert_eq!(last_12.from, date("2025-12-01"));
     assert_eq!(last_12.to, date("2026-11-30"));
 
+    let last_6 = ReportRequest {
+        period: Some(PeriodName::Last6Months),
+        ..ReportRequest::default()
+    }
+    .resolve_period(&books.db, DefaultPeriod::ThisMonth)
+    .unwrap()
+    .unwrap();
+    assert_eq!(last_6.from, date("2026-06-01"));
+    assert_eq!(last_6.to, date("2026-11-30"));
+
     // Reports index / production honors trailing_90_days and last_12_months
     let report = catalog::run_report(
         &books.db,
@@ -405,4 +415,201 @@ fn practice_scorecard_computes_deltas_attaches_goals_and_gates_financial_kpis() 
     assert_eq!(prod_only.net_collections_cents.current, None);
     assert_eq!(prod_only.collection_rate_bp.current, None);
     assert_eq!(prod_only.ar_total_cents, None);
+}
+
+#[test]
+fn practice_scorecard_cache_hits_audit_reads_invalidate_on_write_and_isolate_reader_scopes() {
+    let mut books = books();
+    books.db.set_clock(Clock::Fixed(fixed_noon(2026, 11, 15)));
+    insert_code(&books.db, "code-crown", "D2740");
+    insert_fee(&books.db, PRACTICE_SCHEDULE, "code-crown", Some(100_000));
+
+    let proc_id = clinical::complete_procedure(
+        &books.db,
+        &request("sc-cache-1", "h"),
+        &CompletedProcedure {
+            chart_id: &books.chart_id,
+            procedure_code_id: "code-crown",
+            service_date: date("2026-11-05"),
+            provider_id: PRAKARI_PROVIDER,
+            office_id: PRAKARI_OFFICE,
+            target: whole_mouth(),
+            plan_item_id: None,
+            appointment_id: None,
+            material: None,
+            alloy: None,
+            missing_tooth_override: None,
+        },
+    )
+    .unwrap()
+    .procedure_id;
+    charges::post_charge(&books.db, &request("sc-cache-chg-1", "h"), &proc_id).unwrap();
+
+    let req = ScorecardRequest {
+        period: None,
+        from: Some(date("2026-11-01")),
+        to: Some(date("2026-11-16")),
+        office_id: Some(PRAKARI_OFFICE.to_string()),
+    };
+
+    let first = analytics::practice_scorecard(&books.db, &READER, &req).unwrap();
+    let second = analytics::practice_scorecard(&books.db, &READER, &req).unwrap();
+    assert_eq!(first, second);
+    let audit_count: i64 = books
+        .db
+        .conn()
+        .query_row(
+            "SELECT COUNT(*) FROM audit_event WHERE action = 'practice_scorecard' AND outcome = 'success'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(audit_count, 2, "cache hits must still write read audits");
+
+    // Different permission scopes must not share a cached scorecard.
+    let prod_user = "01JA0000000000000000000831";
+    create_role(
+        &books.db,
+        "test-role-sc-cache-prod",
+        "Cache Prod Only",
+        &[Permission::ReportProduction],
+    );
+    insert_user(&books.db, prod_user, "Cache Prod Reader");
+    assign_role(&books.db, prod_user, "test-role-sc-cache-prod", None);
+    let scoped =
+        analytics::practice_scorecard(&books.db, &Reader { user_id: prod_user }, &req).unwrap();
+    assert!(!scoped.includes_financial);
+    assert_eq!(scoped.net_collections_cents.current, None);
+    assert_eq!(scoped.ar_total_cents, None);
+
+    // Writing a new charge invalidates the cache immediately.
+    let proc_id_2 = clinical::complete_procedure(
+        &books.db,
+        &request("sc-cache-2", "h"),
+        &CompletedProcedure {
+            chart_id: &books.chart_id,
+            procedure_code_id: "code-crown",
+            service_date: date("2026-11-06"),
+            provider_id: PRAKARI_PROVIDER,
+            office_id: PRAKARI_OFFICE,
+            target: whole_mouth(),
+            plan_item_id: None,
+            appointment_id: None,
+            material: None,
+            alloy: None,
+            missing_tooth_override: None,
+        },
+    )
+    .unwrap()
+    .procedure_id;
+    charges::post_charge(&books.db, &request("sc-cache-chg-2", "h"), &proc_id_2).unwrap();
+
+    let after_charge = analytics::practice_scorecard(&books.db, &READER, &req).unwrap();
+    assert_eq!(after_charge.net_production_cents.current, Some(200_000));
+    assert_eq!(after_charge.ar_total_cents, Some(200_000));
+
+    // Updating analytics goals also invalidates the cache immediately.
+    let updated_goals = AnalyticsGoals {
+        monthly_production_goal_cents: Some(300_000),
+        ..AnalyticsGoals::default()
+    };
+    practice_preferences::set_analytics_goals(&books.db, &request("sc-cache-goals", "h"), updated_goals)
+        .unwrap();
+    let after_goals = analytics::practice_scorecard(&books.db, &READER, &req).unwrap();
+    assert_eq!(after_goals.net_production_cents.target, Some(300_000));
+}
+
+#[test]
+fn practice_scorecard_trends_defaults_to_last_6_months_gates_financial_audits_reads_and_invalidates_on_write() {
+    let mut books = books();
+    books.db.set_clock(Clock::Fixed(fixed_noon(2026, 11, 15)));
+    insert_code(&books.db, "code-crown", "D2740");
+    insert_fee(&books.db, PRACTICE_SCHEDULE, "code-crown", Some(100_000));
+
+    let proc_id = clinical::complete_procedure(
+        &books.db,
+        &request("tr-1", "h"),
+        &CompletedProcedure {
+            chart_id: &books.chart_id,
+            procedure_code_id: "code-crown",
+            service_date: date("2026-11-05"),
+            provider_id: PRAKARI_PROVIDER,
+            office_id: PRAKARI_OFFICE,
+            target: whole_mouth(),
+            plan_item_id: None,
+            appointment_id: None,
+            material: None,
+            alloy: None,
+            missing_tooth_override: None,
+        },
+    )
+    .unwrap()
+    .procedure_id;
+    charges::post_charge(&books.db, &request("tr-chg-1", "h"), &proc_id).unwrap();
+
+    let default_req = ScorecardRequest {
+        period: None,
+        from: None,
+        to: None,
+        office_id: Some(PRAKARI_OFFICE.to_string()),
+    };
+    let first = analytics::practice_scorecard_trends(&books.db, &READER, &default_req).unwrap();
+    assert_eq!(first.scorecard.period.from, date("2026-06-01"));
+    assert_eq!(first.scorecard.period.to, date("2026-11-30"));
+    assert_eq!(first.months.len(), 6);
+    assert_eq!(
+        first.months.iter().map(|m| m.month.as_str()).collect::<Vec<_>>(),
+        vec!["2026-06", "2026-07", "2026-08", "2026-09", "2026-10", "2026-11"]
+    );
+    // Months without activity do not fabricate 0% rates
+    assert_eq!(first.months[0].net_production_cents, Some(0));
+    assert_eq!(first.months[0].net_collections_cents, Some(0));
+    assert_eq!(first.months[0].collection_rate_bp, None);
+    assert_eq!(first.months[0].case_acceptance_rate_bp, None);
+    assert_eq!(first.months[0].no_show_rate_bp, None);
+    assert_eq!(first.months[5].net_production_cents, Some(100_000));
+    assert_eq!(first.months[5].collection_rate_bp, Some(0));
+
+    let second = analytics::practice_scorecard_trends(&books.db, &READER, &default_req).unwrap();
+    assert_eq!(first, second);
+    let audit_count: i64 = books
+        .db
+        .conn()
+        .query_row(
+            "SELECT COUNT(*) FROM audit_event WHERE action = 'practice_scorecard_trends' AND outcome = 'success'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(audit_count, 2, "trends cache hits must still write read audits");
+
+    // Non-financial reader receives None for net collections and collection rate across months
+    let prod_user = "01JA0000000000000000000832";
+    create_role(
+        &books.db,
+        "test-role-trends-prod",
+        "Trends Prod Only",
+        &[Permission::ReportProduction],
+    );
+    insert_user(&books.db, prod_user, "Trends Prod Reader");
+    assign_role(&books.db, prod_user, "test-role-trends-prod", None);
+    let scoped =
+        analytics::practice_scorecard_trends(&books.db, &Reader { user_id: prod_user }, &default_req)
+            .unwrap();
+    assert!(!scoped.scorecard.includes_financial);
+    assert!(scoped.months.iter().all(|m| m.net_collections_cents.is_none() && m.collection_rate_bp.is_none()));
+
+    // Updating goals invalidates cached trends immediately
+    practice_preferences::set_analytics_goals(
+        &books.db,
+        &request("tr-goals-1", "h"),
+        AnalyticsGoals {
+            collection_rate_target_pct: Some(97),
+            ..AnalyticsGoals::default()
+        },
+    )
+    .unwrap();
+    let after_goals =
+        analytics::practice_scorecard_trends(&books.db, &READER, &default_req).unwrap();
+    assert_eq!(after_goals.scorecard.goals.collection_rate_target_pct, Some(97));
 }

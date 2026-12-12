@@ -325,7 +325,8 @@ async fn credentials_session(
     ip: IpAddr,
     device: String,
 ) -> Result<Response, ApiError> {
-    let outside_office = !office_network::contains(&app.office_networks, ip);
+    let outside_office =
+        !app.no_remote_second_factor && !office_network::contains(&app.office_networks, ip);
     let address = ip.to_string();
     let mut final_outcome = None;
     for attempt in 0..ARGON2_MAX_RETRIES {

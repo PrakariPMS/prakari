@@ -132,8 +132,9 @@ use crate::payload::{
 use crate::payload::{
     AnalyticsGoalsPayload, HuddleProviderSummaryPayload, HuddleVisitHighlightPayload,
     HuddleYesterdayPayload, KpiComparisonPayload, MenuOverlayPayload, MorningHuddlePayload,
-    PerioThresholdsPayload, PracticeScorecardPayload, SetAnalyticsGoalsRequest,
-    SetMenuOverlayRequest, SetPerioThresholdsRequest,
+    PerioThresholdsPayload, PracticeScorecardPayload, PracticeScorecardTrendsPayload,
+    ScorecardMonthPointPayload, SetAnalyticsGoalsRequest, SetMenuOverlayRequest,
+    SetPerioThresholdsRequest,
 };
 use crate::payload::{
     ApiClientActionRequest, ApiClientLogPayload, ApiClientPayload, ApiClientRevokedPayload,
@@ -865,6 +866,8 @@ pub fn render() -> String {
         MorningHuddlePayload::decl(&config),
         KpiComparisonPayload::decl(&config),
         PracticeScorecardPayload::decl(&config),
+        ScorecardMonthPointPayload::decl(&config),
+        PracticeScorecardTrendsPayload::decl(&config),
         WebSubmissionKindPayload::decl(&config),
         WebSubmissionOutcomePayload::decl(&config),
         WebSubmissionActionPayload::decl(&config),

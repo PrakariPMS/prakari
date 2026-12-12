@@ -14,7 +14,7 @@ use crate::permissions::{Access, Permission};
 use crate::visit_state::VisitAction;
 
 const IMPORT_OPENING_BALANCE: &str = "import_opening_balance";
-const IMPORT_HISTORICAL_LINES: &str = "import_historical_lines";
+pub(crate) const IMPORT_HISTORICAL_LINES: &str = "import_historical_lines";
 const IMPORT_EXTERNAL_CHART: &str = "import_external_chart";
 const IMPORT_HISTORICAL_CLAIM: &str = "import_historical_claim";
 const COPY_IMPORTED_FACT: &str = "copy_imported_fact";
@@ -56,6 +56,8 @@ pub struct HistoricalLine<'a> {
     pub occurred_on: NaiveDate,
     pub debit_cents: i64,
     pub credit_cents: i64,
+    pub kind: Option<crate::journal::HistoricalLineKind>,
+    pub provider_id: Option<&'a str>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -155,6 +157,15 @@ struct ImportTarget {
 
 impl ImportTarget {
     fn lines(&self, receivable_debit_cents: i64, receivable_credit_cents: i64) -> [NewLine<'_>; 2] {
+        self.lines_with_provider(receivable_debit_cents, receivable_credit_cents, None)
+    }
+
+    fn lines_with_provider<'a>(
+        &'a self,
+        receivable_debit_cents: i64,
+        receivable_credit_cents: i64,
+        provider_id: Option<&'a str>,
+    ) -> [NewLine<'a>; 2] {
         let on_chart = NewLine {
             office_id: &self.office_id,
             chart_id: Some(&self.chart_id),
@@ -164,6 +175,7 @@ impl ImportTarget {
             NewLine {
                 account_id: &self.receivable,
                 responsible_person_id: Some(&self.responsible_person_id),
+                provider_id,
                 debit_cents: receivable_debit_cents,
                 credit_cents: receivable_credit_cents,
                 ..on_chart
@@ -527,6 +539,7 @@ fn post_opening_balance(
         },
         balance.source,
         Some(balance.cutoff_on),
+        None,
     )?;
     record_external_identifier(
         db,
@@ -547,7 +560,7 @@ fn post_opening_balance(
     Ok(entry_id)
 }
 
-fn post_historical_lines(
+pub(crate) fn post_historical_lines(
     db: &Db,
     request: &CommandRequest,
     import: &HistoricalLines,
@@ -573,10 +586,15 @@ fn post_historical_lines(
                 practice_id: &target.practice_id,
                 occurred_on: line.occurred_on,
                 command_id,
-                lines: &target.lines(line.debit_cents, line.credit_cents),
+                lines: &target.lines_with_provider(
+                    line.debit_cents,
+                    line.credit_cents,
+                    line.provider_id,
+                ),
             },
             import.source,
             None,
+            line.kind,
         )?;
         record_external_identifier(
             db,
@@ -620,14 +638,14 @@ fn patient_of_chart(db: &Db, chart_id: &str) -> rusqlite::Result<Option<String>>
 }
 
 fn import_target(db: &Db, chart_id: &str) -> Result<ImportTarget, ImportError> {
-    let (role, patient_id, practice_id, office_id): (String, String, String, String) = db
-        .conn()
-        .query_row(
-            "SELECT chart.role, patient.id, patient.practice_id, patient.home_office_id \
-             FROM chart JOIN patient ON patient.id = chart.patient_id WHERE chart.id = ?1",
-            [chart_id],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-        )
+    let mut stmt = db.conn().prepare_cached(
+        "SELECT chart.role, patient.id, patient.practice_id, patient.home_office_id \
+         FROM chart JOIN patient ON patient.id = chart.patient_id WHERE chart.id = ?1",
+    )?;
+    let (role, patient_id, practice_id, office_id): (String, String, String, String) = stmt
+        .query_row([chart_id], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+        })
         .optional()?
         .ok_or(ImportError::UnknownChart)?;
     if role != OFFICE_CHART_ROLE {
@@ -649,22 +667,18 @@ fn import_target(db: &Db, chart_id: &str) -> Result<ImportTarget, ImportError> {
 
 fn open_responsible_person(db: &Db, patient_id: &str) -> Result<String, ImportError> {
     db.conn()
-        .query_row(
+        .prepare_cached(
             "SELECT person_id FROM responsible_party WHERE patient_id = ?1 AND effective_to IS NULL",
-            [patient_id],
-            |row| row.get(0),
-        )
+        )?
+        .query_row([patient_id], |row| row.get(0))
         .optional()?
         .ok_or(ImportError::NoOpenResponsibleParty)
 }
 
 fn account_id(db: &Db, practice_id: &str, role: &'static str) -> Result<String, ImportError> {
     db.conn()
-        .query_row(
-            "SELECT id FROM account WHERE practice_id = ?1 AND role = ?2",
-            [practice_id, role],
-            |row| row.get(0),
-        )
+        .prepare_cached("SELECT id FROM account WHERE practice_id = ?1 AND role = ?2")?
+        .query_row([practice_id, role], |row| row.get(0))
         .optional()?
         .ok_or(ImportError::MissingAccount { role })
 }
@@ -674,15 +688,15 @@ fn chart_has_imported_entries(
     chart_id: &str,
     opening_balance: bool,
 ) -> rusqlite::Result<bool> {
-    db.conn().query_row(
-        "SELECT EXISTS ( \
-           SELECT 1 FROM journal_entry entry \
-           JOIN journal_line line ON line.entry_id = entry.id \
-           WHERE line.chart_id = ?1 AND entry.source IS NOT NULL \
-             AND (entry.cutoff_on IS NOT NULL) = ?2)",
-        params![chart_id, opening_balance],
-        |row| row.get(0),
-    )
+    db.conn()
+        .prepare_cached(
+            "SELECT EXISTS ( \
+               SELECT 1 FROM journal_entry entry \
+               JOIN journal_line line ON line.entry_id = entry.id \
+               WHERE line.chart_id = ?1 AND entry.source IS NOT NULL \
+                 AND (entry.cutoff_on IS NOT NULL) = ?2)",
+        )?
+        .query_row(params![chart_id, opening_balance], |row| row.get(0))
 }
 
 fn check_not_imported(
@@ -691,12 +705,13 @@ fn check_not_imported(
     entity_type: &'static str,
     raw_value: &str,
 ) -> Result<(), ImportError> {
-    let exists: bool = db.conn().query_row(
-        "SELECT EXISTS (SELECT 1 FROM external_identifier \
-                        WHERE source = ?1 AND entity_type = ?2 AND raw_value = ?3)",
-        [source, entity_type, raw_value],
-        |row| row.get(0),
-    )?;
+    let exists: bool = db
+        .conn()
+        .prepare_cached(
+            "SELECT EXISTS (SELECT 1 FROM external_identifier \
+                            WHERE source = ?1 AND entity_type = ?2 AND raw_value = ?3)",
+        )?
+        .query_row([source, entity_type, raw_value], |row| row.get(0))?;
     if exists {
         return Err(ImportError::AlreadyImported {
             entity_type,
@@ -713,37 +728,39 @@ pub(crate) fn record_external_identifier(
     raw_value: &str,
     target_id: &str,
 ) -> rusqlite::Result<()> {
-    db.conn().execute(
-        "INSERT INTO external_identifier (source, entity_type, raw_value, target_id) \
-         VALUES (?1, ?2, ?3, ?4)",
-        [source, entity_type, raw_value, target_id],
-    )?;
+    db.conn()
+        .prepare_cached(
+            "INSERT INTO external_identifier (source, entity_type, raw_value, target_id) \
+             VALUES (?1, ?2, ?3, ?4)",
+        )?
+        .execute([source, entity_type, raw_value, target_id])?;
     Ok(())
 }
 
 fn set_cutover(db: &Db, practice_id: &str, cutover_on: NaiveDate) -> Result<(), ImportError> {
-    let current: Option<NaiveDate> = db.conn().query_row(
-        "SELECT cutover_on FROM practice WHERE id = ?1",
-        [practice_id],
-        |row| Ok(row.get::<_, Option<SqlDate>>(0)?.map(|date| date.0)),
-    )?;
+    let current: Option<NaiveDate> = db
+        .conn()
+        .prepare_cached("SELECT cutover_on FROM practice WHERE id = ?1")?
+        .query_row([practice_id], |row| {
+            Ok(row.get::<_, Option<SqlDate>>(0)?.map(|date| date.0))
+        })?;
     match current {
         Some(current) if current == cutover_on => return Ok(()),
         Some(_) => return Err(ImportError::CutoverDateDiffers),
         None => {}
     }
-    let ledger_precedes_cutover: bool = db.conn().query_row(
-        "SELECT EXISTS (SELECT 1 FROM journal_entry \
-                        WHERE practice_id = ?1 AND source IS NULL AND occurred_on < ?2)",
-        params![practice_id, SqlDate(cutover_on)],
-        |row| row.get(0),
-    )?;
+    let ledger_precedes_cutover: bool = db
+        .conn()
+        .prepare_cached(
+            "SELECT EXISTS (SELECT 1 FROM journal_entry \
+                            WHERE practice_id = ?1 AND source IS NULL AND occurred_on < ?2)",
+        )?
+        .query_row(params![practice_id, SqlDate(cutover_on)], |row| row.get(0))?;
     if ledger_precedes_cutover {
         return Err(ImportError::LedgerEntriesBeforeCutover);
     }
-    db.conn().execute(
-        "UPDATE practice SET cutover_on = ?1 WHERE id = ?2",
-        params![SqlDate(cutover_on), practice_id],
-    )?;
+    db.conn()
+        .prepare_cached("UPDATE practice SET cutover_on = ?1 WHERE id = ?2")?
+        .execute(params![SqlDate(cutover_on), practice_id])?;
     Ok(())
 }

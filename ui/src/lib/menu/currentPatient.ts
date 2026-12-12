@@ -8,10 +8,11 @@ export const FIND_A_PATIENT_FIRST = 'Find a patient first';
 
 export type ScheduleIntent = { type: 'book' } | { type: 'book_plan' } | { type: 'next_visit'; visit: FoundVisit };
 
-export type Route = { chartId: string | null; patientId: string | null };
+export type Route = { chartId: string | null; patientId: string | null; view?: 'goals' | null };
 
 const CHART_PARAM = 'chart';
 const PATIENT_PARAM = 'patient';
+const VIEW_PARAM = 'view';
 
 export function patientFromVisit(
   card: Pick<AppointmentPayload, 'patient_id' | 'chart_id' | 'patient_name' | 'chart_number'> & {
@@ -86,12 +87,16 @@ function nonEmpty(value: string | null): string | null {
 
 export function parseRoute(hash: string): Route {
   const params = new URLSearchParams(hash.startsWith('#') ? hash.slice(1) : hash);
-  return { chartId: nonEmpty(params.get(CHART_PARAM)), patientId: nonEmpty(params.get(PATIENT_PARAM)) };
+  const rawView = nonEmpty(params.get(VIEW_PARAM));
+  const chartId = nonEmpty(params.get(CHART_PARAM));
+  const view = rawView === 'goals' && chartId === null ? 'goals' : null;
+  return { chartId, patientId: nonEmpty(params.get(PATIENT_PARAM)), view };
 }
 
 export function serializeRoute(route: Route): string {
   const parts: string[] = [];
   if (route.chartId !== null) parts.push(`${CHART_PARAM}=${encodeURIComponent(route.chartId)}`);
+  else if (route.view === 'goals') parts.push(`${VIEW_PARAM}=goals`);
   if (route.patientId !== null) parts.push(`${PATIENT_PARAM}=${encodeURIComponent(route.patientId)}`);
   return parts.length === 0 ? '' : `#${parts.join('&')}`;
 }

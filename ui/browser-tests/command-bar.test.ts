@@ -34,7 +34,7 @@ it('a confirmed visit toast sits above the command bar', async () => {
     const originalLabel = await visit.attribute('aria-label') ?? '';
     assert.match(originalLabel, /Unconfirmed/);
     await visit.click();
-    await page.getByTestId('date-label').click();
+    await page.getByTestId('daybook-bar').locator('.brand').click();
     await page.press('Control+Space');
     await page.press('a');
     await expect(page.getByTestId('menu-row-appointment.confirm')).toBeVisible();
@@ -108,7 +108,7 @@ it('the day book echoes Appointment and clears the path on Escape, then echoes t
   await guard(page, 'day book command echo', async () => {
     await signIn(page);
     await page.getByRole('button', { name: /^Marisol Vega,/ }).click();
-    await page.getByTestId('date-label').click();
+    await page.getByTestId('daybook-bar').locator('.brand').click();
     await page.press('Control+Space');
     await page.press('a');
     await expect(page.getByTestId('command-bar')).toContainText('Appointment');
@@ -116,7 +116,7 @@ it('the day book echoes Appointment and clears the path on Escape, then echoes t
     await expect(page.getByTestId('command-bar')).not.toContainText('Appointment');
     await page.press('Escape');
     await expect(page.getByTestId('menu-echo')).toHaveText('');
-    await page.getByTestId('date-label').click();
+    await page.getByTestId('daybook-bar').locator('.brand').click();
     await page.press('/');
     for (const key of 'Ashdown') await page.press(key);
     await expect(page.getByTestId('command-bar')).toContainText('/ Ashdown');

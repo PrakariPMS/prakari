@@ -956,6 +956,8 @@ CREATE TABLE appointment (
   source                   TEXT CHECK (source IS NULL OR source <> '')
 ) STRICT, WITHOUT ROWID;
 CREATE INDEX appointment_chart ON appointment (chart_id);
+CREATE INDEX appointment_chart_status_starts
+  ON appointment (chart_id, status, starts_local, id);
 CREATE INDEX appointment_office_status_starts
   ON appointment (office_id, status, starts_local, id);
 CREATE INDEX appointment_asap_status_starts
@@ -1299,6 +1301,10 @@ CREATE TABLE chart_event (
 ) STRICT, WITHOUT ROWID;
 CREATE INDEX chart_event_chart_stream_type
   ON chart_event (chart_id, stream_type, type, stream_id, position);
+CREATE INDEX chart_event_stream_type_recorded
+  ON chart_event (stream_type, type, recorded_at, stream_id);
+CREATE INDEX chart_event_stream_id_type_pos
+  ON chart_event (stream_type, stream_id, type, position);
 CREATE INDEX chart_event_user ON chart_event (user_id);
 CREATE INDEX chart_event_command ON chart_event (command_id);
 
@@ -1428,13 +1434,30 @@ CREATE TABLE journal_entry (
   reverses_id  TEXT REFERENCES journal_entry (id),
   state        TEXT NOT NULL DEFAULT 'standing'
                CHECK (state IN ('standing', 'reversed', 'reversal')),
-  source       TEXT,
-  cutoff_on    TEXT,
-  line_count   INTEGER NOT NULL CHECK (line_count >= 2),
-  command_id   TEXT NOT NULL REFERENCES command (id)
+  source           TEXT,
+  cutoff_on        TEXT,
+  historical_kind  TEXT CHECK (
+    historical_kind IS NULL OR (
+      (source IS NOT NULL OR reverses_id IS NOT NULL) AND historical_kind IN (
+        'charge',
+        'contractual_write_off',
+        'adjustment',
+        'patient_payment',
+        'insurance_payment',
+        'patient_refund',
+        'insurance_recoupment',
+        'balance_transfer'
+      )
+    )
+  ),
+  line_count       INTEGER NOT NULL CHECK (line_count >= 2),
+  command_id       TEXT NOT NULL REFERENCES command (id)
 ) STRICT, WITHOUT ROWID;
 CREATE INDEX journal_entry_practice_occurred ON journal_entry (practice_id, occurred_on, id);
 CREATE INDEX journal_entry_command ON journal_entry (command_id);
+CREATE INDEX journal_entry_practice_historical_occurred
+  ON journal_entry (practice_id, historical_kind, occurred_on, id)
+  WHERE historical_kind IS NOT NULL;
 
 CREATE TABLE journal_line (
   id                     INTEGER PRIMARY KEY,
@@ -1474,6 +1497,7 @@ WHEN NEW.id <> OLD.id
   OR NEW.reverses_id IS NOT OLD.reverses_id
   OR NEW.source IS NOT OLD.source
   OR NEW.cutoff_on IS NOT OLD.cutoff_on
+  OR NEW.historical_kind IS NOT OLD.historical_kind
   OR NEW.line_count <> OLD.line_count
   OR NEW.command_id <> OLD.command_id
   OR NEW.state = OLD.state
@@ -1537,6 +1561,12 @@ CREATE INDEX chart_fee_schedule_override
   ON chart (fee_schedule_override_id) WHERE fee_schedule_override_id IS NOT NULL;
 
 ALTER TABLE procedurecode ADD COLUMN is_taxed INTEGER NOT NULL DEFAULT 0 CHECK (is_taxed IN (0, 1));
+ALTER TABLE procedurecode ADD COLUMN coverage_category TEXT
+  CHECK (coverage_category IS NULL OR coverage_category IN (
+    'diagnostic', 'xray', 'preventive', 'restorative', 'crowns',
+    'endodontics', 'periodontics', 'prosthodontics', 'oral_surgery',
+    'orthodontics', 'adjunctive', 'implants'
+  ));
 
 CREATE TABLE discount_plan (
   id                     TEXT PRIMARY KEY,
@@ -2179,6 +2209,19 @@ CREATE TABLE insurance_plan_frequency_limit (
   same_tooth         INTEGER NOT NULL DEFAULT 0 CHECK (same_tooth IN (0, 1)),
   UNIQUE (insurance_plan_id, category)
 ) STRICT;
+
+CREATE TABLE insurance_plan_category_coinsurance (
+  insurance_plan_id    TEXT NOT NULL REFERENCES insurance_plan (id),
+  category             TEXT NOT NULL
+                       CHECK (category IN (
+                         'diagnostic', 'xray', 'preventive', 'restorative', 'crowns',
+                         'endodontics', 'periodontics', 'prosthodontics', 'oral_surgery',
+                         'orthodontics', 'adjunctive', 'implants'
+                       )),
+  coinsurance_percent  INTEGER NOT NULL CHECK (coinsurance_percent BETWEEN 0 AND 100),
+  deductible_applies   INTEGER NOT NULL DEFAULT 1 CHECK (deductible_applies IN (0, 1)),
+  PRIMARY KEY (insurance_plan_id, category)
+) STRICT, WITHOUT ROWID;
 
 CREATE TABLE provider_plan_network (
   provider_id        TEXT NOT NULL REFERENCES provider (id),

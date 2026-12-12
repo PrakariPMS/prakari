@@ -47,9 +47,11 @@
         "properties": {
           "source_id": { "type": "string", "minLength": 1 },
           "building_source_id": { "type": "string", "minLength": 1 },
-          "name": { "type": "string", "minLength": 1 }
+          "name": { "type": "string", "minLength": 1 },
+          "default_fee_schedule_source_id": { "type": ["string", "null"], "minLength": 1 }
         }
       }
-    }
+    },
+    "default_fee_schedule_source_id": { "type": ["string", "null"], "minLength": 1 }
   }
 }

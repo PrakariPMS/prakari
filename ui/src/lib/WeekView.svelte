@@ -8,7 +8,7 @@
     today: string;
     privacy: boolean;
     loading: boolean;
-    onopen: (date: string) => void;
+    onopen: (date: string, appointmentId?: string) => void;
   };
 
   let { days, today, privacy, loading, onopen }: Props = $props();
@@ -42,16 +42,21 @@
       <ul class="list">
         {#each day.cards as card (card.appointmentId)}
           {@const tint = tintFor(card.color)}
-          <li
-            class="chip"
-            class:grey={card.status === 'no-show' || card.status === 'completed'}
-            data-testid="week-card"
-            style:--fill={tint.fill}
-            style:--ink={tint.ink}
-            style:--border={tint.border}
-          >
-            <span class="mono time">{card.range}</span>
-            <span class="name">{displayName(card.patientName, privacy)}</span>
+          <li class="item">
+            <button
+              type="button"
+              class="chip"
+              class:grey={card.status === 'no-show' || card.status === 'completed'}
+              data-testid="week-card"
+              data-appointment-id={card.appointmentId}
+              style:--fill={tint.fill}
+              style:--ink={tint.ink}
+              style:--border={tint.border}
+              onclick={() => onopen(day.date, card.appointmentId)}
+            >
+              <span class="mono time">{card.range}</span>
+              <span class="name">{displayName(card.patientName, privacy)}</span>
+            </button>
           </li>
         {/each}
       </ul>
@@ -131,16 +136,30 @@
     gap: 4px;
   }
 
+  .item {
+    display: flex;
+  }
+
   .chip {
     display: flex;
     flex-direction: column;
     gap: 1px;
+    width: 100%;
     padding: 4px 8px;
     border: 1px solid var(--border);
     border-radius: 6px;
     background: var(--fill);
     color: var(--ink);
+    font: inherit;
     font-size: 12px;
+    text-align: left;
+    cursor: pointer;
+  }
+
+  .chip:hover,
+  .chip:focus-visible {
+    border-color: var(--accent);
+    outline: none;
   }
 
   .chip.grey {

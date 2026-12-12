@@ -58,7 +58,7 @@ async function todayOnSchedule(page: Browser): Promise<string> {
 }
 
 async function openRecallFromMenu(page: Browser): Promise<void> {
-  await page.getByTestId('date-label').click();
+  await page.getByTestId('daybook-bar').locator('.brand').click();
   await page.press('Control+Space');
   await page.press('g');
   await page.press('r');
@@ -115,7 +115,7 @@ test('cancelling the patient future visit returns the patient to the no-visit-bo
     await page.getByRole('button', { name: 'Next day' }).click();
     const card = page.getByRole('button', { name: new RegExp(`^${BOOKED_PATIENT},`) });
     await card.click();
-    await page.getByTestId('date-label').click();
+    await page.getByTestId('daybook-bar').locator('.brand').click();
     await page.press('Control+Space');
     await page.press('a');
     await page.press('x');

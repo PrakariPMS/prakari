@@ -20,6 +20,7 @@ fn demo_flag_alone_binds_to_loopback_port_8080() {
             share: None,
             test_clock: false,
             office_networks: office_network::defaults(),
+            no_remote_second_factor: false,
             tls_bind: None,
             tls_dir: None,
             managed_backup: None,
@@ -43,6 +44,7 @@ fn db_flag_takes_a_path_and_bind_overrides_the_address() {
             share: None,
             test_clock: false,
             office_networks: office_network::defaults(),
+            no_remote_second_factor: false,
             tls_bind: None,
             tls_dir: None,
             managed_backup: None,
@@ -365,4 +367,15 @@ fn managed_backup_flags_require_both_paths_and_a_database_source() {
         ])),
         Err(CliError::ManagedBackupNeedsDatabase)
     );
+}
+
+#[test]
+fn no_remote_second_factor_flag_disables_remote_second_factor() {
+    let config = parse(arguments(&[
+        "--db",
+        "office.sqlite",
+        "--no-remote-second-factor",
+    ]))
+    .unwrap();
+    assert!(config.no_remote_second_factor);
 }

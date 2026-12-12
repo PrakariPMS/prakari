@@ -90,10 +90,14 @@ test('Owner configures Analytics goals, opens Practice scorecard, switches perio
   await page.press('Enter');
   await expect(page.getByTestId('command-menu')).toHaveCount(0);
 
-  // Open Practice scorecard via Day end -> k
+  // Open Practice goals view via Day end -> k
   await pressSequence(page, ['Control+Space', 'd', 'k']);
+  await expect(page.getByTestId('practice-goals-view')).toBeVisible();
   await expect(page.getByTestId('scorecard-card')).toBeVisible();
-  await expect(page.getByTestId('scorecard-title')).toContainText('Practice scorecard');
+  await expect(page.getByTestId('scorecard-title')).toContainText('Practice analytics');
+  await expect(page.getByTestId('scorecard-period')).toHaveValue('last_6_months');
+  await expect(page.getByTestId('goals-charts')).toBeVisible();
+  await expect(page.getByTestId('goals-chart-production')).toBeVisible();
   await expect(
     page.locator('[data-metric="collection_rate"] [data-field="target"]'),
   ).toHaveText('96.0%');
@@ -110,7 +114,8 @@ test('Owner configures Analytics goals, opens Practice scorecard, switches perio
   assert.equal((goalsRes.body as { collection_rate_target_pct: number | null }).collection_rate_target_pct, 96);
 
   await page.press('Escape');
-  await expect(page.getByTestId('scorecard-card')).toHaveCount(0);
+  await expect(page.getByTestId('practice-goals-view')).toHaveCount(0);
+  await expect(page.getByTestId('daybook-bar')).toBeVisible();
 });
 
 test('Clinician without financial or setup.office permissions cannot see Accounting summary or edit Analytics goals', async () => {

@@ -1,4 +1,4 @@
-use chrono::{NaiveDate, NaiveDateTime};
+use chrono::{Datelike, Months, NaiveDate, NaiveDateTime};
 use rusqlite::params;
 
 use crate::commands::{self, ReadTarget, Reader};
@@ -17,10 +17,12 @@ use crate::visit_state::AppointmentStatus;
 
 const READ_MORNING_HUDDLE: &str = "morning_huddle";
 const READ_PRACTICE_SCORECARD: &str = "practice_scorecard";
+const READ_PRACTICE_SCORECARD_TRENDS: &str = "practice_scorecard_trends";
 const OFFICE_TABLE: &str = "office";
 const CONFIRMED: &str = "confirmed";
 const LAB_RECEIVED: &str = "received";
 const BALANCE_ATTENTION_CENTS: i64 = 10_000;
+const MAX_TREND_MONTHS: usize = 24;
 
 /// Office-level daily operational huddle for a single clinic day.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -147,6 +149,49 @@ pub struct PracticeScorecard {
     pub ar_over_90_pct_bp: Option<i64>,
 }
 
+/// Single calendar month of KPI trend points for practice goal graphs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScorecardMonthPoint {
+    pub month: String,
+    pub label: String,
+    pub from: NaiveDate,
+    pub to: NaiveDate,
+    pub gross_production_cents: Option<i64>,
+    pub net_production_cents: Option<i64>,
+    pub net_collections_cents: Option<i64>,
+    pub collection_rate_bp: Option<i64>,
+    pub case_acceptance_rate_bp: Option<i64>,
+    pub case_acceptance_presented_cents: Option<i64>,
+    pub case_acceptance_accepted_cents: Option<i64>,
+    pub hygiene_reappointment_bp: Option<i64>,
+    pub hygiene_production_share_bp: Option<i64>,
+    pub schedule_utilization_bp: Option<i64>,
+    pub completed_utilization_bp: Option<i64>,
+    pub no_show_rate_bp: Option<i64>,
+    pub new_patients_count: Option<i64>,
+}
+
+/// Practice scorecard paired with monthly KPI trend series for the selected period.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PracticeScorecardTrends {
+    pub scorecard: PracticeScorecard,
+    pub months: Vec<ScorecardMonthPoint>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ScorecardCacheKey {
+    committed_commands: u64,
+    data_version: i64,
+    max_command_id: Option<String>,
+    practice_today: NaiveDate,
+    period: Period,
+    prior_period: Period,
+    office_id: Option<String>,
+    production_offices: Vec<String>,
+    financial_offices: Vec<String>,
+    includes_financial: bool,
+}
+
 /// Build the morning huddle for a single office on `date` (defaults to the office's local today).
 pub fn morning_huddle(
     db: &Db,
@@ -241,23 +286,55 @@ pub fn morning_huddle(
     })
 }
 
-/// Build the practice KPI scorecard comparing the requested period to the equal-length prior period.
-pub fn practice_scorecard(
-    db: &Db,
-    reader: &Reader,
-    request: &ScorecardRequest,
-) -> Result<PracticeScorecard, ReportError> {
-    let target = match request.office_id.as_deref() {
+fn scorecard_target(office_id: Option<&str>) -> ReadTarget<'_> {
+    match office_id {
         Some(id) => ReadTarget::Scope {
             table: OFFICE_TABLE,
             id,
         },
         None => ReadTarget::Query,
-    };
+    }
+}
+
+fn audit_scorecard_read_success(
+    db: &Db,
+    reader: &Reader,
+    operation: &str,
+    office_id: Option<&str>,
+) -> Result<(), ReportError> {
+    commands::read(
+        db,
+        reader,
+        operation,
+        Access {
+            permission: Permission::ReportProduction,
+            office_id,
+        },
+        scorecard_target(office_id),
+        |_| Ok::<(), crate::commands::CommandError>(()),
+    )?;
+    Ok(())
+}
+
+struct ScorecardContext {
+    period: Period,
+    prior_period: Period,
+    includes_financial: bool,
+    cache_key: ScorecardCacheKey,
+}
+
+fn prepare_scorecard_context(
+    db: &Db,
+    reader: &Reader,
+    operation: &str,
+    request: &ScorecardRequest,
+    default_period: PeriodName,
+) -> Result<ScorecardContext, ReportError> {
+    let target = scorecard_target(request.office_id.as_deref());
     commands::authorize_read(
         db,
         reader,
-        READ_PRACTICE_SCORECARD,
+        operation,
         Access {
             permission: Permission::ReportProduction,
             office_id: request.office_id.as_deref(),
@@ -265,8 +342,12 @@ pub fn practice_scorecard(
         target,
     )?;
 
+    let resolved_default = match (request.period, request.from, request.to) {
+        (None, None, None) => Some(default_period),
+        _ => request.period,
+    };
     let period_req = ReportRequest {
-        period: request.period,
+        period: resolved_default,
         from: request.from,
         to: request.to,
         office_id: request.office_id.clone(),
@@ -277,25 +358,67 @@ pub fn practice_scorecard(
         .ok_or(ReportError::InvalidDate)?;
     let prior_period = period.prior_period().ok_or(ReportError::InvalidDate)?;
 
-    let financial_offices =
+    let production_offices: Vec<String> =
+        permissions::offices_permitting(db, reader.user_id, Permission::ReportProduction)?
+            .into_iter()
+            .collect();
+    let financial_offices_set =
         permissions::offices_permitting(db, reader.user_id, Permission::ReportFinancial)?;
     let includes_financial = match request.office_id.as_deref() {
-        Some(id) => financial_offices.contains(id),
-        None => !financial_offices.is_empty(),
+        Some(id) => financial_offices_set.contains(id),
+        None => !financial_offices_set.is_empty(),
     };
+    let financial_offices: Vec<String> = financial_offices_set.into_iter().collect();
+    let practice_id = local_time::the_practice_id(db)?;
+    let practice_today = local_time::practice_today(db, &practice_id)?;
+    let data_version: i64 = db
+        .conn()
+        .query_row("PRAGMA data_version", [], |row| row.get(0))?;
+    let max_command_id: Option<String> = db
+        .conn()
+        .prepare_cached("SELECT MAX(id) FROM command")?
+        .query_row([], |row| row.get(0))?;
+    let cache_key = ScorecardCacheKey {
+        committed_commands: db.committed_commands(),
+        data_version,
+        max_command_id,
+        practice_today,
+        period: period.clone(),
+        prior_period: prior_period.clone(),
+        office_id: request.office_id.clone(),
+        production_offices,
+        financial_offices,
+        includes_financial,
+    };
+    Ok(ScorecardContext {
+        period,
+        prior_period,
+        includes_financial,
+        cache_key,
+    })
+}
 
+fn compute_practice_scorecard_body(
+    db: &Db,
+    reader: &Reader,
+    office_id: Option<&str>,
+    period: Period,
+    prior_period: Period,
+    includes_financial: bool,
+) -> Result<PracticeScorecard, ReportError> {
     let goals = practice_preferences::analytics_goals(db, reader)?;
+    let office_filter = office_id.map(str::to_string);
 
     let current_req = ReportRequest {
         from: Some(period.from),
         to: Some(period.to),
-        office_id: request.office_id.clone(),
+        office_id: office_filter.clone(),
         ..Default::default()
     };
     let prior_req = ReportRequest {
         from: Some(prior_period.from),
         to: Some(prior_period.to),
-        office_id: request.office_id.clone(),
+        office_id: office_filter.clone(),
         ..Default::default()
     };
 
@@ -303,7 +426,7 @@ pub fn practice_scorecard(
     let prior = collect_period_metrics(db, reader, &prior_req, includes_financial)?;
 
     let snapshot_req = ReportRequest {
-        office_id: request.office_id.clone(),
+        office_id: office_filter.clone(),
         ..Default::default()
     };
     let retention = catalog::run_report(db, reader, "patient_retention", &snapshot_req)?;
@@ -326,7 +449,7 @@ pub fn practice_scorecard(
     Ok(PracticeScorecard {
         period,
         prior_period,
-        office_id: request.office_id.clone(),
+        office_id: office_filter,
         includes_financial,
         goals,
         gross_production_cents: KpiComparison::from_values(
@@ -404,6 +527,227 @@ pub fn practice_scorecard(
         ar_over_90_cents,
         ar_over_90_pct_bp,
     })
+}
+
+/// Build the practice KPI scorecard comparing the requested period to the equal-length prior period.
+pub fn practice_scorecard(
+    db: &Db,
+    reader: &Reader,
+    request: &ScorecardRequest,
+) -> Result<PracticeScorecard, ReportError> {
+    let ctx = prepare_scorecard_context(
+        db,
+        reader,
+        READ_PRACTICE_SCORECARD,
+        request,
+        PeriodName::ThisMonth,
+    )?;
+    if let Some(cached) = db.scorecard_cache_get(&ctx.cache_key) {
+        audit_scorecard_read_success(
+            db,
+            reader,
+            READ_PRACTICE_SCORECARD,
+            request.office_id.as_deref(),
+        )?;
+        return Ok(cached);
+    }
+    let scorecard = compute_practice_scorecard_body(
+        db,
+        reader,
+        request.office_id.as_deref(),
+        ctx.period,
+        ctx.prior_period,
+        ctx.includes_financial,
+    )?;
+    db.scorecard_cache_put(ctx.cache_key, scorecard.clone());
+    audit_scorecard_read_success(
+        db,
+        reader,
+        READ_PRACTICE_SCORECARD,
+        request.office_id.as_deref(),
+    )?;
+    Ok(scorecard)
+}
+
+fn short_month_label(date: NaiveDate) -> String {
+    let abbr = match date.month() {
+        1 => "Jan",
+        2 => "Feb",
+        3 => "Mar",
+        4 => "Apr",
+        5 => "May",
+        6 => "Jun",
+        7 => "Jul",
+        8 => "Aug",
+        9 => "Sep",
+        10 => "Oct",
+        11 => "Nov",
+        _ => "Dec",
+    };
+    format!("{abbr} {}", date.year())
+}
+
+fn calendar_month_buckets(period: &Period) -> Vec<(String, String, NaiveDate, NaiveDate)> {
+    let mut buckets = Vec::new();
+    let Some(mut cursor) = NaiveDate::from_ymd_opt(period.from.year(), period.from.month(), 1)
+    else {
+        return buckets;
+    };
+    while cursor <= period.to {
+        let Some(next_month) = cursor.checked_add_months(Months::new(1)) else {
+            break;
+        };
+        let month_end = next_month.pred_opt().unwrap_or(cursor);
+        let from = cursor.max(period.from);
+        let to = month_end.min(period.to);
+        if from <= to {
+            let key = format!("{}-{:02}", cursor.year(), cursor.month());
+            let label = short_month_label(cursor);
+            buckets.push((key, label, from, to));
+        }
+        cursor = next_month;
+    }
+    if buckets.len() > MAX_TREND_MONTHS {
+        let start = buckets.len() - MAX_TREND_MONTHS;
+        buckets.drain(..start);
+    }
+    buckets
+}
+
+/// Build the practice KPI scorecard plus monthly series for goal graphs (defaults to last 6 months).
+pub fn practice_scorecard_trends(
+    db: &Db,
+    reader: &Reader,
+    request: &ScorecardRequest,
+) -> Result<PracticeScorecardTrends, ReportError> {
+    let ctx = prepare_scorecard_context(
+        db,
+        reader,
+        READ_PRACTICE_SCORECARD_TRENDS,
+        request,
+        PeriodName::Last6Months,
+    )?;
+    if let Some(cached) = db.scorecard_trends_cache_get(&ctx.cache_key) {
+        audit_scorecard_read_success(
+            db,
+            reader,
+            READ_PRACTICE_SCORECARD_TRENDS,
+            request.office_id.as_deref(),
+        )?;
+        return Ok(cached);
+    }
+
+    let scorecard = match db.scorecard_cache_get(&ctx.cache_key) {
+        Some(existing) => existing,
+        None => {
+            let computed = compute_practice_scorecard_body(
+                db,
+                reader,
+                request.office_id.as_deref(),
+                ctx.period.clone(),
+                ctx.prior_period.clone(),
+                ctx.includes_financial,
+            )?;
+            db.scorecard_cache_put(ctx.cache_key.clone(), computed.clone());
+            computed
+        }
+    };
+
+    let range_month_req = ReportRequest {
+        from: Some(ctx.period.from),
+        to: Some(ctx.period.to),
+        office_id: request.office_id.clone(),
+        group_by: Some("month".to_string()),
+        ..Default::default()
+    };
+    let prod_monthly = if ctx.includes_financial {
+        catalog::run_report(db, reader, "production_collections", &range_month_req)?
+    } else {
+        catalog::run_report(db, reader, "production", &range_month_req)?
+    };
+    let util_monthly = catalog::run_report(db, reader, "schedule_utilization", &range_month_req)?;
+
+    let buckets = calendar_month_buckets(&ctx.period);
+    let mut months = Vec::with_capacity(buckets.len());
+    for (key, label, from, to) in buckets {
+        let month_req = ReportRequest {
+            from: Some(from),
+            to: Some(to),
+            office_id: request.office_id.clone(),
+            ..Default::default()
+        };
+
+        let (
+            gross_production_cents,
+            net_production_cents,
+            net_collections_cents,
+            collection_rate_bp,
+        ) = if ctx.includes_financial {
+            (
+                Some(row_number(&prod_monthly, &key, "gross_production").unwrap_or(0)),
+                Some(row_number(&prod_monthly, &key, "net_production").unwrap_or(0)),
+                Some(row_number(&prod_monthly, &key, "net_collections").unwrap_or(0)),
+                row_percent_bp(&prod_monthly, &key, "collection_rate"),
+            )
+        } else {
+            (
+                Some(row_number(&prod_monthly, &key, "gross").unwrap_or(0)),
+                Some(row_number(&prod_monthly, &key, "net").unwrap_or(0)),
+                None,
+                None,
+            )
+        };
+
+        let schedule_utilization_bp = row_percent_bp(&util_monthly, &key, "booked_util_pct");
+        let completed_utilization_bp = row_percent_bp(&util_monthly, &key, "completed_util_pct");
+
+        let case_acc = catalog::run_report(db, reader, "case_acceptance", &month_req)?;
+        let case_acceptance_rate_bp = row_percent_bp(&case_acc, "all", "rate");
+        let case_acceptance_presented_cents =
+            Some(row_number(&case_acc, "all", "presented").unwrap_or(0));
+        let case_acceptance_accepted_cents =
+            Some(row_number(&case_acc, "all", "accepted").unwrap_or(0));
+
+        let hygiene = catalog::run_report(db, reader, "hygiene", &month_req)?;
+        let hygiene_reappointment_bp = row_percent_bp(&hygiene, "reappointment", "value");
+        let hygiene_production_share_bp = row_percent_bp(&hygiene, "production_share", "value");
+
+        let no_shows = catalog::run_report(db, reader, "no_shows", &month_req)?;
+        let no_show_rate_bp = row_percent_bp(&no_shows, "no_show_rate", "value");
+
+        let new_patients = catalog::run_report(db, reader, "new_patients", &month_req)?;
+        let new_patients_count = Some(total_number(&new_patients, "new_patients").unwrap_or(0));
+
+        months.push(ScorecardMonthPoint {
+            month: key,
+            label,
+            from,
+            to,
+            gross_production_cents,
+            net_production_cents,
+            net_collections_cents,
+            collection_rate_bp,
+            case_acceptance_rate_bp,
+            case_acceptance_presented_cents,
+            case_acceptance_accepted_cents,
+            hygiene_reappointment_bp,
+            hygiene_production_share_bp,
+            schedule_utilization_bp,
+            completed_utilization_bp,
+            no_show_rate_bp,
+            new_patients_count,
+        });
+    }
+
+    let trends = PracticeScorecardTrends { scorecard, months };
+    db.scorecard_trends_cache_put(ctx.cache_key, trends.clone());
+    audit_scorecard_read_success(
+        db,
+        reader,
+        READ_PRACTICE_SCORECARD_TRENDS,
+        request.office_id.as_deref(),
+    )?;
+    Ok(trends)
 }
 
 #[derive(Default)]
@@ -551,14 +895,26 @@ fn yesterday_summary(
     )?;
 
     let completed_production_cents: i64 = db.conn().query_row(
-        "SELECT COALESCE(SUM(line.credit_cents - line.debit_cents), 0)
-         FROM journal_line line
-         JOIN journal_entry entry ON entry.id = line.entry_id
-         JOIN account ON account.id = line.account_id
-         WHERE line.office_id = ?1
-           AND entry.occurred_on = ?2
-           AND entry.state = ?3
-           AND account.role IN ('production', 'contractual_write_off', 'discount')",
+        "SELECT COALESCE(SUM(net_cents), 0) FROM (
+           SELECT line.credit_cents - line.debit_cents AS net_cents
+           FROM journal_line line
+           JOIN journal_entry entry ON entry.id = line.entry_id
+           JOIN account ON account.id = line.account_id
+           WHERE line.office_id = ?1
+             AND entry.occurred_on = ?2
+             AND entry.state = ?3
+             AND account.role IN ('production', 'contractual_write_off', 'discount')
+           UNION ALL
+           SELECT line.debit_cents - line.credit_cents AS net_cents
+           FROM journal_entry entry
+           JOIN journal_line line ON line.entry_id = entry.id
+           JOIN account ON account.id = line.account_id
+           WHERE entry.occurred_on = ?2
+             AND entry.state = ?3
+             AND entry.historical_kind IN ('charge', 'contractual_write_off', 'adjustment')
+             AND line.office_id = ?1
+             AND account.role = 'accounts_receivable'
+         )",
         params![office_id, SqlDate(date), EntryState::Standing.as_str()],
         |row| row.get(0),
     )?;

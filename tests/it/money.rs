@@ -2733,6 +2733,8 @@ fn after_historical_lines(books: &Books) {
                 occurred_on: date("2026-09-10"),
                 debit_cents: 12_000,
                 credit_cents: 0,
+                kind: None,
+                provider_id: None,
             }],
         },
     )

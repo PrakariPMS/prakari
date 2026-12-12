@@ -30,11 +30,65 @@ pub struct Used {
     pub maximum_cents: i64,
 }
 
+pub const COVERAGE_CATEGORIES: &[&str] = &[
+    "diagnostic",
+    "xray",
+    "preventive",
+    "restorative",
+    "crowns",
+    "endodontics",
+    "periodontics",
+    "prosthodontics",
+    "oral_surgery",
+    "orthodontics",
+    "adjunctive",
+    "implants",
+];
+
+pub fn cdt_coverage_category(code: &str) -> Option<&'static str> {
+    let bytes = code.as_bytes();
+    if bytes.len() != 5 || !bytes[0].eq_ignore_ascii_case(&b'D') {
+        return None;
+    }
+    let num: u16 = code[1..].parse().ok()?;
+    match num {
+        200..=399 => Some("xray"),
+        100..=999 => Some("diagnostic"),
+        1000..=1999 => Some("preventive"),
+        2710..=2799 => Some("crowns"),
+        2000..=2999 => Some("restorative"),
+        3000..=3999 => Some("endodontics"),
+        4000..=4999 => Some("periodontics"),
+        6000..=6199 => Some("implants"),
+        5000..=6999 => Some("prosthodontics"),
+        7000..=7999 => Some("oral_surgery"),
+        8000..=8999 => Some("orthodontics"),
+        9000..=9999 => Some("adjunctive"),
+        _ => None,
+    }
+}
+
+pub fn coverage_category_fallback(category: &str) -> Option<&'static str> {
+    match category {
+        "xray" => Some("diagnostic"),
+        "crowns" => Some("restorative"),
+        "implants" => Some("prosthodontics"),
+        _ => None,
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Line {
     pub fee_cents: i64,
     pub allowed_cents: i64,
     pub in_network: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LineRule {
+    pub line: Line,
+    pub coinsurance: Coinsurance,
+    pub deductible_applies: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -134,6 +188,7 @@ pub enum Basis {
         second_payer_open: bool,
         line_open: bool,
     },
+    SelfPay,
     Unknown(UnknownReason),
 }
 
@@ -147,6 +202,7 @@ impl Basis {
             Basis::Dhmo => "dhmo",
             Basis::FrequencyLimit(_) => "frequency_limit",
             Basis::FromEob { .. } => "from_eob",
+            Basis::SelfPay => "self_pay",
             Basis::Unknown(_) => "unknown",
         }
     }
@@ -201,6 +257,9 @@ impl Basis {
             Basis::Unknown(UnknownReason::SecondPayer) => {
                 "A second payer's share is not figured; no coordination method is on file."
             }
+            Basis::SelfPay => {
+                "No insurance coverage on file for this date; full fee is the patient's."
+            }
         }
         .to_string()
     }
@@ -209,7 +268,6 @@ impl Basis {
 struct Remaining {
     deductible_cents: Option<i64>,
     maximum_cents: i64,
-    percent: i64,
 }
 
 impl Remaining {
@@ -219,9 +277,6 @@ impl Remaining {
             Limit::Unlimited => None,
             Limit::Unknown => return None,
         };
-        let Coinsurance::Percent(percent) = terms.coinsurance else {
-            return None;
-        };
         let maximum_cents = match terms.annual_max {
             Limit::Amount(cents) => (cents - used.maximum_cents).max(0),
             Limit::Unlimited => i64::MAX,
@@ -230,17 +285,26 @@ impl Remaining {
         Some(Remaining {
             deductible_cents,
             maximum_cents,
-            percent,
         })
     }
 
-    fn take(&mut self, covered_cents: i64) -> (i64, i64) {
-        let Some(left) = self.deductible_cents.as_mut() else {
-            return (0, 0);
+    fn take(
+        &mut self,
+        covered_cents: i64,
+        percent: i64,
+        deductible_applies: bool,
+    ) -> (i64, i64) {
+        let deductible_cents = if deductible_applies {
+            let Some(left) = self.deductible_cents.as_mut() else {
+                return (0, 0);
+            };
+            let applied = (*left).min(covered_cents);
+            *left -= applied;
+            applied
+        } else {
+            0
         };
-        let deductible_cents = (*left).min(covered_cents);
-        *left -= deductible_cents;
-        let share_cents = ((covered_cents - deductible_cents) * self.percent
+        let share_cents = ((covered_cents - deductible_cents) * percent
             + HALF_A_CENT_IN_PERCENT_CENTS)
             / PERCENT_DIVISOR;
         let insurer_cents = share_cents.min(self.maximum_cents);
@@ -249,37 +313,71 @@ impl Remaining {
     }
 }
 
-fn split_line(line: Line, remaining: Option<&mut Remaining>) -> Split {
+fn split_line_rule(rule: LineRule, remaining: Option<&mut Remaining>) -> Split {
+    let line = rule.line;
     let covered_cents = line.allowed_cents.min(line.fee_cents);
     let writeoff_cents = if line.in_network {
         line.fee_cents - covered_cents
     } else {
         0
     };
-    let taken = remaining.map(|remaining| remaining.take(covered_cents));
     let responsibility_cents = if line.in_network {
         covered_cents
     } else {
         line.fee_cents
     };
+    if responsibility_cents == 0 && writeoff_cents == 0 {
+        return Split {
+            writeoff_cents: 0,
+            deductible_cents: 0,
+            payer_cents: Some((0, 0)),
+        };
+    }
+    let (Some(remaining), Coinsurance::Percent(percent)) = (remaining, rule.coinsurance) else {
+        return Split {
+            writeoff_cents,
+            deductible_cents: 0,
+            payer_cents: None,
+        };
+    };
+    let (deductible_cents, insurer_cents) =
+        remaining.take(covered_cents, percent, rule.deductible_applies);
     Split {
         writeoff_cents,
-        deductible_cents: taken.map_or(0, |(deductible_cents, _)| deductible_cents),
-        payer_cents: taken
-            .map(|(_, insurer_cents)| (insurer_cents, responsibility_cents - insurer_cents)),
+        deductible_cents,
+        payer_cents: Some((insurer_cents, responsibility_cents - insurer_cents)),
     }
 }
 
-pub fn share(lines: &[Line], terms: &Terms, used: Used) -> Vec<Split> {
+pub fn share_lines(lines: &[LineRule], terms: &Terms, used: Used) -> Vec<Split> {
     let mut remaining = Remaining::start(terms, used);
     lines
         .iter()
-        .map(|line| split_line(*line, remaining.as_mut()))
+        .map(|rule| split_line_rule(*rule, remaining.as_mut()))
         .collect()
 }
 
+pub fn share(lines: &[Line], terms: &Terms, used: Used) -> Vec<Split> {
+    let rules: Vec<LineRule> = lines
+        .iter()
+        .map(|line| LineRule {
+            line: *line,
+            coinsurance: terms.coinsurance,
+            deductible_applies: true,
+        })
+        .collect();
+    share_lines(&rules, terms, used)
+}
+
 pub fn split(line: Line, terms: &Terms) -> Split {
-    split_line(line, Remaining::start(terms, Used::default()).as_mut())
+    split_line_rule(
+        LineRule {
+            line,
+            coinsurance: terms.coinsurance,
+            deductible_applies: true,
+        },
+        Remaining::start(terms, Used::default()).as_mut(),
+    )
 }
 
 #[cfg(test)]
@@ -383,5 +481,123 @@ mod tests {
             open.note(),
             "From the Aetna EOB; a second payer is still open."
         );
+    }
+
+    #[test]
+    fn share_lines_applies_category_rates_deductible_waivers_and_unknown_category() {
+        let terms = Terms {
+            deductible: Limit::Amount(5_000),
+            coinsurance: Coinsurance::Unknown,
+            annual_max: Limit::Amount(100_000),
+        };
+        let preventive = LineRule {
+            line: Line {
+                fee_cents: 6_000,
+                allowed_cents: 6_000,
+                in_network: true,
+            },
+            coinsurance: Coinsurance::Percent(100),
+            deductible_applies: false,
+        };
+        let restorative = LineRule {
+            line: Line {
+                fee_cents: 10_000,
+                allowed_cents: 7_000,
+                in_network: true,
+            },
+            coinsurance: Coinsurance::Percent(80),
+            deductible_applies: true,
+        };
+        let crown = LineRule {
+            line: Line {
+                fee_cents: 3_333,
+                allowed_cents: 3_333,
+                in_network: true,
+            },
+            coinsurance: Coinsurance::Percent(50),
+            deductible_applies: true,
+        };
+        let unmapped = LineRule {
+            line: Line {
+                fee_cents: 4_000,
+                allowed_cents: 4_000,
+                in_network: true,
+            },
+            coinsurance: Coinsurance::Unknown,
+            deductible_applies: true,
+        };
+        let splits = share_lines(&[preventive, restorative, crown, unmapped], &terms, Used::default());
+        // Preventive: 100% covered, deductible skipped -> insurer 6000, patient 0
+        assert_eq!(splits[0].deductible_cents, 0);
+        assert_eq!(splits[0].payer_cents, Some((6_000, 0)));
+        // Restorative: 5000 deductible, remaining 2000 at 80% -> insurer 1600, patient 5400
+        assert_eq!(splits[1].writeoff_cents, 3_000);
+        assert_eq!(splits[1].deductible_cents, 5_000);
+        assert_eq!(splits[1].payer_cents, Some((1_600, 5_400)));
+        // Crown: uneven 33.33 at 50% -> insurer 1667, patient 1666
+        assert_eq!(splits[2].deductible_cents, 0);
+        assert_eq!(splits[2].payer_cents, Some((1_667, 1_666)));
+        // Unmapped category with unknown fallback -> None
+        assert_eq!(splits[3].payer_cents, None);
+    }
+
+    #[test]
+    fn self_pay_basis_has_self_pay_kind_and_note() {
+        let basis = Basis::SelfPay;
+        assert_eq!(basis.kind(), "self_pay");
+        assert_eq!(
+            basis.note(),
+            "No insurance coverage on file for this date; full fee is the patient's."
+        );
+    }
+
+    #[test]
+    fn zero_fee_line_splits_to_zero_even_when_coinsurance_or_terms_are_unknown() {
+        let zero_line = LineRule {
+            line: Line {
+                fee_cents: 0,
+                allowed_cents: 0,
+                in_network: true,
+            },
+            coinsurance: Coinsurance::Unknown,
+            deductible_applies: true,
+        };
+        let known_limits = Terms {
+            deductible: Limit::Amount(5_000),
+            coinsurance: Coinsurance::Unknown,
+            annual_max: Limit::Unlimited,
+        };
+        let unknown_limits = Terms {
+            deductible: Limit::Unknown,
+            coinsurance: Coinsurance::Unknown,
+            annual_max: Limit::Unknown,
+        };
+        let expected_zero = Split {
+            writeoff_cents: 0,
+            deductible_cents: 0,
+            payer_cents: Some((0, 0)),
+        };
+        assert_eq!(split_line_rule(zero_line, None), expected_zero);
+        assert_eq!(
+            share_lines(&[zero_line], &known_limits, Used::default()),
+            vec![expected_zero]
+        );
+        assert_eq!(
+            share_lines(&[zero_line], &unknown_limits, Used::default()),
+            vec![expected_zero]
+        );
+
+        let nonzero_unknown = LineRule {
+            line: Line {
+                fee_cents: 4_000,
+                allowed_cents: 4_000,
+                in_network: true,
+            },
+            coinsurance: Coinsurance::Unknown,
+            deductible_applies: true,
+        };
+        let mixed = share_lines(&[zero_line, nonzero_unknown], &known_limits, Used::default());
+        assert_eq!(mixed[0], expected_zero);
+        assert_eq!(mixed[1].payer_cents, None);
     }
 }

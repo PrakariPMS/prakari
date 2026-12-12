@@ -450,7 +450,19 @@ export const scheduleRegistry: Registry = {
     alsoNeeds: ['claim.post_payment'],
   },
   'goto.office': { key: 'o', glyph: 'rows', label: 'Office', run: 'goto_office', when: SCHEDULE },
-  'goto.open_day': { key: 'd', glyph: 'calendar', label: 'Open a day', run: 'open_day', when: 'schedule:week' },
+  'goto.date': {
+    key: 'd',
+    glyph: 'calendar',
+    label: 'Date',
+    aliases: ['go to date', 'jump to date', 'open a day', 'calendar'],
+    run: 'goto_date',
+    when: SCHEDULE,
+    alt: {
+      label: 'Open a day…',
+      description: 'Pick a day in this week',
+      run: 'open_day',
+    },
+  },
   'goto.chart': {
     key: 'c',
     glyph: 'tooth',
@@ -529,8 +541,18 @@ export const scheduleRegistry: Registry = {
   'dayend.scorecard': {
     key: 'k',
     glyph: 'rows',
-    label: 'Practice scorecard',
-    aliases: ['scorecard', 'kpis', 'dashboard', 'practice metrics'],
+    label: 'Practice analytics',
+    aliases: [
+      'practice analytics',
+      'analytics',
+      'scorecard',
+      'practice scorecard',
+      'practice goals',
+      'goals',
+      'kpis',
+      'dashboard',
+      'practice metrics',
+    ],
     run: 'show_practice_scorecard',
     permission: 'report.production',
   },
@@ -1253,6 +1275,7 @@ export const scheduleHotkeys: Readonly<Record<string, string>> = {
 
 export type ScheduleActions = {
   goto_schedule: (ctx: MenuContext) => void;
+  goto_date: (ctx: MenuContext) => void;
   goto_office: (ctx: MenuContext) => void;
   open_day: (ctx: MenuContext) => void;
   find_opening_clear: (ctx: MenuContext) => void;
@@ -1303,6 +1326,7 @@ export type ScheduleActions = {
 export function scheduleRun(actions: ScheduleActions): Record<string, RunHandler> {
   return {
     goto_schedule: { fn: actions.goto_schedule },
+    goto_date: { fn: actions.goto_date },
     goto_office: { fn: actions.goto_office },
     open_day: { fn: actions.open_day },
     find_opening_clear: { fn: actions.find_opening_clear },
@@ -1362,7 +1386,6 @@ function blocksClaim(action: string): (ctx: MenuContext) => boolean {
 const scheduleWhen: Readonly<Record<string, Guard>> = {
   'schedule:open': (ctx) => ctx.screen === 'schedule',
   'view:privacy': (ctx) => ctx.screen === 'schedule' || (ctx.screen === 'home' && ctx.permissions.includes('patient.view')),
-  'schedule:week': (ctx) => ctx.screen === 'schedule' && ctx.span === 'week',
   'recall:open': (ctx) => ctx.screen === 'schedule' && ctx.recallOpen === true,
   'ledger:open': (ctx) => ctx.ledgerOpen === true,
   'ledger:blocked:reverse': (ctx) => ctx.ledgerRowActions?.includes('reverse') !== true,

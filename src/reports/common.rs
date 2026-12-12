@@ -2,12 +2,23 @@ use std::collections::BTreeSet;
 
 use rusqlite::OptionalExtension;
 
+use crate::dates::date_text;
 use crate::db::Db;
 use crate::patients;
 
-use super::model::{AppliedFilter, Cell, Filter, ReportDef, ReportError, ReportRequest};
+use super::model::{AppliedFilter, Cell, Filter, Period, ReportDef, ReportError, ReportRequest};
 
 pub(super) const BASIS_POINTS_SCALE: i128 = 10_000;
+
+pub(super) fn local_day_bounds(period: &Period) -> (String, String) {
+    let from = date_text(period.from);
+    let to_exclusive = period
+        .to
+        .succ_opt()
+        .map(date_text)
+        .unwrap_or_else(|| format!("{}~", date_text(period.to)));
+    (from, to_exclusive)
+}
 
 pub(super) fn office_in_scope(
     office_id: &str,

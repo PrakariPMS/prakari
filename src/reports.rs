@@ -174,6 +174,8 @@ struct LineSelection {
     operations: &'static [&'static str],
     amount_sql: &'static str,
     line_filter: &'static str,
+    historical_kinds: &'static [&'static str],
+    historical_amount_sql: &'static str,
 }
 
 struct SelectedLine {
@@ -201,36 +203,53 @@ const PRODUCTION_LINES: LineSelection = LineSelection {
     operations: &ANY_OPERATION,
     amount_sql: NET_CREDIT,
     line_filter: ANY_LINE,
+    historical_kinds: &["charge"],
+    historical_amount_sql: NET_DEBIT,
 };
 const COLLECTED_LINES: LineSelection = LineSelection {
     account_role: ACCOUNTS_RECEIVABLE,
     operations: &RECEIPT_OPERATIONS,
     amount_sql: NET_CREDIT,
     line_filter: ANY_LINE,
+    historical_kinds: &[
+        "patient_payment",
+        "insurance_payment",
+        "patient_refund",
+        "insurance_recoupment",
+    ],
+    historical_amount_sql: NET_CREDIT,
 };
 const DEPOSITED_LINES: LineSelection = LineSelection {
     account_role: BANK,
     operations: &DEPOSIT_OPERATIONS,
     amount_sql: DEBIT,
     line_filter: DEBIT_LINE,
+    historical_kinds: &[],
+    historical_amount_sql: NET_CREDIT,
 };
 const WRITE_OFF_LINES: LineSelection = LineSelection {
     account_role: CONTRACTUAL_WRITE_OFF,
     operations: &ANY_OPERATION,
     amount_sql: NET_DEBIT,
     line_filter: ANY_LINE,
+    historical_kinds: &["contractual_write_off"],
+    historical_amount_sql: NET_CREDIT,
 };
 const DISCOUNT_LINES: LineSelection = LineSelection {
     account_role: DISCOUNT,
     operations: &ANY_OPERATION,
     amount_sql: NET_DEBIT,
     line_filter: ANY_LINE,
+    historical_kinds: &["adjustment"],
+    historical_amount_sql: NET_CREDIT,
 };
 const RECEIVABLE_LINES: LineSelection = LineSelection {
     account_role: ACCOUNTS_RECEIVABLE,
     operations: &ANY_OPERATION,
     amount_sql: NET_DEBIT,
     line_filter: ON_OFFICE_CHART_WITH_PERSON,
+    historical_kinds: &[],
+    historical_amount_sql: NET_DEBIT,
 };
 
 fn report<T>(
@@ -390,6 +409,55 @@ fn selected_lines(
     } else {
         Some(crate::db::to_json(selection.operations)?)
     };
+    let as_of = SqlDate(scope.as_of);
+    let from = from.map(SqlDate);
+    let map_row = |row: &rusqlite::Row<'_>| {
+        Ok(SelectedLine {
+            id: row.get(0)?,
+            office_id: row.get(1)?,
+            amount_cents: row.get(2)?,
+            responsible_person_id: row.get(3)?,
+            occurred_on: row.get::<_, SqlDate>(4)?.0,
+            procedure_id: row.get(5)?,
+            provider_id: row.get(6)?,
+            claim_id: row.get(7)?,
+        })
+    };
+    if selection.historical_kinds.is_empty() {
+        let sql = format!(
+            "SELECT line.id, COALESCE(proc.office_id, line.office_id), {amount}, \
+                    line.responsible_person_id, entry.occurred_on, line.procedure_id, \
+                    COALESCE(proc.provider_id, line.provider_id), \
+                    line.claim_id \
+             FROM journal_line line \
+             JOIN journal_entry entry ON entry.id = line.entry_id \
+             JOIN command ON command.id = entry.command_id \
+             JOIN account ON account.id = line.account_id \
+             LEFT JOIN procedure proc ON proc.id = line.procedure_id \
+             WHERE entry.practice_id = ?1 AND entry.occurred_on <= ?2 \
+               AND (?3 IS NULL OR entry.occurred_on >= ?3) \
+               AND account.practice_id = entry.practice_id AND account.role = ?4 \
+               AND (?5 IS NULL OR COALESCE(proc.office_id, line.office_id) = ?5) \
+               AND {line_filter} \
+               AND (?6 IS NULL OR command.operation IN (SELECT value FROM json_each(?6))) \
+             ORDER BY line.id",
+            amount = selection.amount_sql,
+            line_filter = selection.line_filter,
+        );
+        return db.query_cached_all(
+            &sql,
+            params![
+                scope.practice_id,
+                as_of,
+                from,
+                selection.account_role,
+                scope.office_id,
+                operations_json,
+            ],
+            map_row,
+        );
+    }
+    let historical_kinds_json = crate::db::to_json(selection.historical_kinds)?;
     let sql = format!(
         "SELECT line.id, COALESCE(proc.office_id, line.office_id), {amount}, \
                 line.responsible_person_id, entry.occurred_on, line.procedure_id, \
@@ -406,12 +474,25 @@ fn selected_lines(
            AND (?5 IS NULL OR COALESCE(proc.office_id, line.office_id) = ?5) \
            AND {line_filter} \
            AND (?6 IS NULL OR command.operation IN (SELECT value FROM json_each(?6))) \
-         ORDER BY line.id",
+         UNION ALL \
+         SELECT line.id, COALESCE(proc.office_id, line.office_id), {historical_amount}, \
+                line.responsible_person_id, entry.occurred_on, line.procedure_id, \
+                COALESCE(proc.provider_id, line.provider_id), \
+                line.claim_id \
+         FROM journal_entry entry \
+         JOIN journal_line line ON line.entry_id = entry.id \
+         JOIN account ON account.id = line.account_id \
+         LEFT JOIN procedure proc ON proc.id = line.procedure_id \
+         WHERE entry.practice_id = ?1 AND entry.occurred_on <= ?2 \
+           AND (?3 IS NULL OR entry.occurred_on >= ?3) \
+           AND entry.historical_kind IN (SELECT value FROM json_each(?7)) \
+           AND account.practice_id = entry.practice_id AND account.role = 'accounts_receivable' \
+           AND (?5 IS NULL OR COALESCE(proc.office_id, line.office_id) = ?5) \
+         ORDER BY 1",
         amount = selection.amount_sql,
         line_filter = selection.line_filter,
+        historical_amount = selection.historical_amount_sql,
     );
-    let as_of = SqlDate(scope.as_of);
-    let from = from.map(SqlDate);
     db.query_cached_all(
         &sql,
         params![
@@ -421,19 +502,9 @@ fn selected_lines(
             selection.account_role,
             scope.office_id,
             operations_json,
+            historical_kinds_json,
         ],
-        |row| {
-            Ok(SelectedLine {
-                id: row.get(0)?,
-                office_id: row.get(1)?,
-                amount_cents: row.get(2)?,
-                responsible_person_id: row.get(3)?,
-                occurred_on: row.get::<_, SqlDate>(4)?.0,
-                procedure_id: row.get(5)?,
-                provider_id: row.get(6)?,
-                claim_id: row.get(7)?,
-            })
-        },
+        map_row,
     )
 }
 

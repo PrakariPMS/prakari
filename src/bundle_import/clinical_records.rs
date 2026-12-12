@@ -1,10 +1,13 @@
-use chrono::{DateTime, FixedOffset};
+use chrono::{DateTime, FixedOffset, NaiveDate};
 use rusqlite::OptionalExtension;
 use serde_json::json;
 
-use crate::bundle_import::batch::{BatchCtx, BatchSpec, external_id_exists, lookup_procedure_code};
+use crate::bundle_import::batch::{
+    BatchCtx, BatchSpec, external_id_exists, historical_noon_utc, lookup_procedure_code,
+};
 use crate::bundle_import::clinical::{ENTITY_PROCEDURE, ParsedTarget, parse_target};
 use crate::bundle_import::core_entities::{BundleOrganization, ENTITY_PROVIDER};
+use crate::bundle_import::schedule::attach_imported_appointment_item;
 use crate::bundle_import::types::*;
 use crate::chart_events::{self, NewEvent, StreamType};
 use crate::commands::{self, CommandError, CommandRequest};
@@ -96,6 +99,31 @@ fn import_one_treatment_plan(
         return Ok(());
     }
 
+    let plan_day = row.presented_on.as_deref().or_else(|| {
+        resolved_items
+            .iter()
+            .filter_map(|(item, _, _)| {
+                item.presented_on
+                    .as_deref()
+                    .and_then(|raw| NaiveDate::parse_from_str(raw.trim(), "%Y-%m-%d").ok())
+            })
+            .min()
+            .and_then(|earliest| {
+                resolved_items.iter().find_map(|(item, _, _)| {
+                    item.presented_on.as_deref().filter(|raw| {
+                        NaiveDate::parse_from_str(raw.trim(), "%Y-%m-%d").ok() == Some(earliest)
+                    })
+                })
+            })
+    });
+    let plan_recorded_at = match historical_noon_utc(ctx.db, &ctx.org.practice_id, plan_day) {
+        Some(ts) => ts,
+        None => {
+            ctx.record_date_fallback(&row.source_id, "plan.presented_on");
+            ctx.db.now_utc()
+        }
+    };
+
     let plan_id = new_ulid(ctx.db)?;
     let version_id = new_ulid(ctx.db)?;
     let version_payload = crate::db::to_json(&json!({
@@ -106,7 +134,7 @@ fn import_one_treatment_plan(
     chart_events::append_event(
         ctx.db,
         ctx.command,
-        ctx.db.now_utc(),
+        plan_recorded_at,
         &NewEvent {
             chart_id: &chart_id,
             stream_type: StreamType::TreatmentPlan,
@@ -124,6 +152,7 @@ fn import_one_treatment_plan(
             &plan_id,
             &version_id,
             item,
+            row.presented_on.as_deref(),
             &procedure_code_id,
             &target,
         )?;
@@ -185,21 +214,34 @@ fn resolve_plan_items<'a>(
     Ok(resolved)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn append_plan_item_events(
     ctx: &mut BatchCtx<'_>,
     chart_id: &str,
     plan_id: &str,
     version_id: &str,
     item: &TreatmentPlanItemRow,
+    plan_presented_on: Option<&str>,
     procedure_code_id: &str,
     target: &ParsedTarget,
 ) -> rusqlite::Result<()> {
+    let item_recorded_at = match historical_noon_utc(
+        ctx.db,
+        &ctx.org.practice_id,
+        item.presented_on.as_deref().or(plan_presented_on),
+    ) {
+        Some(ts) => ts,
+        None => {
+            ctx.record_date_fallback(&item.source_id, "plan.item_presented_on");
+            ctx.db.now_utc()
+        }
+    };
     let item_id = new_ulid(ctx.db)?;
     let item_payload = plan_item_payload(version_id, &item_id, procedure_code_id, item, target)?;
     chart_events::append_event(
         ctx.db,
         ctx.command,
-        ctx.db.now_utc(),
+        item_recorded_at,
         &NewEvent {
             chart_id,
             stream_type: StreamType::TreatmentPlan,
@@ -217,7 +259,7 @@ fn append_plan_item_events(
         chart_events::append_event(
             ctx.db,
             ctx.command,
-            ctx.db.now_utc(),
+            item_recorded_at,
             &NewEvent {
                 chart_id,
                 stream_type: StreamType::TreatmentPlan,
@@ -237,7 +279,7 @@ fn append_plan_item_events(
         chart_events::append_event(
             ctx.db,
             ctx.command,
-            ctx.db.now_utc(),
+            item_recorded_at,
             &NewEvent {
                 chart_id,
                 stream_type: StreamType::TreatmentPlan,
@@ -249,6 +291,16 @@ fn append_plan_item_events(
         )?;
     }
     ctx.record_external_id(ENTITY_TREATMENT_PLAN_ITEM, &item.source_id, &item_id)?;
+    if let Some(apt_src) = item.appointment_source_id.as_deref() {
+        attach_imported_appointment_item(
+            ctx,
+            &item.source_id,
+            chart_id,
+            apt_src,
+            Some(&item_id),
+            None,
+        )?;
+    }
     ctx.summary.add(keys::TREATMENT_PLAN_ITEMS, 1);
     Ok(())
 }
@@ -287,12 +339,18 @@ pub fn import_bundle_clinical_notes(
             else {
                 continue;
             };
-            let recorded_at = row
+            let recorded_at = match row
                 .authored_at
                 .as_deref()
                 .and_then(|raw| DateTime::<FixedOffset>::parse_from_rfc3339(raw).ok())
                 .map(|dt| dt.naive_utc())
-                .unwrap_or_else(|| ctx.db.now_utc());
+            {
+                Some(ts) => ts,
+                None => {
+                    ctx.record_date_fallback(&row.source_id, "clinical_note.authored_at");
+                    ctx.db.now_utc()
+                }
+            };
             let body = format_imported_note_body(row);
             let note_id = new_ulid(ctx.db)?;
             let rev_payload = crate::db::to_json(&json!({ "body": body }))?;
@@ -385,6 +443,14 @@ fn import_one_perio_exam(ctx: &mut BatchCtx<'_>, row: &PerioExamRow) -> rusqlite
         return Ok(());
     }
 
+    let exam_recorded_at =
+        match historical_noon_utc(ctx.db, &ctx.org.practice_id, Some(&row.exam_on)) {
+            Some(ts) => ts,
+            None => {
+                ctx.record_date_fallback(&row.source_id, "perio_exam.exam_on");
+                ctx.db.now_utc()
+            }
+        };
     let reading_count = entry_items.len() as i64;
     let exam_id = new_ulid(ctx.db)?;
     let entries_json = format!("[{}]", entry_items.join(","));
@@ -396,7 +462,7 @@ fn import_one_perio_exam(ctx: &mut BatchCtx<'_>, row: &PerioExamRow) -> rusqlite
     chart_events::append_event(
         ctx.db,
         ctx.command,
-        ctx.db.now_utc(),
+        exam_recorded_at,
         &NewEvent {
             chart_id: &chart_id,
             stream_type: StreamType::PerioExam,
@@ -415,7 +481,7 @@ fn import_one_perio_exam(ctx: &mut BatchCtx<'_>, row: &PerioExamRow) -> rusqlite
         chart_events::append_event(
             ctx.db,
             ctx.command,
-            ctx.db.now_utc(),
+            exam_recorded_at,
             &NewEvent {
                 chart_id: &chart_id,
                 stream_type: StreamType::PerioExam,
@@ -553,10 +619,18 @@ fn import_one_document(ctx: &mut BatchCtx<'_>, row: &DocumentRow) -> rusqlite::R
         "provider_id": provider_id,
         "acquired_on": row.acquired_on.as_deref(),
     }))?;
+    let doc_recorded_at =
+        match historical_noon_utc(ctx.db, &ctx.org.practice_id, row.acquired_on.as_deref()) {
+            Some(ts) => ts,
+            None => {
+                ctx.record_date_fallback(&row.source_id, "document.acquired_on");
+                ctx.db.now_utc()
+            }
+        };
     chart_events::append_event(
         ctx.db,
         ctx.command,
-        ctx.db.now_utc(),
+        doc_recorded_at,
         &NewEvent {
             chart_id: &chart_id,
             stream_type: StreamType::Document,

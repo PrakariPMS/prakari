@@ -38,7 +38,7 @@ describe('booking', () => {
   }
 
   async function choosePatient(page: Browser, name: string) {
-    await page.getByTestId('date-label').click();
+    await page.getByTestId('daybook-bar').locator('.brand').click();
     await page.press('/');
     await expect(page.getByTestId('menu-title')).toHaveText('Find patient');
     await typeMenuFilter(page, name);
@@ -198,7 +198,7 @@ describe('patient-search', () => {
           return original(...args);
         };
       `);
-      await page.getByTestId('date-label').click();
+      await page.getByTestId('daybook-bar').locator('.brand').click();
       await page.press('/');
       await expect(page.getByTestId('menu-title')).toHaveText('Find patient');
       await delay(400);

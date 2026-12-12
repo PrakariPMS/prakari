@@ -29,6 +29,7 @@
     "home_office_source_id": { "type": "string", "minLength": 1 },
     "provider_of_record_source_id": { "type": ["string", "null"] },
     "chart_number": { "type": ["string", "null"] },
+    "fee_schedule_override_source_id": { "type": ["string", "null"], "minLength": 1 },
     "additional_external_ids": {
       "type": "array",
       "items": {

@@ -29,6 +29,8 @@
     "is_medicaid": { "type": "boolean" },
     "plan_kind": { "type": "string", "enum": ["ppo", "dhmo"] },
     "monthly_capitation_cents": { "type": ["integer", "null"], "minimum": 0 },
+    "fee_schedule_source_id": { "type": ["string", "null"], "minLength": 1 },
+    "allowed_fee_schedule_source_id": { "type": ["string", "null"], "minLength": 1 },
     "frequency_limits": {
       "type": "array",
       "items": {
@@ -43,6 +45,35 @@
           "max_count": { "type": "integer", "minimum": 1 },
           "window_months": { "type": "integer", "minimum": 1 },
           "same_tooth": { "type": "boolean" }
+        }
+      }
+    },
+    "category_coinsurance": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["category", "coinsurance_percent", "deductible_applies"],
+        "properties": {
+          "category": {
+            "type": "string",
+            "enum": [
+              "diagnostic",
+              "xray",
+              "preventive",
+              "restorative",
+              "crowns",
+              "endodontics",
+              "periodontics",
+              "prosthodontics",
+              "oral_surgery",
+              "orthodontics",
+              "adjunctive",
+              "implants"
+            ]
+          },
+          "coinsurance_percent": { "type": "integer", "minimum": 0, "maximum": 100 },
+          "deductible_applies": { "type": "boolean" }
         }
       }
     }

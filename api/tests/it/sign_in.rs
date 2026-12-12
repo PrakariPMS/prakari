@@ -1725,3 +1725,28 @@ async fn concurrent_wrong_passwords_cannot_bypass_lockout() {
         total as i64 + 1
     );
 }
+
+#[tokio::test]
+async fn no_remote_second_factor_allows_outside_office_sign_in_without_second_factor() {
+    let path = office_file("api_no_remote_second_factor");
+    create_front_desk_user(&path, Some(PASSWORD));
+    let sessions = Sessions::default();
+    let peer = PeerOverride::default();
+    let store = startup::database_store(
+        &path,
+        fixed_clock("2031-04-15T12:00:00Z"),
+        migrations::STEPS,
+        None,
+    )
+    .unwrap();
+    let app = router(
+        AppState::with_sessions(store, Mode::Database, sessions)
+            .with_peer_override(peer.clone())
+            .with_no_remote_second_factor(true),
+        None,
+    );
+
+    peer.set(Some("203.0.113.9".parse().unwrap()));
+    let reply = send(&app, credentials(LOGIN, PASSWORD)).await;
+    assert_eq!(reply.status, StatusCode::OK);
+}

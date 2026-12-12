@@ -1130,10 +1130,30 @@ fn run_inner(
             from,
             reconcile,
         } => {
-            let result = bundle_import::import_bundle(from, database, clock)
+            let started = std::time::Instant::now();
+            let mut last_stage: Option<&'static str> = None;
+            let mut last_print = std::time::Instant::now();
+            let result =
+                bundle_import::import_bundle_with_progress(from, database, clock, |progress| {
+                    let stage_changed = last_stage != Some(progress.stage);
+                    let finished = progress.completed >= progress.total;
+                    if stage_changed
+                        || finished
+                        || last_print.elapsed() >= std::time::Duration::from_secs(2)
+                    {
+                        let elapsed = started.elapsed().as_secs_f64();
+                        eprintln!(
+                            "[import] {}: {}/{} ({elapsed:.1}s)",
+                            progress.stage, progress.completed, progress.total
+                        );
+                        last_stage = Some(progress.stage);
+                        last_print = std::time::Instant::now();
+                    }
+                })
                 .map_err(|failure| AdminError::Failed(failure.to_string()))?;
             let mut text = imported_text(database, from, &result);
             if *reconcile {
+                eprintln!("[reconcile] verifying counts and balances...");
                 let reconciled = run_reconcile(database, from, clock)?;
                 text.push('\n');
                 text.push_str(&reconciled);
@@ -2035,6 +2055,18 @@ fn imported_text(database: &Path, from: &Path, result: &BundleImportResult) -> S
     ));
     for (key, value) in &result.summary.counts {
         lines.push(format!("{key}: {value}"));
+    }
+    let date_fallbacks = result
+        .summary
+        .counts
+        .get("date_fallbacks")
+        .copied()
+        .unwrap_or(0);
+    if date_fallbacks > 0 {
+        lines.push(format!(
+            "WARNING: {date_fallbacks} record(s) had no historical date and fell back to the import date (see {})",
+            result.exception_report_path.display()
+        ));
     }
     lines.join("\n")
 }

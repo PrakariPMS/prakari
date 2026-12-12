@@ -438,6 +438,7 @@ pub(super) fn load_ar_collection_lines(
                 entry.occurred_on, \
                 cmd.operation, \
                 orig_cmd.operation, \
+                NULL AS historical_kind, \
                 COALESCE(proc.office_id, line.office_id), \
                 COALESCE(proc.provider_id, line.provider_id), \
                 line.procedure_id, \
@@ -464,7 +465,33 @@ pub(super) fn load_ar_collection_lines(
                 ) \
                 OR (entry.reverses_id IS NOT NULL \
                     AND orig_cmd.operation IN ('post_receipt', 'unapply_allocation'))) \
-         ORDER BY line.id",
+         UNION ALL \
+         SELECT line.id, \
+                entry.occurred_on, \
+                'import_historical_lines', \
+                NULL, \
+                entry.historical_kind, \
+                COALESCE(proc.office_id, line.office_id), \
+                COALESCE(proc.provider_id, line.provider_id), \
+                line.procedure_id, \
+                line.claim_id, \
+                COALESCE(proc_chart.patient_id, line_chart.patient_id), \
+                line.credit_cents - line.debit_cents \
+         FROM journal_entry entry \
+         JOIN journal_line line ON line.entry_id = entry.id \
+         JOIN account ON account.id = line.account_id \
+         LEFT JOIN procedure proc ON proc.id = line.procedure_id \
+         LEFT JOIN chart proc_chart ON proc_chart.id = proc.chart_id \
+         LEFT JOIN chart line_chart ON line_chart.id = line.chart_id \
+         WHERE entry.practice_id = ?1 \
+           AND entry.occurred_on >= ?2 AND entry.occurred_on <= ?3 \
+           AND entry.historical_kind IN ( \
+             'patient_payment', 'insurance_payment', \
+             'patient_refund', 'insurance_recoupment' \
+           ) \
+           AND account.practice_id = entry.practice_id \
+           AND account.role = 'accounts_receivable' \
+         ORDER BY 1",
     )?;
     let rows = stmt.query_map(
         params![practice_id, SqlDate(period.from), SqlDate(period.to)],
@@ -474,12 +501,13 @@ pub(super) fn load_ar_collection_lines(
                 row.get::<_, SqlDate>(1)?.0,
                 row.get::<_, String>(2)?,
                 row.get::<_, Option<String>>(3)?,
-                row.get::<_, String>(4)?,
-                row.get::<_, Option<String>>(5)?,
+                row.get::<_, Option<String>>(4)?,
+                row.get::<_, String>(5)?,
                 row.get::<_, Option<String>>(6)?,
                 row.get::<_, Option<String>>(7)?,
                 row.get::<_, Option<String>>(8)?,
-                row.get::<_, i64>(9)?,
+                row.get::<_, Option<String>>(9)?,
+                row.get::<_, i64>(10)?,
             ))
         },
     )?;
@@ -490,6 +518,7 @@ pub(super) fn load_ar_collection_lines(
             occurred_on,
             op,
             orig_op,
+            historical_kind,
             office_id,
             provider_opt,
             procedure_id,
@@ -505,6 +534,7 @@ pub(super) fn load_ar_collection_lines(
             occurred_on,
             op,
             orig_op,
+            historical_kind,
             office_id,
             provider_id: provider_opt.unwrap_or_else(|| NO_PROVIDER.to_string()),
             procedure_id,
@@ -525,21 +555,24 @@ fn collection_lines(
     out: &mut Vec<AttributedLine>,
 ) -> rusqlite::Result<()> {
     for line in load_ar_collection_lines(db, practice_id, period, office_filter, held)? {
-        let is_recoupment = line.op == "post_recoupment";
+        let (kind, collections_cents, refunds_cents) =
+            match (line.historical_kind.as_deref(), line.op.as_str()) {
+                (Some("patient_refund"), _) => ("Refund", 0, -line.net_credit),
+                (Some("insurance_recoupment"), _) | (None, "post_recoupment") => {
+                    ("Recoupment", 0, -line.net_credit)
+                }
+                _ => ("Collection", line.net_credit, 0),
+            };
         out.push(AttributedLine {
             key: format!("line:{}", line.line_id),
             occurred_on: line.occurred_on,
             office_id: line.office_id,
             provider_id: line.provider_id,
             patient_id: line.patient_id,
-            kind: if is_recoupment {
-                "Recoupment"
-            } else {
-                "Collection"
-            },
-            collections_cents: if is_recoupment { 0 } else { line.net_credit },
+            kind,
+            collections_cents,
             adjustments_cents: 0,
-            refunds_cents: if is_recoupment { -line.net_credit } else { 0 },
+            refunds_cents,
         });
     }
     Ok(())
@@ -574,7 +607,24 @@ fn adjustment_lines(
            AND entry.occurred_on >= ?2 AND entry.occurred_on <= ?3 \
            AND account.practice_id = entry.practice_id \
            AND account.role IN ('contractual_write_off', 'discount') \
-         ORDER BY line.id",
+         UNION ALL \
+         SELECT line.id, \
+                entry.occurred_on, \
+                chart.patient_id, \
+                COALESCE(proc.office_id, line.office_id), \
+                COALESCE(proc.provider_id, line.provider_id), \
+                line.credit_cents - line.debit_cents \
+         FROM journal_entry entry \
+         JOIN journal_line line ON line.entry_id = entry.id \
+         JOIN account ON account.id = line.account_id \
+         LEFT JOIN chart ON chart.id = line.chart_id \
+         LEFT JOIN procedure proc ON proc.id = line.procedure_id \
+         WHERE entry.practice_id = ?1 \
+           AND entry.occurred_on >= ?2 AND entry.occurred_on <= ?3 \
+           AND entry.historical_kind IN ('contractual_write_off', 'adjustment') \
+           AND account.practice_id = entry.practice_id \
+           AND account.role = 'accounts_receivable' \
+         ORDER BY 1",
     )?;
     let rows = stmt.query_map(
         params![practice_id, SqlDate(period.from), SqlDate(period.to)],

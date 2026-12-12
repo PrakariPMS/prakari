@@ -301,7 +301,7 @@ describe('every registry row that reads or posts declares a permission', () => {
     'goto.previous': 'schedule_view',
     'goto.attention_clear': 'schedule_view',
     'goto.office': 'schedule_view',
-    'goto.open_day': 'schedule_view',
+    'goto.date': 'schedule_view',
     'goto.next_visit': 'schedule_view',
     'goto.previous_visit': 'schedule_view',
     'view.operatory': 'schedule_view',

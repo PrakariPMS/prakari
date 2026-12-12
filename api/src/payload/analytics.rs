@@ -1,6 +1,6 @@
 use prakari::analytics::{
     HuddleProviderSummary, HuddleVisitHighlight, HuddleYesterdaySummary, KpiComparison,
-    MorningHuddle, PracticeScorecard,
+    MorningHuddle, PracticeScorecard, PracticeScorecardTrends, ScorecardMonthPoint,
 };
 use prakari::dates::{date_text, local_datetime_text};
 use serde::Serialize;
@@ -257,6 +257,79 @@ impl From<PracticeScorecard> for PracticeScorecardPayload {
             ar_total_cents: value.ar_total_cents,
             ar_over_90_cents: value.ar_over_90_cents,
             ar_over_90_pct_bp: value.ar_over_90_pct_bp,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, TS)]
+pub struct ScorecardMonthPointPayload {
+    pub month: String,
+    pub label: String,
+    pub from: String,
+    pub to: String,
+    #[ts(type = "number | null")]
+    pub gross_production_cents: Option<i64>,
+    #[ts(type = "number | null")]
+    pub net_production_cents: Option<i64>,
+    #[ts(type = "number | null")]
+    pub net_collections_cents: Option<i64>,
+    #[ts(type = "number | null")]
+    pub collection_rate_bp: Option<i64>,
+    #[ts(type = "number | null")]
+    pub case_acceptance_rate_bp: Option<i64>,
+    #[ts(type = "number | null")]
+    pub case_acceptance_presented_cents: Option<i64>,
+    #[ts(type = "number | null")]
+    pub case_acceptance_accepted_cents: Option<i64>,
+    #[ts(type = "number | null")]
+    pub hygiene_reappointment_bp: Option<i64>,
+    #[ts(type = "number | null")]
+    pub hygiene_production_share_bp: Option<i64>,
+    #[ts(type = "number | null")]
+    pub schedule_utilization_bp: Option<i64>,
+    #[ts(type = "number | null")]
+    pub completed_utilization_bp: Option<i64>,
+    #[ts(type = "number | null")]
+    pub no_show_rate_bp: Option<i64>,
+    #[ts(type = "number | null")]
+    pub new_patients_count: Option<i64>,
+}
+
+impl From<ScorecardMonthPoint> for ScorecardMonthPointPayload {
+    fn from(value: ScorecardMonthPoint) -> Self {
+        Self {
+            month: value.month,
+            label: value.label,
+            from: date_text(value.from),
+            to: date_text(value.to),
+            gross_production_cents: value.gross_production_cents,
+            net_production_cents: value.net_production_cents,
+            net_collections_cents: value.net_collections_cents,
+            collection_rate_bp: value.collection_rate_bp,
+            case_acceptance_rate_bp: value.case_acceptance_rate_bp,
+            case_acceptance_presented_cents: value.case_acceptance_presented_cents,
+            case_acceptance_accepted_cents: value.case_acceptance_accepted_cents,
+            hygiene_reappointment_bp: value.hygiene_reappointment_bp,
+            hygiene_production_share_bp: value.hygiene_production_share_bp,
+            schedule_utilization_bp: value.schedule_utilization_bp,
+            completed_utilization_bp: value.completed_utilization_bp,
+            no_show_rate_bp: value.no_show_rate_bp,
+            new_patients_count: value.new_patients_count,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, TS)]
+pub struct PracticeScorecardTrendsPayload {
+    pub scorecard: PracticeScorecardPayload,
+    pub months: Vec<ScorecardMonthPointPayload>,
+}
+
+impl From<PracticeScorecardTrends> for PracticeScorecardTrendsPayload {
+    fn from(value: PracticeScorecardTrends) -> Self {
+        Self {
+            scorecard: value.scorecard.into(),
+            months: value.months.into_iter().map(Into::into).collect(),
         }
     }
 }

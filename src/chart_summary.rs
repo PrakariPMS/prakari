@@ -1106,8 +1106,16 @@ fn phase_fees(items: &[SummaryPlanItem], targets: &[(i64, SqlDate)]) -> Vec<Summ
                 .iter()
                 .filter(|item| item.phase == phase && item.counted)
                 .collect();
-            let amounts: Option<Vec<PayerAmounts>> =
-                in_phase.iter().map(|item| item.estimate).collect();
+            let priced: Vec<&SummaryPlanItem> = in_phase
+                .iter()
+                .copied()
+                .filter(|item| item.fee_cents.is_some())
+                .collect();
+            let amounts: Option<Vec<PayerAmounts>> = if priced.is_empty() {
+                in_phase.iter().map(|item| item.estimate).collect()
+            } else {
+                priced.iter().map(|item| item.estimate).collect()
+            };
             let sum = |part: fn(&PayerAmounts) -> i64| {
                 amounts.as_ref().map(|all| all.iter().map(part).sum())
             };
@@ -1191,7 +1199,17 @@ fn claimable_figure_cached(
                 .map(|(claimable, computed)| {
                     (
                         claimable.procedure.procedure_id,
-                        coverage::computed_amounts_and_basis(&computed),
+                        match computed {
+                            Err(coverage::UnknownReason::NoCoverage) => (
+                                Some(PayerAmounts {
+                                    writeoff_cents: 0,
+                                    insurer_cents: 0,
+                                    patient_cents: claimable.procedure.fee_cents,
+                                }),
+                                Basis::SelfPay,
+                            ),
+                            other => coverage::computed_amounts_and_basis(&other),
+                        },
                     )
                 })
                 .collect();
@@ -1238,7 +1256,17 @@ fn claimable_figure(
         .find(|(claimable, _)| claimable.procedure.procedure_id == procedure_id)
         .map_or(
             (None, Basis::Unknown(coverage::UnknownReason::NoFee)),
-            |(_, computed)| coverage::computed_amounts_and_basis(&computed),
+            |(claimable, computed)| match computed {
+                Err(coverage::UnknownReason::NoCoverage) => (
+                    Some(PayerAmounts {
+                        writeoff_cents: 0,
+                        insurer_cents: 0,
+                        patient_cents: claimable.procedure.fee_cents,
+                    }),
+                    Basis::SelfPay,
+                ),
+                other => coverage::computed_amounts_and_basis(&other),
+            },
         ))
 }
 

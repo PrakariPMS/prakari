@@ -3012,7 +3012,7 @@
 
 <ChartPatterns />
 
-{#snippet chartTools()}
+{#snippet chartTabs()}
   <div class="tabs" role="tablist" aria-label="Chart surfaces">
     <button
       type="button"
@@ -3037,6 +3037,9 @@
       <kbd>P</kbd>
     </button>
   </div>
+{/snippet}
+
+{#snippet chartDateControl()}
   <div class="toolbar-end">
     {#if offerPrimary && payload}
       <label class="toggle">
@@ -3140,7 +3143,8 @@
     showMenu={payload !== null}
     {onback}
     onmenu={toggleCommandMenu}
-    tools={payload ? chartTools : null}
+    tabs={payload ? chartTabs : null}
+    dateControl={payload ? chartDateControl : null}
   />
 
   {#if reloadFailure}
@@ -3641,6 +3645,12 @@
     background: var(--accent-soft);
     color: var(--accent-ink);
     border-color: var(--accent-line);
+  }
+
+  @media (any-pointer: coarse), (max-width: 899px) {
+    .tabs kbd {
+      display: none;
+    }
   }
 
   .board {

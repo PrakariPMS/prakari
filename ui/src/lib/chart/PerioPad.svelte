@@ -485,6 +485,13 @@
     cursor: default;
   }
 
+  @media (max-width: 1199px), (any-pointer: coarse) and (max-width: 1400px) {
+    .pad {
+      flex: 0 0 auto;
+      width: 100%;
+    }
+  }
+
   @media print {
     .pad {
       display: none;

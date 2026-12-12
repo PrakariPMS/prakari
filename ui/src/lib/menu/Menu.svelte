@@ -15,11 +15,12 @@
     onchoose: (id: string, alt?: boolean) => void;
     onconfirm: () => void;
     onclose: () => void;
+    onpress?: (key: string) => void;
     ontype?: (value: string) => void;
     oninputconfirm?: () => void;
   };
 
-  let { screen, patient = null, onchoose, onconfirm, onclose, ontype, oninputconfirm }: Props = $props();
+  let { screen, patient = null, onchoose, onconfirm, onclose, onpress, ontype, oninputconfirm }: Props = $props();
   let field = $state<HTMLInputElement | null>(null);
 
   $effect(() => {
@@ -118,15 +119,44 @@
         <input
           bind:this={field}
           value={screen.filter}
-          readonly={screen.mode !== 'input' || ontype === undefined}
           data-testid="menu-filter"
           aria-label={screen.mode === 'input' ? screen.title : 'Filter commands'}
           aria-controls="menu-rows"
           autocomplete="off"
+          autocorrect="off"
           autocapitalize="off"
+          enterkeyhint={screen.mode === 'input' ? 'done' : 'go'}
           spellcheck={false}
           oninput={(event) => {
-            if (screen.mode === 'input') ontype?.(event.currentTarget.value);
+            const target = event.currentTarget;
+            if (screen.mode === 'input' && ontype !== undefined) {
+              ontype(target.value);
+              return;
+            }
+            const inputType = 'inputType' in event && typeof event.inputType === 'string' ? event.inputType : '';
+            const inputData = 'data' in event && typeof event.data === 'string' ? event.data : null;
+            const prev = screen.filter;
+            const next = target.value;
+            if (
+              inputType === 'deleteContentBackward' ||
+              (inputType === '' && next.length < prev.length)
+            ) {
+              onpress?.('Backspace');
+            } else if (
+              inputType === 'insertLineBreak' ||
+              inputType === 'insertParagraph'
+            ) {
+              onpress?.('Enter');
+            } else {
+              const inserted =
+                inputData !== null && inputData.length > 0
+                  ? inputData
+                  : next.startsWith(prev)
+                    ? next.slice(prev.length)
+                    : next;
+              for (const ch of inserted) onpress?.(ch);
+            }
+            target.value = screen.filter;
           }}
         />
       </label>
@@ -249,6 +279,13 @@
     border: 1px solid var(--hairline);
     border-radius: var(--radius-panel);
     box-shadow: 0 16px 40px rgba(16, 24, 40, 0.16);
+  }
+
+  @media (any-pointer: coarse) {
+    .menu {
+      top: 12px;
+      max-height: calc(100dvh - 24px);
+    }
   }
 
   .head {

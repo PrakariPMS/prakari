@@ -105,6 +105,7 @@ pub struct AppState {
     mode: Mode,
     sessions: Sessions,
     office_networks: Arc<Vec<Cidr>>,
+    no_remote_second_factor: bool,
     challenges: PendingChallenges,
     enrollments: PendingEnrollments,
     peer_override: Option<PeerOverride>,
@@ -126,6 +127,7 @@ impl AppState {
             mode,
             sessions,
             office_networks: Arc::new(office_network::defaults()),
+            no_remote_second_factor: false,
             challenges: PendingChallenges::with_clock(Arc::clone(&clock)),
             enrollments: PendingEnrollments::with_clock(clock),
             peer_override: None,
@@ -138,6 +140,11 @@ impl AppState {
 
     pub fn with_office_networks(mut self, networks: Vec<Cidr>) -> Self {
         self.office_networks = Arc::new(networks);
+        self
+    }
+
+    pub fn with_no_remote_second_factor(mut self, disabled: bool) -> Self {
+        self.no_remote_second_factor = disabled;
         self
     }
 

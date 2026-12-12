@@ -122,7 +122,7 @@ type PlanRow = {
   estimate_basis?: BasisPayload | null;
 };
 
-const BASIS_RANK = { unknown: 0, estimate: 1, dhmo: 1, frequency_limit: 2, from_eob: 3 } as const;
+const BASIS_RANK = { unknown: 0, estimate: 1, dhmo: 1, frequency_limit: 2, self_pay: 3, from_eob: 4 } as const;
 
 function weakestBasis(items: readonly PlanRow[]): BasisPayload | null {
   const present = items.flatMap((item) => (item.estimate_basis == null ? [] : [item.estimate_basis]));
@@ -166,7 +166,8 @@ export function planItemLine(item: {
 export function planBlock(items: readonly PlanRow[]): PlanBlock | null {
   if (items.length === 0) return null;
   const lines = items.map((item) => planItemLine(item));
-  const chosen = weakestBasis(items);
+  const priced = items.filter((item) => item.fee_cents !== null);
+  const chosen = weakestBasis(priced.length > 0 ? priced : items);
   if (chosen === null) return { lines, estimate: null, mark: null };
   const mark = basisMark(chosen);
   const cents = mark !== null && mark.word === 'unknown' ? null : patientEstimateCents(items);

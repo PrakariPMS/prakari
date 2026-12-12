@@ -79,6 +79,7 @@ import type {
   MenuOverlayPayload,
   PerioThresholdsPayload,
   PracticeScorecardPayload,
+  PracticeScorecardTrendsPayload,
   SetAnalyticsGoalsRequest,
   SetPerioThresholdsRequest,
   PracticePoliciesPayload,
@@ -2563,4 +2564,16 @@ export function readPracticeScorecard(
   if (options.office_id) query.set('office_id', options.office_id);
   const suffix = query.toString() ? `?${query.toString()}` : '';
   return request<PracticeScorecardPayload>(`/api/scorecard${suffix}`);
+}
+
+export function readPracticeScorecardTrends(
+  options: ScorecardQueryOptions = {},
+): Promise<PracticeScorecardTrendsPayload> {
+  const query = new URLSearchParams();
+  if (options.period) query.set('period', options.period);
+  if (options.from) query.set('from', options.from);
+  if (options.to) query.set('to', options.to);
+  if (options.office_id) query.set('office_id', options.office_id);
+  const suffix = query.toString() ? `?${query.toString()}` : '';
+  return request<PracticeScorecardTrendsPayload>(`/api/scorecard/trends${suffix}`);
 }

@@ -1,10 +1,12 @@
+use chrono::{LocalResult, NaiveDate, NaiveDateTime, TimeZone};
 use rusqlite::{OptionalExtension, params};
 
 use crate::bundle_import::core_entities::{BundleOrganization, ENTITY_PATIENT};
-use crate::bundle_import::types::{ImportException, Summary};
+use crate::bundle_import::types::{ImportException, Summary, keys};
 use crate::commands::{self, Command, CommandRequest};
 use crate::db::Db;
 use crate::imports;
+use crate::local_time;
 
 #[derive(Clone, Copy)]
 pub(super) struct BatchSpec {
@@ -62,6 +64,15 @@ impl<'a> BatchCtx<'a> {
             source_id,
             reason,
         ));
+    }
+
+    pub(super) fn record_date_fallback(&mut self, source_id: &str, field: &str) {
+        self.summary.add(keys::DATE_FALLBACKS, 1);
+        self.warn_as(
+            "date_fallback",
+            source_id,
+            format!("missing historical date ({field}); defaulted to import date"),
+        );
     }
 
     pub(super) fn skip(&mut self, source_id: &str, reason: impl Into<String>) {
@@ -233,6 +244,25 @@ pub(super) struct PatientRefs {
     pub(super) patient_id: String,
     pub(super) person_id: String,
     pub(super) chart_id: String,
+}
+
+pub(super) fn historical_noon_utc(
+    db: &Db,
+    practice_id: &str,
+    iso_date: Option<&str>,
+) -> Option<NaiveDateTime> {
+    let raw = iso_date?.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let day = NaiveDate::parse_from_str(raw, "%Y-%m-%d").ok()?;
+    let noon = day.and_hms_opt(12, 0, 0)?;
+    let zone = local_time::practice_zone(db, practice_id).ok()?;
+    match zone.from_local_datetime(&noon) {
+        LocalResult::Single(dt) => Some(dt.naive_utc()),
+        LocalResult::Ambiguous(earlier, _) => Some(earlier.naive_utc()),
+        LocalResult::None => Some(noon),
+    }
 }
 
 pub(crate) fn external_id_exists(

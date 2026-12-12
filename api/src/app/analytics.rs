@@ -13,12 +13,15 @@ use super::{
     ApiError, ApiRoutes, AppState, Authenticated, IdempotencyMapping, Params,
     map_common_command_error,
 };
-use crate::payload::{MorningHuddlePayload, PracticeScorecardPayload};
+use crate::payload::{
+    MorningHuddlePayload, PracticeScorecardPayload, PracticeScorecardTrendsPayload,
+};
 
 pub(super) fn routes() -> ApiRoutes {
     ApiRoutes::new()
         .query_route("/huddle", get(read_morning_huddle))
         .query_route("/scorecard", get(read_practice_scorecard))
+        .query_route("/scorecard/trends", get(read_practice_scorecard_trends))
 }
 
 #[derive(Deserialize)]
@@ -80,11 +83,7 @@ async fn read_morning_huddle(
     Ok(Json(huddle))
 }
 
-async fn read_practice_scorecard(
-    State(app): State<AppState>,
-    caller: Authenticated,
-    Params(query): Params<ScorecardQuery>,
-) -> Result<Json<PracticeScorecardPayload>, ApiError> {
+fn parse_scorecard_request(query: ScorecardQuery) -> Result<ScorecardRequest, ApiError> {
     let period = query
         .period
         .as_deref()
@@ -100,12 +99,20 @@ async fn read_practice_scorecard(
         .as_deref()
         .map(|text| parse_date(text).ok_or(ApiError::InvalidDate))
         .transpose()?;
-    let req = ScorecardRequest {
+    Ok(ScorecardRequest {
         period,
         from,
         to,
         office_id: query.office_id,
-    };
+    })
+}
+
+async fn read_practice_scorecard(
+    State(app): State<AppState>,
+    caller: Authenticated,
+    Params(query): Params<ScorecardQuery>,
+) -> Result<Json<PracticeScorecardPayload>, ApiError> {
+    let req = parse_scorecard_request(query)?;
     let scorecard = app
         .run_read(caller, move |db, reader| {
             analytics::practice_scorecard(db, reader, &req)
@@ -114,4 +121,20 @@ async fn read_practice_scorecard(
         })
         .await?;
     Ok(Json(scorecard))
+}
+
+async fn read_practice_scorecard_trends(
+    State(app): State<AppState>,
+    caller: Authenticated,
+    Params(query): Params<ScorecardQuery>,
+) -> Result<Json<PracticeScorecardTrendsPayload>, ApiError> {
+    let req = parse_scorecard_request(query)?;
+    let trends = app
+        .run_read(caller, move |db, reader| {
+            analytics::practice_scorecard_trends(db, reader, &req)
+                .map(Into::into)
+                .map_err(scorecard_failure)
+        })
+        .await?;
+    Ok(Json(trends))
 }

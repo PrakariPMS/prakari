@@ -1,9 +1,11 @@
+import { shiftMonth } from '../month.ts';
 import { clock, longDate, meridiem, shiftDate } from '../time.ts';
 
 export type Parsed<T> = { ok: true; value: T; display: string } | { ok: false; message: string };
 
 export type TypedKind =
   | { kind: 'date'; today: string }
+  | { kind: 'schedule_date'; today: string; anchor?: string }
   | { kind: 'birthdate'; today: string }
   | { kind: 'name' }
   | { kind: 'phone' }
@@ -20,14 +22,26 @@ const HOURS_IN_DAY = 24;
 const CENTS_IN_DOLLAR = 100;
 const MIN_WEEKDAY_LETTERS = 3;
 
+export const MIN_SCHEDULE_YEAR = 1900;
+export const MAX_SCHEDULE_YEAR = 2100;
+
 const DATE_HINT = 'Type YYYY-MM-DD, today, tomorrow, +3d, -2d or a weekday like fri.';
 const DATE_UNREAL = 'Not a real date. Type YYYY-MM-DD, today, tomorrow, +3d, -2d or a weekday like fri.';
+const SCHEDULE_DATE_HINT = 'Type MM DD YY (e.g. 12 13 25), YYYY-MM-DD, MM/DD/YYYY, M/D, today, +3d, +4w, +6m or fri.';
+const SCHEDULE_DATE_UNREAL = `Not a real date. ${SCHEDULE_DATE_HINT}`;
+const SCHEDULE_DATE_RANGE = `Choose a year between ${MIN_SCHEDULE_YEAR} and ${MAX_SCHEDULE_YEAR}.`;
 const TIME_HINT = 'Type a time like 9, 930, 9:30, 14:00 or 2:30pm.';
 const NUMBER_HINT = 'Type a whole number like 12.';
 const MONEY_HINT = 'Type dollars and cents with at most 2 decimals, like 12.50.';
 
 const ISO_DATE = /^(\d{4})-(\d{2})-(\d{2})$/;
-const OFFSET_DATE = /^([+-])(\d+)d$/;
+const ISO_FLEX_DATE = /^(\d{4})[\s-](\d{1,2})[\s-](\d{1,2})$/;
+const SPACE_MDY_DATE = /^(\d{1,2})\s+(\d{1,2})(?:\s+(\d{2}|\d{4}))?$/;
+const SLASH_MDY_DATE = /^(\d{1,2})\/(\d{1,2})(?:\/(\d{2}|\d{4}))?$/;
+const DASH_MDY_DATE = /^(\d{1,2})-(\d{1,2})-(\d{2}|\d{4})$/;
+const OFFSET_DATE = /^([+-])(\d+)([dwmy])$/;
+const MAX_OFFSET_COUNT = 10_000;
+const MONTHS_IN_YEAR = 12;
 const CLOCK_TIME = /^(\d{1,2}):(\d{2})$/;
 const PACKED_TIME = /^(\d{1,2})(\d{2})$/;
 const BARE_HOUR = /^\d{1,2}$/;
@@ -52,6 +66,17 @@ function namedWeekday(word: string): number {
   return WEEKDAYS.findIndex((name) => name === word || name.slice(0, MIN_WEEKDAY_LETTERS) === word);
 }
 
+function shiftOffsetDate(today: string, sign: string, count: number, unit: string): string | null {
+  if (!ISO_DATE.test(today) || !Number.isSafeInteger(count) || count > MAX_OFFSET_COUNT) return null;
+  const signed = sign === '-' ? -count : count;
+  let shifted: string;
+  if (unit === 'd') shifted = shiftDate(today, signed);
+  else if (unit === 'w') shifted = shiftDate(today, signed * DAYS_IN_WEEK);
+  else if (unit === 'm') shifted = shiftMonth(today, signed);
+  else shifted = shiftMonth(today, signed * MONTHS_IN_YEAR);
+  return ISO_DATE.test(shifted) ? shifted : null;
+}
+
 export function parseDate(text: string, today: string): Parsed<string> {
   const word = text.trim().toLowerCase();
   if (ISO_DATE.test(word)) {
@@ -61,13 +86,73 @@ export function parseDate(text: string, today: string): Parsed<string> {
   if (word === 'tomorrow') return dateResult(shiftDate(today, 1));
   const offset = OFFSET_DATE.exec(word);
   if (offset !== null) {
-    const days = Number(offset[2]);
-    return dateResult(shiftDate(today, offset[1] === '-' ? -days : days));
+    const shifted = shiftOffsetDate(today, offset[1], Number(offset[2]), offset[3]);
+    return shifted === null ? refused(DATE_UNREAL) : dateResult(shifted);
   }
   const target = namedWeekday(word);
   if (target < 0) return refused(DATE_HINT);
   const ahead = ((target - weekdayIndex(today) + DAYS_IN_WEEK - 1) % DAYS_IN_WEEK) + 1;
   return dateResult(shiftDate(today, ahead));
+}
+
+function expandScheduleYear(raw: string): number {
+  return raw.length === 2 ? 2000 + Number(raw) : Number(raw);
+}
+
+function checkScheduleDateBounds(result: Parsed<string>): Parsed<string> {
+  if (!result.ok) return result;
+  const year = Number(result.value.slice(0, 4));
+  if (year < MIN_SCHEDULE_YEAR || year > MAX_SCHEDULE_YEAR) return refused(SCHEDULE_DATE_RANGE);
+  return result;
+}
+
+function validScheduleCalendarDate(year: number, month: number, day: number): Parsed<string> {
+  if (year < MIN_SCHEDULE_YEAR || year > MAX_SCHEDULE_YEAR) return refused(SCHEDULE_DATE_RANGE);
+  if (month < 1 || month > 12 || day < 1 || day > 31) return refused(SCHEDULE_DATE_UNREAL);
+  const iso = `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+  if (shiftDate(iso, 0) !== iso) return refused(SCHEDULE_DATE_UNREAL);
+  return dateResult(iso);
+}
+
+function parseScheduleMonthDayYear(
+  monthRaw: string,
+  dayRaw: string,
+  yearRaw: string | undefined,
+  today: string,
+): Parsed<string> {
+  let year: number;
+  if (yearRaw !== undefined) {
+    year = expandScheduleYear(yearRaw);
+  } else if (ISO_DATE.test(today)) {
+    year = Number(today.slice(0, 4));
+  } else {
+    return refused(SCHEDULE_DATE_HINT);
+  }
+  return validScheduleCalendarDate(year, Number(monthRaw), Number(dayRaw));
+}
+
+/** Parse a user-typed schedule date (including compact forms like `12 13 25`) relative to the viewed date. */
+export function parseScheduleDate(text: string, today: string, anchor?: string): Parsed<string> {
+  const trimmed = text.trim();
+  const base = anchor !== undefined && ISO_DATE.test(anchor) ? anchor : today;
+  const iso = ISO_FLEX_DATE.exec(trimmed);
+  if (iso !== null) {
+    return validScheduleCalendarDate(Number(iso[1]), Number(iso[2]), Number(iso[3]));
+  }
+  const mdy = SPACE_MDY_DATE.exec(trimmed) ?? SLASH_MDY_DATE.exec(trimmed) ?? DASH_MDY_DATE.exec(trimmed);
+  if (mdy !== null) {
+    return parseScheduleMonthDayYear(mdy[1], mdy[2], mdy[3], base);
+  }
+  const word = trimmed.toLowerCase();
+  if (word === 'today' || word === 'tomorrow' || word === 'yesterday') {
+    if (!ISO_DATE.test(today)) return refused(SCHEDULE_DATE_HINT);
+    const delta = word === 'tomorrow' ? 1 : word === 'yesterday' ? -1 : 0;
+    return checkScheduleDateBounds(dateResult(delta === 0 ? today : shiftDate(today, delta)));
+  }
+  if (!ISO_DATE.test(base)) return refused(SCHEDULE_DATE_HINT);
+  const fallback = parseDate(trimmed, base);
+  if (!fallback.ok) return refused(fallback.message === DATE_UNREAL ? SCHEDULE_DATE_UNREAL : SCHEDULE_DATE_HINT);
+  return checkScheduleDateBounds(fallback);
 }
 
 const NAME_HINT = 'Type a first and last name like Maya Chen or Chen, Maya.';
@@ -163,6 +248,7 @@ export function parseMoney(text: string): Parsed<number> {
 
 export function parseTyped(spec: TypedSpec, text: string): Parsed<string> {
   if (spec.kind === 'date') return parseDate(text, spec.today);
+  if (spec.kind === 'schedule_date') return parseScheduleDate(text, spec.today, spec.anchor);
   if (spec.kind === 'birthdate') return parseBirthdate(text, spec.today);
   if (spec.kind === 'phone') return parsePhone(text);
   if (spec.kind === 'name') {

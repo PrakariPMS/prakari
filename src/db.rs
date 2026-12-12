@@ -72,6 +72,8 @@ pub struct Db {
     offline_mode: RefCell<Option<Box<OfflineMode>>>,
     command_written: Cell<bool>,
     committed_commands: Cell<u64>,
+    scorecard_cache: RefCell<Vec<(crate::analytics::ScorecardCacheKey, crate::analytics::PracticeScorecard)>>,
+    scorecard_trends_cache: RefCell<Vec<(crate::analytics::ScorecardCacheKey, crate::analytics::PracticeScorecardTrends)>>,
     optimize_on_close: bool,
 }
 
@@ -279,6 +281,8 @@ impl Db {
             offline_mode: RefCell::new(None),
             command_written: Cell::new(false),
             committed_commands: Cell::new(0),
+            scorecard_cache: RefCell::new(Vec::new()),
+            scorecard_trends_cache: RefCell::new(Vec::new()),
             optimize_on_close: false,
         })
     }
@@ -287,6 +291,26 @@ impl Db {
         run_optimize(&self.conn, 0x10003)?;
         self.optimize_on_close = true;
         Ok(())
+    }
+
+    pub(crate) fn begin_bulk_import_staging(&self) -> rusqlite::Result<()> {
+        self.conn
+            .set_prepared_statement_cache_capacity(SERVER_STMT_CACHE_CAPACITY);
+        self.conn.execute_batch(
+            "PRAGMA journal_mode = MEMORY;
+             PRAGMA synchronous = OFF;
+             PRAGMA temp_store = MEMORY;
+             PRAGMA cache_size = -131072;",
+        )
+    }
+
+    pub(crate) fn finish_bulk_import_staging(&self) -> rusqlite::Result<()> {
+        require_balanced_journal(&self.conn)?;
+        run_optimize(&self.conn, 0x10003)?;
+        self.conn.execute_batch(
+            "PRAGMA synchronous = FULL;
+             PRAGMA journal_mode = DELETE;",
+        )
     }
 
     fn use_write_ahead_log(&self) -> rusqlite::Result<()> {
@@ -361,6 +385,62 @@ impl Db {
 
     pub fn committed_commands(&self) -> u64 {
         self.committed_commands.get()
+    }
+
+    pub(crate) fn scorecard_cache_get(
+        &self,
+        key: &crate::analytics::ScorecardCacheKey,
+    ) -> Option<crate::analytics::PracticeScorecard> {
+        let cache = self.scorecard_cache.borrow();
+        cache
+            .iter()
+            .find(|(existing, _)| existing == key)
+            .map(|(_, value)| value.clone())
+    }
+
+    pub(crate) fn scorecard_cache_put(
+        &self,
+        key: crate::analytics::ScorecardCacheKey,
+        value: crate::analytics::PracticeScorecard,
+    ) {
+        const MAX_SCORECARD_CACHE_ENTRIES: usize = 16;
+        let mut cache = self.scorecard_cache.borrow_mut();
+        if let Some(pos) = cache.iter().position(|(existing, _)| existing == &key) {
+            cache[pos].1 = value;
+            return;
+        }
+        if cache.len() >= MAX_SCORECARD_CACHE_ENTRIES {
+            cache.remove(0);
+        }
+        cache.push((key, value));
+    }
+
+    pub(crate) fn scorecard_trends_cache_get(
+        &self,
+        key: &crate::analytics::ScorecardCacheKey,
+    ) -> Option<crate::analytics::PracticeScorecardTrends> {
+        let cache = self.scorecard_trends_cache.borrow();
+        cache
+            .iter()
+            .find(|(existing, _)| existing == key)
+            .map(|(_, value)| value.clone())
+    }
+
+    pub(crate) fn scorecard_trends_cache_put(
+        &self,
+        key: crate::analytics::ScorecardCacheKey,
+        value: crate::analytics::PracticeScorecardTrends,
+    ) {
+        const MAX_SCORECARD_CACHE_ENTRIES: usize = 16;
+        let mut cache = self.scorecard_trends_cache.borrow_mut();
+        if let Some(pos) = cache.iter().position(|(existing, _)| existing == &key) {
+            cache[pos].1 = value;
+            return;
+        }
+        if cache.len() >= MAX_SCORECARD_CACHE_ENTRIES {
+            cache.remove(0);
+        }
+        cache.push((key, value));
     }
 
     pub fn latest_domain_event_cursor(&self) -> rusqlite::Result<i64> {

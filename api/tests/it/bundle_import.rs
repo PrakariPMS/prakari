@@ -36,7 +36,9 @@ fn write_minimal_bundle(root: &Path) {
             source_id: "o1".into(),
             building_source_id: "b1".into(),
             name: "Main".into(),
+            default_fee_schedule_source_id: None,
         }],
+        default_fee_schedule_source_id: None,
     };
     let practice_bytes = serde_json::to_vec_pretty(&practice).unwrap();
     fs::write(root.join(PRACTICE_FILE), &practice_bytes).unwrap();
@@ -52,6 +54,7 @@ fn write_minimal_bundle(root: &Path) {
         home_office_source_id: "o1".into(),
         provider_of_record_source_id: None,
         chart_number: Some("C-1".into()),
+        fee_schedule_override_source_id: None,
         additional_external_ids: vec![],
     })
     .unwrap()

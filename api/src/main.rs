@@ -209,8 +209,14 @@ async fn serve_store(
     }
     let ui_directory = Some(PathBuf::from(UI_DIRECTORY)).filter(|path| path.is_dir());
     let peer_override = config.test_clock.then(PeerOverride::default);
-    let mut state =
-        AppState::with_sessions(store, mode, sessions).with_office_networks(config.office_networks);
+    let mut state = AppState::with_sessions(store, mode, sessions)
+        .with_office_networks(config.office_networks)
+        .with_no_remote_second_factor(config.no_remote_second_factor);
+    if config.no_remote_second_factor {
+        eprintln!(
+            "WARNING: --no-remote-second-factor is enabled; remote sign-ins will not require a second factor"
+        );
+    }
     if let Some(peer) = &peer_override {
         state = state.with_peer_override(peer.clone());
     }

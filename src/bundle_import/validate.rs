@@ -141,6 +141,13 @@ pub(crate) fn load_and_validate(
         &manifest,
         validate_procedure_codes,
     )?;
+    let fee_schedules = load_stream(
+        bundle_dir,
+        FEE_SCHEDULES_FILE,
+        &manifest,
+        validate_fee_schedules,
+    )?;
+    let fees = load_stream(bundle_dir, FEES_FILE, &manifest, validate_fees)?;
     let providers = load_stream(bundle_dir, PROVIDERS_FILE, &manifest, validate_providers)?;
     let operatories = load_stream(
         bundle_dir,
@@ -149,6 +156,27 @@ pub(crate) fn load_and_validate(
         validate_operatories,
     )?;
     let patients = load_stream(bundle_dir, PATIENTS_FILE, &manifest, validate_patients)?;
+    if manifest.format_version < FORMAT_VERSION_V2 {
+        reject_v2_practice_fields(&practice)?;
+        for (index, row) in procedure_codes.iter().enumerate() {
+            if row.coverage_category.is_some() {
+                return Err(RowCheck::row(PROCEDURE_CODES_FILE, index)
+                    .fail("coverage_category requires format_version 2"));
+            }
+        }
+        for (index, row) in providers.iter().enumerate() {
+            if row.fee_schedule_source_id.is_some() {
+                return Err(RowCheck::row(PROVIDERS_FILE, index)
+                    .fail("fee_schedule_source_id requires format_version 2"));
+            }
+        }
+        for (index, row) in patients.iter().enumerate() {
+            if row.fee_schedule_override_source_id.is_some() {
+                return Err(RowCheck::row(PATIENTS_FILE, index)
+                    .fail("fee_schedule_override_source_id requires format_version 2"));
+            }
+        }
+    }
     let responsible_parties = load_stream(
         bundle_dir,
         RESPONSIBLE_PARTIES_FILE,
@@ -197,6 +225,18 @@ pub(crate) fn load_and_validate(
         &manifest,
         validate_completed_procedures,
     )?;
+    if manifest.format_version < FORMAT_VERSION_V2 {
+        for (index, row) in completed_procedures.iter().enumerate() {
+            if row.fee_cents.is_some() {
+                return Err(RowCheck::row(COMPLETED_PROCEDURES_FILE, index)
+                    .fail("fee_cents requires format_version 2"));
+            }
+            if row.appointment_source_id.is_some() {
+                return Err(RowCheck::row(COMPLETED_PROCEDURES_FILE, index)
+                    .fail("appointment_source_id requires format_version 2"));
+            }
+        }
+    }
     let plans = load_stream(bundle_dir, TREATMENT_PLANS_FILE, &manifest, validate_plans)?;
     let clinical_notes = load_stream(
         bundle_dir,
@@ -253,6 +293,8 @@ pub(crate) fn load_and_validate(
         manifest,
         practice,
         procedure_codes,
+        fee_schedules,
+        fees,
         providers,
         operatories,
         patients,
@@ -400,9 +442,28 @@ fn read_optional_jsonl<T: DeserializeOwned>(
     Ok(rows)
 }
 
+fn reject_v2_practice_fields(practice: &PracticeFile) -> Result<(), BundleError> {
+    let check = RowCheck::file(PRACTICE_FILE);
+    if practice.default_fee_schedule_source_id.is_some() {
+        return Err(check.fail("default_fee_schedule_source_id requires format_version 2"));
+    }
+    for office in &practice.offices {
+        if office.default_fee_schedule_source_id.is_some() {
+            return Err(
+                check.fail("offices[].default_fee_schedule_source_id requires format_version 2"),
+            );
+        }
+    }
+    Ok(())
+}
+
 fn validate_practice(practice: &PracticeFile) -> Result<(), BundleError> {
     let check = RowCheck::file(PRACTICE_FILE);
     check.non_blank("name", &practice.name)?;
+    check.opt_non_blank(
+        "default_fee_schedule_source_id",
+        practice.default_fee_schedule_source_id.as_deref(),
+    )?;
     local_time::parse_zone(&practice.timezone)
         .map_err(|_| BundleError::UnknownTimezone(practice.timezone.clone()))?;
     if practice.buildings.is_empty() {
@@ -427,6 +488,10 @@ fn validate_practice(practice: &PracticeFile) -> Result<(), BundleError> {
     for office in &practice.offices {
         check.non_blank("offices[].source_id", &office.source_id)?;
         check.non_blank("offices[].name", &office.name)?;
+        check.opt_non_blank(
+            "offices[].default_fee_schedule_source_id",
+            office.default_fee_schedule_source_id.as_deref(),
+        )?;
         if !office_ids.insert(office.source_id.as_str()) {
             return Err(check.fail(format!("duplicate office source_id: {}", office.source_id)));
         }
@@ -450,6 +515,35 @@ fn validate_procedure_codes(rows: &[ProcedureCodeRow]) -> Result<(), BundleError
             row.chart_effect.as_deref(),
             VALID_CHART_EFFECTS,
         )?;
+        check.opt_enum(
+            "coverage_category",
+            row.coverage_category.as_deref(),
+            prakari_rules::money::COVERAGE_CATEGORIES,
+        )?;
+    }
+    Ok(())
+}
+
+fn validate_fee_schedules(rows: &[FeeScheduleRow]) -> Result<(), BundleError> {
+    for (index, row) in rows.iter().enumerate() {
+        let check = RowCheck::row(FEE_SCHEDULES_FILE, index);
+        check.non_blank("source_id", &row.source_id)?;
+        check.non_blank("name", &row.name)?;
+    }
+    Ok(())
+}
+
+fn validate_fees(rows: &[FeeRow]) -> Result<(), BundleError> {
+    for (index, row) in rows.iter().enumerate() {
+        let check = RowCheck::row(FEES_FILE, index);
+        check.non_blank("fee_schedule_source_id", &row.fee_schedule_source_id)?;
+        check.non_blank("code", &row.code)?;
+        check.opt_non_blank("office_source_id", row.office_source_id.as_deref())?;
+        check.opt_non_blank("provider_source_id", row.provider_source_id.as_deref())?;
+        check.iso_date("effective_from", &row.effective_from)?;
+        if let Some(amount_cents) = row.amount_cents {
+            check.non_negative("amount_cents", amount_cents)?;
+        }
     }
     Ok(())
 }
@@ -461,6 +555,10 @@ fn validate_providers(rows: &[ProviderRow]) -> Result<(), BundleError> {
         check.non_blank("name", &row.name)?;
         check.opt_enum("role", row.role.as_deref(), VALID_PROVIDER_ROLES)?;
         check.opt_iso_date("terminated_on", row.terminated_on.as_deref())?;
+        check.opt_non_blank(
+            "fee_schedule_source_id",
+            row.fee_schedule_source_id.as_deref(),
+        )?;
         for membership in &row.offices {
             check.non_blank("offices[].office_source_id", &membership.office_source_id)?;
             check.date_range(
@@ -508,6 +606,10 @@ fn validate_patients(rows: &[PatientRow]) -> Result<(), BundleError> {
             row.provider_of_record_source_id.as_deref(),
         )?;
         check.opt_non_blank("chart_number", row.chart_number.as_deref())?;
+        check.opt_non_blank(
+            "fee_schedule_override_source_id",
+            row.fee_schedule_override_source_id.as_deref(),
+        )?;
         for extra in &row.additional_external_ids {
             check.non_blank("additional_external_ids[].entity_type", &extra.entity_type)?;
             check.non_blank("additional_external_ids[].raw_value", &extra.raw_value)?;
@@ -697,6 +799,13 @@ fn validate_completed_procedures(rows: &[CompletedProcedureRow]) -> Result<(), B
             row.alloy.as_deref(),
             "alloy is only allowed when material is gold or porcelain_fused_to_metal",
         )?;
+        if let Some(fee_cents) = row.fee_cents {
+            check.non_negative("fee_cents", fee_cents)?;
+        }
+        check.opt_non_blank(
+            "appointment_source_id",
+            row.appointment_source_id.as_deref(),
+        )?;
     }
     Ok(())
 }
@@ -735,6 +844,14 @@ fn validate_historical_ledger_lines(
             return Err(check.fail(
                 "historical ledger line must have either debit_cents > 0 or credit_cents > 0 (not both or neither)",
             ));
+        }
+        if let Some(kind) = row.kind.as_deref()
+            && crate::journal::HistoricalLineKind::parse(kind).is_none()
+        {
+            return Err(check.fail(format!("unknown historical ledger line kind {kind:?}")));
+        }
+        if let Some(provider_source_id) = row.provider_source_id.as_deref() {
+            check.non_blank("provider_source_id", provider_source_id)?;
         }
     }
     Ok(())
@@ -804,6 +921,14 @@ fn validate_insurance_plans(rows: &[InsurancePlanRow]) -> Result<(), BundleError
         check.non_blank("source_id", &row.source_id)?;
         check.non_blank("carrier_source_id", &row.carrier_source_id)?;
         check.non_blank("name", &row.name)?;
+        check.opt_non_blank(
+            "fee_schedule_source_id",
+            row.fee_schedule_source_id.as_deref(),
+        )?;
+        check.opt_non_blank(
+            "allowed_fee_schedule_source_id",
+            row.allowed_fee_schedule_source_id.as_deref(),
+        )?;
         check.kind_amount(
             "deductible_kind",
             &row.deductible_kind,
@@ -849,6 +974,24 @@ fn validate_insurance_plans(rows: &[InsurancePlanRow]) -> Result<(), BundleError
         for limit in &row.frequency_limits {
             validate_frequency_limit(check, limit)?;
         }
+        for rule in &row.category_coinsurance {
+            validate_category_coinsurance(check, rule)?;
+        }
+    }
+    Ok(())
+}
+
+fn validate_category_coinsurance(
+    check: RowCheck<'_>,
+    rule: &PlanCategoryCoinsuranceRow,
+) -> Result<(), BundleError> {
+    check.enum_val(
+        "category_coinsurance[].category",
+        &rule.category,
+        prakari_rules::money::COVERAGE_CATEGORIES,
+    )?;
+    if !(0..=100).contains(&rule.coinsurance_percent) {
+        return Err(check.fail("category_coinsurance[].coinsurance_percent must be 0..=100"));
     }
     Ok(())
 }
@@ -930,6 +1073,7 @@ fn validate_plans(rows: &[TreatmentPlanRow]) -> Result<(), BundleError> {
         check.non_blank("source_id", &row.source_id)?;
         check.non_blank("patient_source_id", &row.patient_source_id)?;
         check.non_blank("label", &row.label)?;
+        check.opt_iso_date("presented_on", row.presented_on.as_deref())?;
         if row.items.is_empty() {
             return Err(check.fail("treatment plan must contain at least one item"));
         }
@@ -947,12 +1091,17 @@ fn validate_plan_item(check: RowCheck<'_>, item: &TreatmentPlanItemRow) -> Resul
         return Err(check.fail("items[].phase must be >= 1"));
     }
     check.enum_val("items[].status", &item.status, VALID_PLAN_ITEM_STATUSES)?;
+    check.opt_iso_date("items[].presented_on", item.presented_on.as_deref())?;
     check.opt_material_and_alloy(
         "items[].material",
         item.material.as_deref(),
         "items[].alloy",
         item.alloy.as_deref(),
         "items[].alloy requires material 'gold' or 'porcelain_fused_to_metal'",
+    )?;
+    check.opt_non_blank(
+        "items[].appointment_source_id",
+        item.appointment_source_id.as_deref(),
     )
 }
 

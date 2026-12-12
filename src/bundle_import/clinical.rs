@@ -3,10 +3,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use chrono::{Datelike, Days, NaiveDate};
 use rusqlite::{OptionalExtension, params};
 
+use crate::bundle_import::ROWS_PER_COMMAND;
 use crate::bundle_import::batch::{
-    BatchCtx, BatchSpec, lookup_patient_chart, lookup_procedure_code,
+    BatchCtx, BatchSpec, historical_noon_utc, lookup_patient_chart, lookup_procedure_code,
 };
 use crate::bundle_import::core_entities::{BundleOrganization, ENTITY_PROVIDER};
+use crate::bundle_import::schedule::attach_imported_appointment_item;
 use crate::bundle_import::types::*;
 use crate::bundle_import::validate::parse_iso_date;
 use crate::chart_events::{self, NewEvent, StreamType};
@@ -15,6 +17,7 @@ use crate::dates::{date_text, instant_text};
 use crate::db::Db;
 use crate::ids::new_ulid;
 use crate::imports::{self, HistoricalLine, HistoricalLines, OpeningBalance};
+use crate::journal::HistoricalLineKind;
 use crate::local_time;
 use crate::permissions::{Access, Permission};
 use crate::recall_types::{MAX_RECALL_TYPE_INTERVAL_MONTHS, MIN_RECALL_TYPE_INTERVAL_MONTHS};
@@ -146,14 +149,17 @@ fn import_one_procedure(
         service_date,
         &provider_id,
         office_id,
+        row.fee_cents,
         row.material.as_deref(),
         row.alloy.as_deref(),
         &target,
     );
+    let recorded_at = historical_noon_utc(ctx.db, &ctx.org.practice_id, Some(&row.service_date))
+        .unwrap_or_else(|| ctx.db.now_utc());
     chart_events::append_event(
         ctx.db,
         ctx.command,
-        ctx.db.now_utc(),
+        recorded_at,
         &NewEvent {
             chart_id: &chart_id,
             stream_type: StreamType::Procedure,
@@ -163,6 +169,16 @@ fn import_one_procedure(
             payload: &payload,
         },
     )?;
+    if let Some(apt_src) = row.appointment_source_id.as_deref() {
+        attach_imported_appointment_item(
+            ctx,
+            &row.source_id,
+            &chart_id,
+            apt_src,
+            None,
+            Some(&procedure_id),
+        )?;
+    }
     ctx.finish_row(
         Some((ENTITY_PROCEDURE, &row.source_id)),
         "procedure",
@@ -195,14 +211,18 @@ pub(crate) fn import_opening_balances(
     manifest_cutoff: Option<&str>,
     balances: &[OpeningBalanceRow],
     exceptions: &mut Vec<ImportException>,
+    on_progress: &mut dyn FnMut(usize, usize),
 ) -> Result<Summary, BundleError> {
     let mut summary = Summary::default();
     if balances.is_empty() {
         return Ok(summary);
     }
+    let total = balances.len();
+    on_progress(0, total);
     let cutoff_on = resolve_cutoff_date(db, organization, manifest_cutoff)?;
     for (index, row) in balances.iter().enumerate() {
         if row.balance_cents == 0 {
+            on_progress(index + 1, total);
             continue;
         }
         let Some((_patient_id, chart_id)) =
@@ -215,6 +235,7 @@ pub(crate) fn import_opening_balances(
                 &row.source_id,
                 format!("patient {} not imported", row.patient_source_id),
             ));
+            on_progress(index + 1, total);
             continue;
         };
         let key = format!("bundle-opening-balance-{index}-{}", row.source_id);
@@ -264,8 +285,36 @@ pub(crate) fn import_opening_balances(
             }
             Err(other) => return Err(BundleError::Command(other)),
         }
+        on_progress(index + 1, total);
     }
     Ok(summary)
+}
+
+struct PreparedHistoricalPatient<'a> {
+    chart_id: String,
+    rows: Vec<&'a HistoricalLedgerLineRow>,
+    parsed_dates: Vec<NaiveDate>,
+    kinds: Vec<Option<HistoricalLineKind>>,
+    provider_ids: Vec<Option<String>>,
+}
+
+fn load_provider_ids_by_source(
+    db: &Db,
+    source_system: &str,
+) -> rusqlite::Result<BTreeMap<String, String>> {
+    let mut stmt = db.conn().prepare_cached(
+        "SELECT raw_value, target_id FROM external_identifier \
+         WHERE source = ?1 AND entity_type = ?2",
+    )?;
+    let rows = stmt.query_map(params![source_system, ENTITY_PROVIDER], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+    })?;
+    let mut map = BTreeMap::new();
+    for row in rows {
+        let (raw, target) = row?;
+        map.insert(raw, target);
+    }
+    Ok(map)
 }
 
 pub(crate) fn import_historical_ledger_lines(
@@ -275,12 +324,16 @@ pub(crate) fn import_historical_ledger_lines(
     manifest_cutoff: Option<&str>,
     rows: &[HistoricalLedgerLineRow],
     exceptions: &mut Vec<ImportException>,
+    on_progress: &mut dyn FnMut(usize, usize),
 ) -> Result<Summary, BundleError> {
     let mut summary = Summary::default();
     if rows.is_empty() {
         return Ok(summary);
     }
+    let total = rows.len();
+    on_progress(0, total);
     let cutoff_on = resolve_cutoff_date(db, organization, manifest_cutoff)?;
+    let provider_by_source_id = load_provider_ids_by_source(db, &organization.source_system)?;
 
     let mut grouped: BTreeMap<&str, Vec<&HistoricalLedgerLineRow>> = BTreeMap::new();
     for row in rows {
@@ -290,109 +343,182 @@ pub(crate) fn import_historical_ledger_lines(
             .push(row);
     }
 
-    for (group_index, (patient_source_id, patient_rows)) in grouped.into_iter().enumerate() {
-        import_patient_historical_lines(
-            db,
-            actor,
-            organization,
-            cutoff_on,
-            group_index,
-            patient_source_id,
-            &patient_rows,
-            &mut summary,
-            exceptions,
-        )?;
-    }
-    Ok(summary)
-}
-
-#[allow(clippy::too_many_arguments)]
-fn import_patient_historical_lines(
-    db: &Db,
-    actor: &str,
-    organization: &BundleOrganization,
-    cutoff_on: NaiveDate,
-    group_index: usize,
-    patient_source_id: &str,
-    patient_rows: &[&HistoricalLedgerLineRow],
-    summary: &mut Summary,
-    exceptions: &mut Vec<ImportException>,
-) -> Result<(), BundleError> {
-    let Some((_patient_id, chart_id)) =
-        lookup_patient_chart(db, &organization.source_system, patient_source_id)?
-    else {
-        for row in patient_rows {
-            summary.add(keys::HISTORICAL_LEDGER_LINES_SKIPPED, 1);
-            exceptions.push(ImportException::new(
-                "historical_ledger_line",
-                HISTORICAL_LEDGER_LINES_FILE,
-                &row.source_id,
-                format!("patient {patient_source_id} not imported"),
-            ));
-        }
-        return Ok(());
-    };
-
-    let mut parsed_dates = Vec::with_capacity(patient_rows.len());
-    for row in patient_rows {
-        parsed_dates.push(parse_iso_date(
-            HISTORICAL_LEDGER_LINES_FILE,
-            None,
-            "occurred_on",
-            &row.occurred_on,
-        )?);
-    }
-    let lines: Vec<HistoricalLine<'_>> = patient_rows
-        .iter()
-        .zip(parsed_dates.iter())
-        .map(|(row, occurred_on)| HistoricalLine {
-            external_id: row.source_id.as_str(),
-            occurred_on: *occurred_on,
-            debit_cents: row.debit_cents,
-            credit_cents: row.credit_cents,
-        })
-        .collect();
-
-    let key = format!("bundle-historical-lines-{group_index}-{patient_source_id}");
-    let ids: Vec<&str> = patient_rows.iter().map(|r| r.source_id.as_str()).collect();
-    let hash = sha256_hex(format!("{key}:{cutoff_on}:{}", ids.join(",")).as_bytes());
-    let request = CommandRequest {
-        user_id: actor,
-        idempotency_key: &key,
-        request_hash: &hash,
-    };
-    match imports::import_historical_lines(
-        db,
-        &request,
-        &HistoricalLines {
-            chart_id: &chart_id,
-            source: &organization.source_system,
-            cutoff_on,
-            lines: &lines,
-        },
-    ) {
-        Ok(_) => {
-            for row in patient_rows {
-                summary.add(keys::HISTORICAL_LEDGER_LINES, 1);
-                summary.add(keys::HISTORICAL_LEDGER_DEBIT_CENTS, row.debit_cents);
-                summary.add(keys::HISTORICAL_LEDGER_CREDIT_CENTS, row.credit_cents);
-            }
-            Ok(())
-        }
-        Err(CommandError::Import(failure)) => {
-            for row in patient_rows {
+    let mut processed = 0usize;
+    let mut prepared = Vec::new();
+    for (patient_source_id, patient_rows) in grouped {
+        let Some((_patient_id, chart_id)) =
+            lookup_patient_chart(db, &organization.source_system, patient_source_id)?
+        else {
+            for row in &patient_rows {
                 summary.add(keys::HISTORICAL_LEDGER_LINES_SKIPPED, 1);
                 exceptions.push(ImportException::new(
                     "historical_ledger_line",
                     HISTORICAL_LEDGER_LINES_FILE,
                     &row.source_id,
-                    format!("historical ledger lines refused: {failure:?}"),
+                    format!("patient {patient_source_id} not imported"),
                 ));
             }
-            Ok(())
+            processed += patient_rows.len();
+            on_progress(processed, total);
+            continue;
+        };
+
+        let mut parsed_dates = Vec::with_capacity(patient_rows.len());
+        let mut kinds = Vec::with_capacity(patient_rows.len());
+        let mut provider_ids = Vec::with_capacity(patient_rows.len());
+        for row in &patient_rows {
+            parsed_dates.push(parse_iso_date(
+                HISTORICAL_LEDGER_LINES_FILE,
+                None,
+                "occurred_on",
+                &row.occurred_on,
+            )?);
+            kinds.push(row.kind.as_deref().and_then(HistoricalLineKind::parse));
+            provider_ids.push(
+                row.provider_source_id
+                    .as_deref()
+                    .and_then(|raw| provider_by_source_id.get(raw).cloned()),
+            );
         }
-        Err(other) => Err(BundleError::Command(other)),
+        prepared.push(PreparedHistoricalPatient {
+            chart_id,
+            rows: patient_rows,
+            parsed_dates,
+            kinds,
+            provider_ids,
+        });
     }
+
+    let mut batch: Vec<PreparedHistoricalPatient<'_>> = Vec::new();
+    let mut batch_rows = 0usize;
+    let mut batch_index = 0usize;
+    for patient in prepared {
+        batch_rows += patient.rows.len();
+        batch.push(patient);
+        if batch_rows >= ROWS_PER_COMMAND {
+            import_historical_line_batch(
+                db,
+                actor,
+                organization,
+                cutoff_on,
+                batch_index,
+                &batch,
+                &mut summary,
+                exceptions,
+            )?;
+            processed += batch_rows;
+            on_progress(processed, total);
+            batch.clear();
+            batch_rows = 0;
+            batch_index += 1;
+        }
+    }
+    if !batch.is_empty() {
+        import_historical_line_batch(
+            db,
+            actor,
+            organization,
+            cutoff_on,
+            batch_index,
+            &batch,
+            &mut summary,
+            exceptions,
+        )?;
+        processed += batch_rows;
+        on_progress(processed, total);
+    }
+    Ok(summary)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn import_historical_line_batch(
+    db: &Db,
+    actor: &str,
+    organization: &BundleOrganization,
+    cutoff_on: NaiveDate,
+    batch_index: usize,
+    batch: &[PreparedHistoricalPatient<'_>],
+    summary: &mut Summary,
+    exceptions: &mut Vec<ImportException>,
+) -> Result<(), BundleError> {
+    let key = format!("bundle-historical-lines-{batch_index}");
+    let total_rows: usize = batch.iter().map(|patient| patient.rows.len()).sum();
+    let mut ids = Vec::with_capacity(total_rows);
+    for patient in batch {
+        for row in &patient.rows {
+            ids.push(row.source_id.as_str());
+        }
+    }
+    let hash = sha256_hex(format!("{key}:{cutoff_on}:{}", ids.join(",")).as_bytes());
+    let batch_request = CommandRequest {
+        user_id: actor,
+        idempotency_key: &key,
+        request_hash: &hash,
+    };
+
+    commands::run_refusable(
+        db,
+        imports::IMPORT_HISTORICAL_LINES,
+        &batch_request,
+        IMPORT,
+        None,
+        |db, command| {
+            for patient in batch {
+                let lines: Vec<HistoricalLine<'_>> = (0..patient.rows.len())
+                    .map(|idx| HistoricalLine {
+                        external_id: patient.rows[idx].source_id.as_str(),
+                        occurred_on: patient.parsed_dates[idx],
+                        debit_cents: patient.rows[idx].debit_cents,
+                        credit_cents: patient.rows[idx].credit_cents,
+                        kind: patient.kinds[idx],
+                        provider_id: patient.provider_ids[idx].as_deref(),
+                    })
+                    .collect();
+
+                match db.in_transaction(|db| {
+                    imports::post_historical_lines(
+                        db,
+                        &batch_request,
+                        &HistoricalLines {
+                            chart_id: &patient.chart_id,
+                            source: &organization.source_system,
+                            cutoff_on,
+                            lines: &lines,
+                        },
+                        command.id(),
+                    )
+                }) {
+                    Ok(_) => {
+                        for row in &patient.rows {
+                            summary.add(keys::HISTORICAL_LEDGER_LINES, 1);
+                            summary.add(keys::HISTORICAL_LEDGER_DEBIT_CENTS, row.debit_cents);
+                            summary.add(keys::HISTORICAL_LEDGER_CREDIT_CENTS, row.credit_cents);
+                        }
+                    }
+                    Err(failure) => match CommandError::from(failure) {
+                        CommandError::Import(import_failure) => {
+                            for row in &patient.rows {
+                                summary.add(keys::HISTORICAL_LEDGER_LINES_SKIPPED, 1);
+                                exceptions.push(ImportException::new(
+                                    "historical_ledger_line",
+                                    HISTORICAL_LEDGER_LINES_FILE,
+                                    &row.source_id,
+                                    format!("historical ledger lines refused: {import_failure:?}"),
+                                ));
+                            }
+                        }
+                        other => return Err(other),
+                    },
+                }
+            }
+            Ok(format!(
+                "{total_rows} historical ledger lines across {} patients",
+                batch.len()
+            ))
+        },
+    )
+    .map_err(BundleError::Command)?;
+    Ok(())
 }
 
 pub fn import_bundle_claims(
@@ -766,6 +892,7 @@ fn procedure_payload(
     service_date: NaiveDate,
     provider_id: &str,
     office_id: &str,
+    fee_cents: Option<i64>,
     material: Option<&str>,
     alloy: Option<&str>,
     target: &ParsedTarget,
@@ -785,7 +912,7 @@ fn procedure_payload(
         "service_date": date_text(service_date),
         "provider_id": provider_id,
         "office_id": office_id,
-        "fee_cents": serde_json::Value::Null,
+        "fee_cents": fee_cents,
         "material": material,
         "alloy": alloy,
         "plan_item_id": serde_json::Value::Null,

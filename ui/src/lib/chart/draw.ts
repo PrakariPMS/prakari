@@ -368,6 +368,31 @@ function pushRegions(drawn: DrawnRegion[], kind: string, region: string | null, 
   });
 }
 
+function packRegionLifts(drawn: DrawnRegion[], place: 'over' | 'under') {
+  const indices = drawn
+    .map((region, index) => ({ region, index }))
+    .filter(({ region }) => region.place === place);
+  indices.sort((a, b) => {
+    const spanA = a.region.toColumn - a.region.fromColumn;
+    const spanB = b.region.toColumn - b.region.fromColumn;
+    if (spanA !== spanB) return spanA - spanB;
+    return a.index - b.index;
+  });
+  const lanes: { from: number; to: number }[][] = [];
+  for (const { region } of indices) {
+    let lane = 0;
+    while (
+      lane < lanes.length &&
+      lanes[lane].some((used) => used.from <= region.toColumn && region.fromColumn <= used.to)
+    ) {
+      lane += 1;
+    }
+    if (lane === lanes.length) lanes.push([]);
+    lanes[lane].push({ from: region.fromColumn, to: region.toColumn });
+    region.lift = lane;
+  }
+}
+
 function regionsOf(state: ChartStatePayload): DrawnRegion[] {
   const drawn: DrawnRegion[] = [];
   pushRegions(drawn, 'arch', 'upper', state.upper_arch, { arch: 'upper', from: 0, to: 15, place: 'over' }, 1);
@@ -380,6 +405,8 @@ function regionsOf(state: ChartStatePayload): DrawnRegion[] {
     const span = SPANS[`${region.region_kind}:${region.region}`] ?? null;
     pushRegions(drawn, region.region_kind, region.region, region.layers, span, 0);
   }
+  packRegionLifts(drawn, 'over');
+  packRegionLifts(drawn, 'under');
   return drawn;
 }
 

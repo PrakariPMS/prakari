@@ -359,15 +359,17 @@ test('the opening filter is removed with o x', async () => {
   await expect(page.getByTestId('menu-row-opening.clear')).toHaveCount(0);
 });
 
-test('the week view opens a day chosen from the g d list', async () => {
+test('the week view opens a day chosen from the g Alt+d list', async () => {
   await signIn(page);
   const date = await dayBookDate();
   await page.startKeyboardOnly();
   await pressSequence(page, ['Control+Space', 'g']);
-  await expect(page.getByTestId('menu-row-goto.open_day')).toHaveCount(0);
+  await expect(page.getByTestId('menu-row-goto.date')).toBeVisible();
   await pressSequence(page, ['Escape', 'Escape', 'Control+Space', 'v', 'w']);
   await expect(page.getByTestId('week-view')).toBeVisible();
-  await pressSequence(page, ['Control+Space', 'g', 'd']);
+  await pressSequence(page, ['Control+Space', 'g']);
+  await expect(page.getByTestId('menu-title')).toHaveText('Go to');
+  await page.press('Alt+d');
   await expect(page.getByTestId('menu-title')).toHaveText('Day');
   await page.press('3');
   await expect(page.getByTestId('week-view')).toHaveCount(0);

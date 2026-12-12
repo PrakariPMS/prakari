@@ -12,6 +12,8 @@ pub const FORMAT_VERSION_V2: u32 = 2;
 pub const MANIFEST_FILE: &str = "manifest.json";
 pub const PRACTICE_FILE: &str = "practice.json";
 pub const PROCEDURE_CODES_FILE: &str = "procedure_codes.jsonl";
+pub const FEE_SCHEDULES_FILE: &str = "fee_schedules.jsonl";
+pub const FEES_FILE: &str = "fees.jsonl";
 pub const PROVIDERS_FILE: &str = "providers.jsonl";
 pub const OPERATORIES_FILE: &str = "operatories.jsonl";
 pub const PATIENTS_FILE: &str = "patients.jsonl";
@@ -38,6 +40,8 @@ pub const RECONCILIATION_TOTALS_FILE: &str = "reconciliation_totals.json";
 pub const KNOWN_MANIFEST_FILES: &[&str] = &[
     PRACTICE_FILE,
     PROCEDURE_CODES_FILE,
+    FEE_SCHEDULES_FILE,
+    FEES_FILE,
     PROVIDERS_FILE,
     OPERATORIES_FILE,
     PATIENTS_FILE,
@@ -56,6 +60,8 @@ pub const KNOWN_MANIFEST_FILES: &[&str] = &[
 pub const KNOWN_MANIFEST_FILES_V2: &[&str] = &[
     PRACTICE_FILE,
     PROCEDURE_CODES_FILE,
+    FEE_SCHEDULES_FILE,
+    FEES_FILE,
     PROVIDERS_FILE,
     OPERATORIES_FILE,
     PATIENTS_FILE,
@@ -86,6 +92,11 @@ pub mod keys {
     pub const OFFICES: &str = "offices";
     pub const PROCEDURE_CODES: &str = "procedure_codes";
     pub const PROCEDURE_CODES_SKIPPED: &str = "procedure_codes.skipped";
+    pub const FEE_SCHEDULES: &str = "fee_schedules";
+    pub const FEE_SCHEDULES_SKIPPED: &str = "fee_schedules.skipped";
+    pub const FEE_SCHEDULES_HIDDEN: &str = "fee_schedules.hidden";
+    pub const FEES: &str = "fees";
+    pub const FEES_SKIPPED: &str = "fees.skipped";
     pub const PROVIDERS: &str = "providers";
     pub const PROVIDERS_SKIPPED: &str = "providers.skipped";
     pub const PROVIDERS_HIDDEN: &str = "providers.hidden";
@@ -102,6 +113,7 @@ pub mod keys {
     pub const INSURANCE_PLANS: &str = "insurance_plans";
     pub const INSURANCE_PLANS_SKIPPED: &str = "insurance_plans.skipped";
     pub const INSURANCE_PLAN_FREQUENCY_LIMITS: &str = "insurance_plan_frequency_limits";
+    pub const INSURANCE_PLAN_CATEGORY_COINSURANCE: &str = "insurance_plan_category_coinsurance";
     pub const PATIENT_COVERAGES: &str = "patient_coverages";
     pub const PATIENT_COVERAGES_SKIPPED: &str = "patient_coverages.skipped";
     pub const BENEFIT_ACCUMULATOR_ADJUSTMENTS: &str = "benefit_accumulator_adjustments";
@@ -112,6 +124,7 @@ pub mod keys {
     pub const AVAILABILITY_SKIPPED: &str = "availability.skipped";
     pub const APPOINTMENTS: &str = "appointments";
     pub const APPOINTMENTS_SKIPPED: &str = "appointments.skipped";
+    pub const APPOINTMENT_ITEMS: &str = "appointment_items";
     pub const PROCEDURES: &str = "procedures";
     pub const PROCEDURES_SKIPPED: &str = "procedures.skipped";
     pub const TREATMENT_PLANS: &str = concat!("treatment", "_plans");
@@ -144,6 +157,7 @@ pub mod keys {
     pub const TERMINATIONS_PROVIDERS: &str = "terminations.providers";
     pub const TERMINATIONS_OPERATORIES: &str = "terminations.operatories";
     pub const EXCEPTIONS: &str = "exceptions";
+    pub const DATE_FALLBACKS: &str = "date_fallbacks";
     pub const EXTERNAL_IDENTIFIERS: &str = "external_identifiers";
 }
 
@@ -363,6 +377,8 @@ pub struct OfficeRow {
     pub source_id: String,
     pub building_source_id: String,
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_fee_schedule_source_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -372,6 +388,8 @@ pub struct PracticeFile {
     pub timezone: String,
     pub buildings: Vec<BuildingRow>,
     pub offices: Vec<OfficeRow>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_fee_schedule_source_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -381,6 +399,29 @@ pub struct ProcedureCodeRow {
     #[serde(default)]
     pub chart_effect: Option<String>,
     pub description: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub coverage_category: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FeeScheduleRow {
+    pub source_id: String,
+    pub name: String,
+    pub hidden: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FeeRow {
+    pub fee_schedule_source_id: String,
+    pub code: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub office_source_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_source_id: Option<String>,
+    pub effective_from: String,
+    pub amount_cents: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -403,6 +444,8 @@ pub struct ProviderRow {
     #[serde(default)]
     pub terminated_on: Option<String>,
     pub hidden: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fee_schedule_source_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -443,6 +486,8 @@ pub struct PatientRow {
     pub provider_of_record_source_id: Option<String>,
     #[serde(default)]
     pub chart_number: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fee_schedule_override_source_id: Option<String>,
     #[serde(default)]
     pub additional_external_ids: Vec<AdditionalExternalId>,
 }
@@ -553,6 +598,10 @@ pub struct CompletedProcedureRow {
     pub material: Option<String>,
     #[serde(default)]
     pub alloy: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fee_cents: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub appointment_source_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -571,6 +620,10 @@ pub struct HistoricalLedgerLineRow {
     pub occurred_on: String,
     pub debit_cents: i64,
     pub credit_cents: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_source_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -630,6 +683,14 @@ pub struct PlanFrequencyLimitRow {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct PlanCategoryCoinsuranceRow {
+    pub category: String,
+    pub coinsurance_percent: i64,
+    pub deductible_applies: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct InsurancePlanRow {
     pub source_id: String,
     pub carrier_source_id: String,
@@ -650,8 +711,14 @@ pub struct InsurancePlanRow {
     pub plan_kind: String,
     #[serde(default)]
     pub monthly_capitation_cents: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fee_schedule_source_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allowed_fee_schedule_source_id: Option<String>,
     #[serde(default)]
     pub frequency_limits: Vec<PlanFrequencyLimitRow>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub category_coinsurance: Vec<PlanCategoryCoinsuranceRow>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -697,9 +764,13 @@ pub struct TreatmentPlanItemRow {
     pub surfaces: Option<String>,
     pub status: String,
     #[serde(default)]
+    pub presented_on: Option<String>,
+    #[serde(default)]
     pub material: Option<String>,
     #[serde(default)]
     pub alloy: Option<String>,
+    #[serde(default)]
+    pub appointment_source_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -708,6 +779,8 @@ pub struct TreatmentPlanRow {
     pub source_id: String,
     pub patient_source_id: String,
     pub label: String,
+    #[serde(default)]
+    pub presented_on: Option<String>,
     pub items: Vec<TreatmentPlanItemRow>,
 }
 
@@ -814,6 +887,8 @@ pub(crate) struct ValidatedBundle {
     pub manifest: BundleManifest,
     pub practice: PracticeFile,
     pub procedure_codes: Vec<ProcedureCodeRow>,
+    pub fee_schedules: Vec<FeeScheduleRow>,
+    pub fees: Vec<FeeRow>,
     pub providers: Vec<ProviderRow>,
     pub operatories: Vec<OperatoryRow>,
     pub patients: Vec<PatientRow>,

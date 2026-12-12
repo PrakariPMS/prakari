@@ -25,6 +25,7 @@ pub(super) struct ArCollectionLine {
     pub(super) occurred_on: NaiveDate,
     pub(super) op: String,
     pub(super) orig_op: Option<String>,
+    pub(super) historical_kind: Option<String>,
     pub(super) office_id: String,
     pub(super) provider_id: String,
     pub(super) procedure_id: Option<String>,

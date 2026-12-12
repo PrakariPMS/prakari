@@ -656,7 +656,7 @@ it('a toast sits 8px above the command bar on the chart and the day book', async
       bookDate = book.bookDate;
       assert.equal(await confirmationOf(officeId, bookDate, appointmentId), 'unconfirmed');
       await visit.click();
-      await page.getByTestId('date-label').click();
+      await page.getByTestId('daybook-bar').locator('.brand').click();
       await page.press('Control+Space');
       await page.press('a');
       await expect(page.getByTestId('menu-row-appointment.confirm')).toBeVisible();

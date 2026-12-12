@@ -24,6 +24,9 @@ const INSTALL_KEY: &str = "bundle-install";
 const CONVERSION_USER_NAME: &str = "Conversion";
 
 const IMPORT_PROCEDURE_CODES: &str = "import_bundle_procedure_codes";
+const IMPORT_FEE_SCHEDULES: &str = "import_bundle_fee_schedules";
+const IMPORT_FEE_SCHEDULE_DEFAULTS: &str = "import_bundle_fee_schedule_defaults";
+const IMPORT_FEES: &str = "import_bundle_fees";
 const IMPORT_PROVIDERS: &str = "import_bundle_providers";
 const IMPORT_OPERATORIES: &str = "import_bundle_operatories";
 const IMPORT_PATIENTS: &str = "import_bundle_patients";
@@ -37,6 +40,7 @@ const IMPORT: Access = Access {
 
 pub(crate) const ENTITY_BUILDING: &str = "building";
 pub(crate) const ENTITY_OFFICE: &str = "office";
+pub(crate) const ENTITY_FEE_SCHEDULE: &str = "fee_schedule";
 pub(crate) const ENTITY_PROVIDER: &str = "provider";
 pub(crate) const ENTITY_OPERATORY: &str = "operatory";
 pub(crate) const ENTITY_PATIENT: &str = "patient";
@@ -220,9 +224,15 @@ pub fn import_bundle_procedure_codes(
                 }
                 let id = new_ulid(ctx.db)?;
                 ctx.db.conn().execute(
-                    "INSERT INTO procedurecode (id, practice_id, code, chart_effect) \
-                     VALUES (?1, ?2, ?3, ?4)",
-                    params![id, organization.practice_id, row.code, row.chart_effect],
+                    "INSERT INTO procedurecode (id, practice_id, code, chart_effect, coverage_category) \
+                     VALUES (?1, ?2, ?3, ?4, ?5)",
+                    params![
+                        id,
+                        organization.practice_id,
+                        row.code,
+                        row.chart_effect,
+                        row.coverage_category,
+                    ],
                 )?;
                 ctx.db.conn().execute(
                     "INSERT INTO procedurecode_revision \
@@ -233,6 +243,258 @@ pub fn import_bundle_procedure_codes(
                 ctx.finish_row(None, "procedurecode", &id, None)?;
             }
             Ok(format!("{} procedure codes", codes.len()))
+        },
+    )?;
+    Ok(summary)
+}
+
+pub fn import_bundle_fee_schedules(
+    db: &Db,
+    request: &CommandRequest,
+    organization: &BundleOrganization,
+    schedules: &[FeeScheduleRow],
+    exceptions: &mut Vec<ImportException>,
+) -> Result<Summary, CommandError> {
+    const SPEC: BatchSpec = BatchSpec {
+        operation: IMPORT_FEE_SCHEDULES,
+        category: "fee_schedule",
+        source_table: FEE_SCHEDULES_FILE,
+        skipped_key: keys::FEE_SCHEDULES_SKIPPED,
+        imported_key: keys::FEE_SCHEDULES,
+    };
+    let mut summary = Summary::default();
+    commands::run(db, IMPORT_FEE_SCHEDULES, request, IMPORT, |db, command| {
+        let mut ctx = BatchCtx::new(
+            db,
+            request,
+            command,
+            organization,
+            &mut summary,
+            exceptions,
+            SPEC,
+        );
+        for row in schedules {
+            if ctx.skip_if_duplicate(ENTITY_FEE_SCHEDULE, &row.source_id, "fee_schedule")? {
+                continue;
+            }
+            let fee_schedule_id = new_ulid(ctx.db)?;
+            ctx.db.conn().execute(
+                "INSERT INTO fee_schedule (id, practice_id, name, is_hidden) \
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![
+                    fee_schedule_id,
+                    organization.practice_id,
+                    row.name,
+                    i64::from(row.hidden),
+                ],
+            )?;
+            ctx.finish_row(
+                Some((ENTITY_FEE_SCHEDULE, &row.source_id)),
+                "fee_schedule",
+                &fee_schedule_id,
+                None,
+            )?;
+            if row.hidden {
+                ctx.summary.add(keys::FEE_SCHEDULES_HIDDEN, 1);
+            }
+        }
+        Ok(format!("{} fee schedules", schedules.len()))
+    })?;
+    Ok(summary)
+}
+
+pub fn import_bundle_fee_schedule_defaults(
+    db: &Db,
+    request: &CommandRequest,
+    organization: &BundleOrganization,
+    practice: &PracticeFile,
+    exceptions: &mut Vec<ImportException>,
+) -> Result<Summary, CommandError> {
+    const SPEC: BatchSpec = BatchSpec {
+        operation: IMPORT_FEE_SCHEDULE_DEFAULTS,
+        category: "fee_schedule",
+        source_table: PRACTICE_FILE,
+        skipped_key: keys::FEE_SCHEDULES_SKIPPED,
+        imported_key: keys::FEE_SCHEDULES,
+    };
+    let mut summary = Summary::default();
+    commands::run(
+        db,
+        IMPORT_FEE_SCHEDULE_DEFAULTS,
+        request,
+        IMPORT,
+        |db, command| {
+            let mut ctx = BatchCtx::new(
+                db,
+                request,
+                command,
+                organization,
+                &mut summary,
+                exceptions,
+                SPEC,
+            );
+            if let Some(sched_source_id) = practice.default_fee_schedule_source_id.as_deref() {
+                match ctx.optional_ref(ENTITY_FEE_SCHEDULE, Some(sched_source_id))? {
+                    Some(schedule_id) => {
+                        ctx.db.conn().execute(
+                            "UPDATE practice SET default_fee_schedule_id = ?2 WHERE id = ?1",
+                            params![&organization.practice_id, schedule_id],
+                        )?;
+                        ctx.audit("practice", &organization.practice_id, None)?;
+                    }
+                    None => ctx.warn(
+                        "practice",
+                        format!("unmapped default_fee_schedule_source_id {sched_source_id}"),
+                    ),
+                }
+            }
+            for office in &practice.offices {
+                let Some(sched_source_id) = office.default_fee_schedule_source_id.as_deref()
+                else {
+                    continue;
+                };
+                let Some(office_id) = organization.office_id(&office.source_id) else {
+                    ctx.warn(
+                        &office.source_id,
+                        format!("unmapped office_source_id {}", office.source_id),
+                    );
+                    continue;
+                };
+                match ctx.optional_ref(ENTITY_FEE_SCHEDULE, Some(sched_source_id))? {
+                    Some(schedule_id) => {
+                        ctx.db.conn().execute(
+                            "UPDATE office SET default_fee_schedule_id = ?2 WHERE id = ?1",
+                            params![office_id, schedule_id],
+                        )?;
+                        ctx.audit("office", office_id, None)?;
+                    }
+                    None => ctx.warn(
+                        &office.source_id,
+                        format!("unmapped default_fee_schedule_source_id {sched_source_id}"),
+                    ),
+                }
+            }
+            Ok(organization.practice_id.clone())
+        },
+    )?;
+    Ok(summary)
+}
+
+pub fn import_bundle_fees(
+    db: &Db,
+    request: &CommandRequest,
+    organization: &BundleOrganization,
+    fees: &[FeeRow],
+    exceptions: &mut Vec<ImportException>,
+) -> Result<Summary, CommandError> {
+    const SPEC: BatchSpec = BatchSpec {
+        operation: IMPORT_FEES,
+        category: "fee",
+        source_table: FEES_FILE,
+        skipped_key: keys::FEES_SKIPPED,
+        imported_key: keys::FEES,
+    };
+    let mut summary = Summary::default();
+    commands::run_refusable(
+        db,
+        IMPORT_FEES,
+        request,
+        IMPORT,
+        None,
+        |db, command| -> Result<String, CommandError> {
+            let mut ctx = BatchCtx::new(
+                db,
+                request,
+                command,
+                organization,
+                &mut summary,
+                exceptions,
+                SPEC,
+            );
+            for row in fees {
+                let row_id = format!("{}:{}", row.fee_schedule_source_id, row.code);
+                let Some(fee_schedule_id) = ctx.require_ref(
+                    &row_id,
+                    ENTITY_FEE_SCHEDULE,
+                    &row.fee_schedule_source_id,
+                    "fee_schedule",
+                )?
+                else {
+                    continue;
+                };
+                let code_id: Option<String> = ctx
+                    .db
+                    .conn()
+                    .query_row(
+                        "SELECT id FROM procedurecode WHERE practice_id = ?1 AND code = ?2",
+                        params![organization.practice_id, row.code],
+                        |result| result.get(0),
+                    )
+                    .optional()?;
+                let Some(procedure_code_id) = code_id else {
+                    ctx.skip(&row_id, format!("procedure code {} not imported", row.code));
+                    continue;
+                };
+                let office_id = match row.office_source_id.as_deref() {
+                    Some(office_source_id) => match organization.office_id(office_source_id) {
+                        Some(id) => Some(id),
+                        None => {
+                            ctx.skip(&row_id, format!("unmapped office_source_id {office_source_id}"));
+                            continue;
+                        }
+                    },
+                    None => None,
+                };
+                let provider_id = match row.provider_source_id.as_deref() {
+                    Some(provider_source_id) => match ctx.require_ref(
+                        &row_id,
+                        ENTITY_PROVIDER,
+                        provider_source_id,
+                        "provider",
+                    )? {
+                        Some(id) => Some(id),
+                        None => continue,
+                    },
+                    None => None,
+                };
+                let Ok(effective_from) =
+                    validate::parse_iso_date(FEES_FILE, None, "effective_from", &row.effective_from)
+                else {
+                    ctx.skip(&row_id, format!("invalid effective_from {}", row.effective_from));
+                    continue;
+                };
+                let effective_sql = SqlDate(effective_from);
+                ctx.db.conn().execute(
+                    "INSERT INTO fee \
+                     (fee_schedule_id, procedure_code_id, office_id, provider_id, effective_from, amount_cents) \
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6) \
+                     ON CONFLICT (fee_schedule_id, procedure_code_id, COALESCE(office_id, ''), COALESCE(provider_id, ''), effective_from) \
+                     DO UPDATE SET amount_cents = excluded.amount_cents",
+                    params![
+                        fee_schedule_id,
+                        procedure_code_id,
+                        office_id,
+                        provider_id,
+                        effective_sql,
+                        row.amount_cents,
+                    ],
+                )?;
+                let fee_id: i64 = ctx.db.conn().query_row(
+                    "SELECT id FROM fee \
+                     WHERE fee_schedule_id = ?1 AND procedure_code_id = ?2 \
+                       AND office_id IS ?3 AND provider_id IS ?4 AND effective_from = ?5",
+                    params![
+                        fee_schedule_id,
+                        procedure_code_id,
+                        office_id,
+                        provider_id,
+                        effective_sql,
+                    ],
+                    |result| result.get(0),
+                )?;
+                ctx.finish_row(None, "fee", &fee_id.to_string(), None)?;
+            }
+            Ok(format!("{} fees", fees.len()))
         },
     )?;
     Ok(summary)
@@ -268,15 +530,26 @@ pub fn import_bundle_providers(
                 continue;
             }
             let provider_id = new_ulid(ctx.db)?;
+            let fee_schedule_id =
+                ctx.optional_ref(ENTITY_FEE_SCHEDULE, row.fee_schedule_source_id.as_deref())?;
+            if let Some(source_sched) = row.fee_schedule_source_id.as_deref()
+                && fee_schedule_id.is_none()
+            {
+                ctx.warn(
+                    &row.source_id,
+                    format!("unmapped fee_schedule_source_id {source_sched}"),
+                );
+            }
             ctx.db.conn().execute(
-                "INSERT INTO provider (id, practice_id, name, terminated_on, provider_role) \
-                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                "INSERT INTO provider (id, practice_id, name, terminated_on, provider_role, fee_schedule_id) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
                 params![
                     provider_id,
                     organization.practice_id,
                     row.name,
                     row.terminated_on,
                     row.role,
+                    fee_schedule_id,
                 ],
             )?;
             ctx.record_external_id(ENTITY_PROVIDER, &row.source_id, &provider_id)?;
@@ -460,6 +733,24 @@ fn import_one_patient(ctx: &mut BatchCtx<'_>, row: &PatientRow) -> rusqlite::Res
         )?;
     }
     patients::insert_office_chart(ctx.db, &patient_id)?;
+    let fee_schedule_override_id = ctx.optional_ref(
+        ENTITY_FEE_SCHEDULE,
+        row.fee_schedule_override_source_id.as_deref(),
+    )?;
+    if let Some(source_sched) = row.fee_schedule_override_source_id.as_deref()
+        && fee_schedule_override_id.is_none()
+    {
+        ctx.warn(
+            &row.source_id,
+            format!("unmapped fee_schedule_override_source_id {source_sched}"),
+        );
+    }
+    if let Some(sched_id) = fee_schedule_override_id.as_deref() {
+        ctx.db.conn().execute(
+            "UPDATE chart SET fee_schedule_override_id = ?2 WHERE patient_id = ?1 AND role = 'office'",
+            params![patient_id, sched_id],
+        )?;
+    }
     ctx.record_external_id(ENTITY_PATIENT, &row.source_id, &patient_id)?;
     record_patient_extra_external_ids(ctx, &patient_id, row)?;
     ctx.finish_row(None, "patient", &patient_id, Some(&patient_id))
@@ -653,6 +944,7 @@ pub fn import_bundle_terminations(
     organization: &BundleOrganization,
     providers: &[ProviderRow],
     operatories: &[OperatoryRow],
+    exceptions: &mut Vec<ImportException>,
 ) -> Result<Summary, CommandError> {
     let mut summary = Summary::default();
     commands::run_refusable(
@@ -675,6 +967,8 @@ pub fn import_bundle_terminations(
                         TerminationTarget::Provider,
                         &provider.source_id,
                         fallback_today,
+                        &mut summary,
+                        exceptions,
                     )?
                 {
                     summary.add(keys::TERMINATIONS_PROVIDERS, 1);
@@ -691,6 +985,8 @@ pub fn import_bundle_terminations(
                         TerminationTarget::Operatory,
                         &operatory.source_id,
                         fallback_today,
+                        &mut summary,
+                        exceptions,
                     )?
                 {
                     summary.add(keys::TERMINATIONS_OPERATORIES, 1);
@@ -702,6 +998,7 @@ pub fn import_bundle_terminations(
     Ok(summary)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn terminate_hidden_resource(
     db: &Db,
     request: &CommandRequest,
@@ -710,23 +1007,38 @@ fn terminate_hidden_resource(
     target: TerminationTarget,
     source_id: &str,
     fallback_today: NaiveDate,
+    summary: &mut Summary,
+    exceptions: &mut Vec<ImportException>,
 ) -> Result<bool, CommandError> {
-    let (entity_type, reservation_col, audit_table) = match target {
-        TerminationTarget::Provider => (ENTITY_PROVIDER, "provider_id", "provider"),
-        TerminationTarget::Operatory => (ENTITY_OPERATORY, "operatory_id", "operatory"),
+    let (entity_type, reservation_col, audit_table, source_table) = match target {
+        TerminationTarget::Provider => (ENTITY_PROVIDER, "provider_id", "provider", PROVIDERS_FILE),
+        TerminationTarget::Operatory => {
+            (ENTITY_OPERATORY, "operatory_id", "operatory", OPERATORIES_FILE)
+        }
     };
     let Some(resource_id) =
         lookup_external_id(db, &organization.source_system, entity_type, source_id)?
     else {
         return Ok(false);
     };
-    let day = last_reservation_day(
+    let day = match last_reservation_day(
         db,
         reservation_col,
         &resource_id,
         &organization.source_system,
-    )?
-    .unwrap_or(fallback_today);
+    )? {
+        Some(historical) => historical,
+        None => {
+            summary.add(keys::DATE_FALLBACKS, 1);
+            exceptions.push(ImportException::new(
+                "date_fallback",
+                source_table,
+                source_id,
+                "hidden resource had no termination date or reservation history; defaulted to import date",
+            ));
+            fallback_today
+        }
+    };
     match target {
         TerminationTarget::Provider => {
             db.conn().execute(

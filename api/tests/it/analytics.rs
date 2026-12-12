@@ -183,6 +183,29 @@ async fn analytics_goals_huddle_scorecard_and_accounting_summary_endpoints_and_r
     let bogus = world.get("/api/scorecard?bogus=1", &manager).await;
     assert_eq!(bogus.status, StatusCode::BAD_REQUEST);
 
+    // 3b. Scorecard trends: default 6 months, explicit last_12_months, financial gating, and RBAC
+    let trends_denied = world.get("/api/scorecard/trends", &sched_only).await;
+    assert_eq!(trends_denied.status, StatusCode::FORBIDDEN);
+
+    let trends_default = world.get("/api/scorecard/trends", &manager).await;
+    assert_eq!(trends_default.status, StatusCode::OK);
+    assert_eq!(
+        trends_default.json()["months"].as_array().map(Vec::len),
+        Some(6)
+    );
+    assert_eq!(trends_default.json()["scorecard"]["includes_financial"], true);
+
+    let trends_prod = world
+        .get("/api/scorecard/trends?period=last_12_months", &prod_only)
+        .await;
+    assert_eq!(trends_prod.status, StatusCode::OK);
+    assert_eq!(
+        trends_prod.json()["months"].as_array().map(Vec::len),
+        Some(12)
+    );
+    assert_eq!(trends_prod.json()["scorecard"]["includes_financial"], false);
+    assert!(trends_prod.json()["months"][0]["net_collections_cents"].is_null());
+
     // 4. Accounting summary report (JSON & CSV)
     let acct_json = world
         .get(
