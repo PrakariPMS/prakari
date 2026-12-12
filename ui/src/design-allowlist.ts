@@ -37,7 +37,7 @@ export const FONT_SIZE_ALLOWANCE: Record<string, Allowance> = {
   'ui/src/lib/WorkingNote.svelte': { count: 1 },
   'ui/src/lib/chart/Chart.svelte': { count: 3 },
   'ui/src/lib/chart/ChartBanner.svelte': { count: 2 },
-  'ui/src/lib/chart/ChartHistory.svelte': { count: 1 },
+  'ui/src/lib/chart/ChartHistory.svelte': { count: 0 },
   'ui/src/lib/chart/ContextMenu.svelte': { count: 2 },
   'ui/src/lib/chart/GlanceCard.svelte': { count: 1 },
   'ui/src/lib/chart/Odontogram.svelte': { count: 4 },

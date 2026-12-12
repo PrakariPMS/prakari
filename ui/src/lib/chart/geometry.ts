@@ -512,10 +512,6 @@ const TOP_ABOVE_LABEL = 20;
 
 export function chartTop(regions: readonly RegionPlacement[]): number {
   const baseTop = UPPER_TAG_Y - TOP_ABOVE_TAGS;
-  const chips = chipFrames(regions);
-  if (chips.length > 0) {
-    return Math.min(baseTop, chips[0].y - CHIP_TOP_CLEARANCE);
-  }
   const labels = regions
     .filter((region) => region.place === 'over')
     .map((region) => regionLabelY('over', region.lift));

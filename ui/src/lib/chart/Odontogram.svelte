@@ -14,8 +14,6 @@
     PAD_X,
     TOOTH_W,
     UPPER_Y,
-    chipFrame,
-    chipFrames,
     columnX,
     crownMidY,
     labelLocal,
@@ -119,19 +117,6 @@
   const drawing = $derived(chartDrawing(state, selected, showPrimary));
   const height = $derived(chartHeight(drawing.regions));
   const top = $derived(chartTop(drawing.regions));
-  const chip = chipFrame();
-  const chipFrameById = $derived.by(() => {
-    const frames = chipFrames(drawing.regions);
-    const map = new Map<string, { x: number; y: number; width: number; height: number }>();
-    let chipIndex = 0;
-    for (const region of drawing.regions) {
-      if (region.place !== 'chip') continue;
-      const frame = frames[chipIndex];
-      if (frame) map.set(region.testId, frame);
-      chipIndex += 1;
-    }
-    return map;
-  });
   const sideY = orientationY();
   const midline = midlineEnds();
   const SURFACE_ORDER: SurfaceSlot[] = ['B', 'F', 'M', 'D', 'O', 'I', 'L'];
@@ -193,10 +178,6 @@
   const FLAG_ABOVE_REGION_LABEL = 11;
 
   function regionFlagTransform(region: DrawnRegion): string {
-    if (region.place === 'chip') {
-      const frame = chipFrameById.get(region.testId) ?? chip;
-      return `translate(${frame.x + frame.width - 20} ${frame.y + 3}) scale(${FLAG_SCALE})`;
-    }
     const x = columnX(region.toColumn) + TOOTH_W + 6 - FLAG_BESIDE_REGION_END;
     return `translate(${x} ${labelY(region) - FLAG_ABOVE_REGION_LABEL}) scale(${FLAG_SCALE})`;
   }
@@ -212,7 +193,7 @@
   data-testid="odontogram"
   data-readonly={muted ? 'true' : 'false'}
   viewBox="{SIDE_TRIM} {top} {VIEW_W} {height - top}"
-  preserveAspectRatio="xMinYMid meet"
+  preserveAspectRatio="xMidYMid meet"
   role="img"
   aria-label="Odontogram"
 >
@@ -222,29 +203,19 @@
   <line class="midline" x1={midline.x} y1={midline.y1} x2={midline.x} y2={midline.y2}></line>
 
   {#each drawing.regions as region (region.testId)}
-    {#if region.place === 'chip'}
-      {@const frame = chipFrameById.get(region.testId) ?? chip}
-      {@const labelMaxPx = frame.width - (region.referred ? 28 : 16)}
-      <g data-testid={region.testId} class={paintClass(region.legend, region.shade, 'region')} stroke-dasharray={region.dash}>
-        <rect class="chip" x={frame.x} y={frame.y} width={frame.width} height={frame.height} rx="11"></rect>
-        <text class="label" x={frame.x + (frame.width - (region.referred ? 12 : 0)) / 2} y={frame.y + 15} text-anchor="middle">
-          {fitLabel(region.label, labelMaxPx)}
-        </text>
-        <title>{region.code === region.label ? region.label : `${region.code} · ${region.label}`}</title>
-      </g>
-    {:else}
+    {#if region.place !== 'chip'}
       {@const bracketPx = (region.toColumn - region.fromColumn + 1) * COL_W - (region.referred ? 24 : 8)}
       <g data-testid={region.testId} class={paintClass(region.legend, region.shade, 'region')} stroke-dasharray={region.dash}>
         <path class="bracket" d={bracketPath(region)}></path>
         <text class="label" x={labelX(region)} y={labelY(region)} text-anchor="middle">{fitLabel(region.label, bracketPx)}</text>
         <title>{region.code === region.label ? region.label : `${region.code} · ${region.label}`}</title>
       </g>
-    {/if}
-    {#if region.referred}
-      <g class="referred-flag" data-testid={`referred-flag-${region.testId}`}>
-        <path d={FLAG_PATH} transform={regionFlagTransform(region)}></path>
-        <title>Referred</title>
-      </g>
+      {#if region.referred}
+        <g class="referred-flag" data-testid={`referred-flag-${region.testId}`}>
+          <path d={FLAG_PATH} transform={regionFlagTransform(region)}></path>
+          <title>Referred</title>
+        </g>
+      {/if}
     {/if}
   {/each}
 

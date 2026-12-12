@@ -835,7 +835,9 @@ describe('keyboard-mixed-dentition', () => {
       ]),
       [['record_completed_procedure', childProphyCode.id, 'whole_mouth']],
     );
+    await page.getByTestId('whole-mouth-toggle').click();
     await expect(page.getByTestId('region-whole-mouth')).toContainText('Prophylaxis, child');
+    await page.getByTestId('whole-mouth-toggle').click();
     await expect(page.locator('[data-testid="tooth-panel-prophy"] [data-testid="tooth-panel-row"]')).toContainText('D1120 Prophylaxis, child');
 
     await page.press('Escape');

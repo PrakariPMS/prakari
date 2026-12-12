@@ -141,7 +141,8 @@
   import type { MenuContext, SelectOption } from '../menu/model';
   import type { MenuContribution, SpaceAction } from '../menu/shell';
   import { useShellState } from '../shellState';
-  import { FLAG_PATH, legendRows } from './chartStates';
+  import { FLAG_PATH, legendRows, stateClass } from './chartStates';
+  import { wholeMouthRegions } from './draw';
   import { postedCodeEdition } from './codeEdition';
   import { codeLookup, prophyDentition, type CatalogCode } from './codeLookup';
   import { entryDateOf, ENTRY_DATE_REFUSAL } from './entryDate';
@@ -351,6 +352,7 @@
   let surface = $state<'chart' | 'perio'>('chart');
   let stripMode = $state<'timeline' | 'split'>('timeline');
   let legendOpen = $state(false);
+  let wholeMouthOpen = $state(false);
   let summary = $state<ChartSummaryPayload | null>(null);
   let todaysVisit = $state<ChartVisitPayload | null>(null);
   let heldAnywhere = $state<string[]>([]);
@@ -485,6 +487,18 @@
       today ?? payload?.as_of ?? '',
     ),
   );
+  const wholeMouthChips = $derived(payload === null ? [] : wholeMouthRegions(payload));
+  const lastUpdatedDate = $derived.by(() => {
+    let latest: string | null = null;
+    for (const entry of entries) {
+      if (latest === null || entry.date > latest) latest = entry.date;
+    }
+    if (latest !== null) return latest;
+    for (const stop of stops) {
+      if (!stop.pinned && (latest === null || stop.date > latest)) latest = stop.date;
+    }
+    return latest;
+  });
   const catalog = $derived(
     codeLookup(
       codes.map(
@@ -1293,11 +1307,17 @@
   $effect(() => {
     if (payload && loadedChart !== chartId) {
       loadedChart = chartId;
+      legendOpen = false;
+      wholeMouthOpen = false;
       root?.focus();
     }
   });
 
   function focusChart(event: PointerEvent) {
+    if (event.target instanceof Element) {
+      if (wholeMouthOpen && !event.target.closest('.wm-trigger-wrap')) wholeMouthOpen = false;
+      if (legendOpen && !event.target.closest('.legend-trigger-wrap')) legendOpen = false;
+    }
     if (event.target instanceof HTMLButtonElement) return;
     if (isTextField(event.target)) return;
     root?.focus();
@@ -2889,6 +2909,11 @@
       return;
     }
     if (isTextField(event.target)) return;
+    if (event.key === 'Escape' && wholeMouthOpen) {
+      event.preventDefault();
+      wholeMouthOpen = false;
+      return;
+    }
     if (event.key === 'Escape' && legendOpen) {
       event.preventDefault();
       legendOpen = false;
@@ -3039,26 +3064,6 @@
   </div>
 {/snippet}
 
-{#snippet chartDateControl()}
-  <div class="toolbar-end">
-    {#if offerPrimary && payload}
-      <label class="toggle">
-        <input
-          type="checkbox"
-          data-testid="show-primary-teeth"
-          checked={payload.show_primary_teeth}
-          disabled={saving}
-          onchange={(event) => void setPrimary(event.currentTarget.checked)}
-        />
-        Show primary teeth
-      </label>
-    {/if}
-    {#if today && payload}
-      <ChartHistory bind:open={historyListOpen} stops={strip} current={payload.as_of} {today} onchoose={showDate} />
-    {/if}
-  </div>
-{/snippet}
-
 {#snippet commandContent()}
   {#if !failure && payload !== null}
       <QuickLine
@@ -3144,7 +3149,6 @@
     {onback}
     onmenu={toggleCommandMenu}
     tabs={payload ? chartTabs : null}
-    dateControl={payload ? chartDateControl : null}
   />
 
   {#if reloadFailure}
@@ -3255,62 +3259,159 @@
                 <PerioCompareGraph comparison={comparisonShown} open={compareGraphOpen} zoom={perioZoom} thresholds={perioThresholds} bleeding={compareBleeding} onzoomchange={(nextZoom) => (perioZoom = nextZoom)} onclose={() => (compareGraphOpen = false)} />
               {/if}
             {:else}
-              <div class="board-chart">
+              <div class="board-chart" class:has-selection={selection.selected.length > 0}>
                 <div class="board-odontogram">
-                  <div class="legend-trigger-wrap">
-                    <button
-                      type="button"
-                      class="legend-trigger"
-                      class:has-unplaced={payload.unplaced.length > 0}
-                      data-testid="legend-toggle"
-                      aria-expanded={legendOpen}
-                      onclick={() => (legendOpen = !legendOpen)}
-                    >
-                      Legend{#if payload.unplaced.length > 0}{' · '}<span class="unplaced-count">{payload.unplaced.length} unplaced</span>{/if}
-                    </button>
-                    {#if legendOpen}
-                      <div class="panel-card legend-popover" role="dialog" aria-label="Chart legend" data-testid="legend-popover">
-                        <div class="legend-head">
-                          <h2 class="panel-title" id="legend-title">Legend</h2>
-                          <div class="unplaced" data-testid="unplaced" aria-label="Unplaced">
-                            <span class="unplaced-label">Unplaced</span>
-                            {#if payload.unplaced.length === 0}
-                              <span class="unplaced-none" data-testid="unplaced-none">None</span>
-                            {:else}
-                              {#each payload.unplaced as item, index (index)}
-                                <span class="pill" data-testid={`unplaced-${index}`}>{unplacedText(item)}</span>
-                              {/each}
-                            {/if}
-                          </div>
-                          {#if payload.unplaced.length > 0}
-                            <div class="unplaced-explain">
-                              <h3 class="unplaced-heading" data-testid="unplaced-heading">Unplaced entries</h3>
-                              <p class="unplaced-note" data-testid="unplaced-note">These entries name a tooth, surface or region that the chart does not draw, so they are listed here, not drawn. Correct the entry's tooth, surface or region to draw it.</p>
+                  <div class="board-top-overlay">
+                    <div class="board-left-controls">
+                      {#if today && payload}
+                        <ChartHistory
+                          bind:open={historyListOpen}
+                          stops={strip}
+                          current={payload.as_of}
+                          {today}
+                          lastUpdated={lastUpdatedDate}
+                          align="left"
+                          onchoose={showDate}
+                        />
+                      {/if}
+                      {#if offerPrimary && payload}
+                        <label class="toggle">
+                          <input
+                            type="checkbox"
+                            data-testid="show-primary-teeth"
+                            checked={payload.show_primary_teeth}
+                            disabled={saving}
+                            onchange={(event) => void setPrimary(event.currentTarget.checked)}
+                          />
+                          Show primary teeth
+                        </label>
+                      {/if}
+                    </div>
+                    <div class="board-controls">
+                    {#if wholeMouthChips.length > 0}
+                      <div class="wm-trigger-wrap">
+                        <button
+                          type="button"
+                          class="wm-trigger"
+                          data-testid="whole-mouth-toggle"
+                          aria-expanded={wholeMouthOpen}
+                          onclick={() => {
+                            wholeMouthOpen = !wholeMouthOpen;
+                            if (wholeMouthOpen) legendOpen = false;
+                          }}
+                        >
+                          Whole mouth · {wholeMouthChips.length}
+                          <span class="wm-caret" aria-hidden="true">▾</span>
+                        </button>
+                        {#if wholeMouthOpen}
+                          <div
+                            class="panel-card wm-popover"
+                            role="dialog"
+                            aria-label="Whole-mouth items"
+                            data-testid="whole-mouth-popover"
+                          >
+                            <div class="wm-head">
+                              <h2 class="panel-title">Whole mouth</h2>
+                              <span class="wm-head-count">{wholeMouthChips.length}</span>
                             </div>
-                          {/if}
-                        </div>
-                        <ul class="legend-rows" data-testid="chart-legend" aria-label="Legend">
-                          {#each legendRows() as row (row.key)}
-                            <li data-testid={`legend-${row.key}`} title={`${row.label}: ${row.rule}`}>
-                              <svg class="swatch" width="14" height="14" viewBox="0 0 18 18" aria-hidden="true">
-                                {#if row.swatch === 'flag'}
-                                  <path class="flag" d={FLAG_PATH}></path>
-                                {:else if row.swatch === 'ghost'}
-                                  <rect class="ghost-tooth" x="1.5" y="1.5" width="15" height="15" rx="2"></rect>
-                                  <path class="cross" d="M4 4L14 14M14 4L4 14"></path>
-                                {:else}
-                                  <rect class="swatch-tooth" x="1.5" y="1.5" width="15" height="15" rx="2"></rect>
-                                  <g class={row.swatch} stroke-dasharray={row.dash}>
-                                    <rect class="filled" x="1.5" y="1.5" width="15" height="15" rx="2"></rect>
-                                  </g>
-                                {/if}
-                              </svg>
-                              <span>{row.label}</span>
-                            </li>
-                          {/each}
-                        </ul>
+                            <ul class="wm-list" aria-label="Whole-mouth findings and procedures">
+                              {#each wholeMouthChips as region (region.testId)}
+                                <li
+                                  class="wm-row"
+                                  data-testid={region.testId}
+                                  title={region.code === region.label ? region.label : `${region.code} · ${region.label}`}
+                                >
+                                  <span
+                                    class="wm-dot {stateClass(region.legend)}"
+                                    class:is-dashed={region.dash !== 'none'}
+                                    aria-hidden="true"
+                                  ></span>
+                                  <span class="wm-row-text">
+                                    <span class="wm-row-label">{region.label}</span>
+                                    {#if region.code !== region.label}
+                                      <span class="wm-row-code">{region.code}</span>
+                                    {/if}
+                                  </span>
+                                  {#if region.referred}
+                                    <svg
+                                      class="wm-flag"
+                                      width="12"
+                                      height="12"
+                                      viewBox="0 0 18 18"
+                                      data-testid={`referred-flag-${region.testId}`}
+                                      aria-hidden="true"
+                                    >
+                                      <path d={FLAG_PATH}></path>
+                                      <title>Referred</title>
+                                    </svg>
+                                  {/if}
+                                  <span class="wm-row-state">{region.legend}</span>
+                                </li>
+                              {/each}
+                            </ul>
+                          </div>
+                        {/if}
                       </div>
                     {/if}
+                    <div class="legend-trigger-wrap">
+                      <button
+                        type="button"
+                        class="legend-trigger"
+                        class:has-unplaced={payload.unplaced.length > 0}
+                        data-testid="legend-toggle"
+                        aria-expanded={legendOpen}
+                        onclick={() => {
+                          legendOpen = !legendOpen;
+                          if (legendOpen) wholeMouthOpen = false;
+                        }}
+                      >
+                        Legend{#if payload.unplaced.length > 0}{' · '}<span class="unplaced-count">{payload.unplaced.length} unplaced</span>{/if}
+                      </button>
+                      {#if legendOpen}
+                        <div class="panel-card legend-popover" role="dialog" aria-label="Chart legend" data-testid="legend-popover">
+                          <div class="legend-head">
+                            <h2 class="panel-title" id="legend-title">Legend</h2>
+                            <div class="unplaced" data-testid="unplaced" aria-label="Unplaced">
+                              <span class="unplaced-label">Unplaced</span>
+                              {#if payload.unplaced.length === 0}
+                                <span class="unplaced-none" data-testid="unplaced-none">None</span>
+                              {:else}
+                                {#each payload.unplaced as item, index (index)}
+                                  <span class="pill" data-testid={`unplaced-${index}`}>{unplacedText(item)}</span>
+                                {/each}
+                              {/if}
+                            </div>
+                            {#if payload.unplaced.length > 0}
+                              <div class="unplaced-explain">
+                                <h3 class="unplaced-heading" data-testid="unplaced-heading">Unplaced entries</h3>
+                                <p class="unplaced-note" data-testid="unplaced-note">These entries name a tooth, surface or region that the chart does not draw, so they are listed here, not drawn. Correct the entry's tooth, surface or region to draw it.</p>
+                              </div>
+                            {/if}
+                          </div>
+                          <ul class="legend-rows" data-testid="chart-legend" aria-label="Legend">
+                            {#each legendRows() as row (row.key)}
+                              <li data-testid={`legend-${row.key}`} title={`${row.label}: ${row.rule}`}>
+                                <svg class="swatch" width="14" height="14" viewBox="0 0 18 18" aria-hidden="true">
+                                  {#if row.swatch === 'flag'}
+                                    <path class="flag" d={FLAG_PATH}></path>
+                                  {:else if row.swatch === 'ghost'}
+                                    <rect class="ghost-tooth" x="1.5" y="1.5" width="15" height="15" rx="2"></rect>
+                                    <path class="cross" d="M4 4L14 14M14 4L4 14"></path>
+                                  {:else}
+                                    <rect class="swatch-tooth" x="1.5" y="1.5" width="15" height="15" rx="2"></rect>
+                                    <g class={row.swatch} stroke-dasharray={row.dash}>
+                                      <rect class="filled" x="1.5" y="1.5" width="15" height="15" rx="2"></rect>
+                                    </g>
+                                  {/if}
+                                </svg>
+                                <span>{row.label}</span>
+                              </li>
+                            {/each}
+                          </ul>
+                        </div>
+                      {/if}
+                    </div>
+                  </div>
                   </div>
                   <Odontogram
                     state={payload}
@@ -3325,13 +3426,19 @@
                     onglyphcontext={onGlyphContext}
                   />
                 </div>
-                {#if selection.selected.length > 0}
-                  <ToothImagesPane
-                    teeth={selection.selected}
-                    images={selectedToothImages}
-                    status={documents.state}
-                  />
-                {/if}
+                <div class="board-images" aria-hidden={selection.selected.length === 0}>
+                  {#if selection.selected.length > 0}
+                    <ToothImagesPane
+                      teeth={selection.selected}
+                      images={selectedToothImages}
+                      status={documents.state}
+                      onclose={() => {
+                        selection = emptySelection();
+                        selectedEntryId = null;
+                      }}
+                    />
+                  {/if}
+                </div>
               </div>
             {/if}
           </div>
@@ -3451,11 +3558,13 @@
   }
 
   .toggle {
-    display: flex;
+    display: inline-flex;
     align-items: center;
-    gap: var(--space-2);
-    font-size: var(--text-base);
+    gap: 6px;
+    color: var(--secondary);
+    font-size: var(--text-xs);
     font-weight: 600;
+    white-space: nowrap;
   }
 
   .toast {
@@ -3616,12 +3725,6 @@
     gap: var(--space-2);
   }
 
-  .toolbar-end {
-    display: flex;
-    align-items: center;
-    gap: var(--space-3);
-  }
-
   .tabs {
     display: flex;
     gap: var(--space-1);
@@ -3677,6 +3780,7 @@
     display: flex;
     flex-direction: row;
     align-items: stretch;
+    overflow: hidden;
   }
 
   .board-odontogram {
@@ -3686,6 +3790,184 @@
     min-height: 0;
     display: flex;
     flex-direction: column;
+  }
+
+  .board-images {
+    flex: 0 0 0%;
+    min-width: 0;
+    max-width: 0;
+    min-height: 0;
+    overflow: hidden;
+    display: flex;
+    opacity: 0;
+    transition:
+      flex-basis 240ms cubic-bezier(0.22, 1, 0.36, 1),
+      min-width 240ms cubic-bezier(0.22, 1, 0.36, 1),
+      max-width 240ms cubic-bezier(0.22, 1, 0.36, 1),
+      opacity 180ms ease;
+  }
+
+  .board-chart.has-selection .board-images {
+    flex-basis: 26%;
+    min-width: 220px;
+    max-width: 300px;
+    opacity: 1;
+  }
+
+  .board-top-overlay {
+    position: absolute;
+    top: var(--space-2);
+    left: var(--space-2);
+    right: var(--space-2);
+    z-index: 6;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-2);
+    pointer-events: none;
+  }
+
+  .board-left-controls {
+    pointer-events: auto;
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    min-width: 0;
+  }
+
+  .board-controls {
+    pointer-events: auto;
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    flex: none;
+  }
+
+  .wm-trigger-wrap {
+    position: relative;
+    flex: none;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+  }
+
+  .wm-caret {
+    font-size: var(--text-xs);
+    line-height: 1;
+    opacity: 0.75;
+  }
+
+  .wm-popover {
+    position: absolute;
+    top: calc(100% + var(--space-1));
+    right: 0;
+    width: 320px;
+    max-width: min(360px, 85vw);
+    padding: var(--space-3);
+    box-shadow: var(--shadow);
+  }
+
+  .wm-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: var(--space-2);
+    margin-bottom: var(--space-2);
+  }
+
+  .wm-head .panel-title {
+    margin: 0;
+  }
+
+  .wm-head-count {
+    color: var(--muted);
+    font-size: var(--text-xs);
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .wm-list {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    max-height: min(360px, 55vh);
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .wm-row {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    padding: 5px 6px;
+    border-radius: 6px;
+  }
+
+  .wm-row:hover {
+    background: var(--ground);
+  }
+
+  .wm-dot {
+    flex: none;
+    width: 9px;
+    height: 9px;
+    border-radius: 999px;
+    border: 1.5px solid var(--line);
+    background: var(--surface);
+  }
+
+  .wm-dot.k-completed,
+  .wm-dot.k-existing {
+    background: var(--line);
+  }
+
+  .wm-dot.is-dashed {
+    border-style: dashed;
+  }
+
+  .wm-row-text {
+    flex: 1 1 auto;
+    min-width: 0;
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+  }
+
+  .wm-row-label {
+    color: var(--ink);
+    font-size: var(--text-sm);
+    font-weight: 500;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .wm-row-code {
+    flex: none;
+    color: var(--muted);
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+  }
+
+  .wm-row-state {
+    flex: none;
+    color: var(--muted);
+    font-size: var(--text-xs);
+    text-transform: capitalize;
+  }
+
+  .wm-flag {
+    flex: none;
+  }
+
+  .wm-flag path {
+    fill: none;
+    stroke: var(--planned-ink);
+    stroke-width: 1.4;
+    stroke-linecap: round;
+    stroke-linejoin: round;
   }
 
   .board :global(svg.chart) {
@@ -3871,10 +4153,6 @@
       min-height: 420px;
     }
 
-    .board-chart {
-      flex-direction: column;
-    }
-
     .strip {
       flex: none;
       flex-direction: column;
@@ -3890,6 +4168,37 @@
       flex: none;
       overflow: visible;
       padding-bottom: var(--space-4);
+    }
+  }
+
+  @media (max-width: 767px) {
+    .board-chart {
+      flex-direction: column;
+    }
+
+    .board-images {
+      flex: none;
+      width: 100%;
+      min-width: 0;
+      max-width: none;
+      max-height: 0;
+      transition:
+        max-height 220ms cubic-bezier(0.22, 1, 0.36, 1),
+        opacity 180ms ease;
+    }
+
+    .board-chart.has-selection .board-images {
+      flex-basis: auto;
+      min-width: 0;
+      max-width: none;
+      max-height: 240px;
+      opacity: 1;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .board-images {
+      transition: none;
     }
   }
 
@@ -3949,10 +4258,8 @@
   }
 
   .legend-trigger-wrap {
-    position: absolute;
-    top: var(--space-2);
-    right: var(--space-2);
-    z-index: 6;
+    position: relative;
+    flex: none;
     display: flex;
     flex-direction: column;
     align-items: flex-end;
@@ -3960,7 +4267,11 @@
   }
 
   .legend-trigger,
+  .wm-trigger,
   .strip-mode-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
     height: 24px;
     padding: 0 var(--space-2);
     border: 1px solid var(--hairline);
@@ -3970,6 +4281,8 @@
     font: inherit;
     font-size: var(--text-xs);
     font-weight: 600;
+    white-space: nowrap;
+    flex: none;
     cursor: pointer;
   }
 
@@ -3980,12 +4293,16 @@
   }
 
   .legend-trigger:hover,
+  .wm-trigger:hover,
   .strip-mode-toggle:hover {
     border-color: var(--accent);
     color: var(--ink);
   }
 
   .legend-popover {
+    position: absolute;
+    top: calc(100% + var(--space-1));
+    right: 0;
     width: 280px;
     max-width: 80vw;
     padding: var(--space-3);

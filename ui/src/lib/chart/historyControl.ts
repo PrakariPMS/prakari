@@ -1,13 +1,17 @@
 import { longDate, shortDate } from '../time.ts';
 import type { TimelineStop } from './timeline';
 
-export function historyLabel(current: string, today: string): string {
-  if (current === today) return 'Viewing: Today';
+export function historyLabel(current: string, today: string, lastUpdated?: string | null): string {
+  if (current === today) {
+    return lastUpdated ? `Updated ${longDate(lastUpdated)}` : 'Updated Today';
+  }
   return `Viewing: ${longDate(current)}`;
 }
 
-export function historyShortLabel(current: string, today: string): string {
-  if (current === today) return 'Today';
+export function historyShortLabel(current: string, today: string, lastUpdated?: string | null): string {
+  if (current === today) {
+    return lastUpdated ? `Updated ${shortDate(lastUpdated)}` : 'Today';
+  }
   return shortDate(current);
 }
 

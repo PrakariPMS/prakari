@@ -31,14 +31,13 @@
     menuShortcut: string;
     showMenu: boolean;
     tabs?: Snippet | null;
-    dateControl?: Snippet | null;
     onback: () => void;
     onmenu: () => void;
   };
 
   type ChipSegment = { key: string; alerts: BannerChip[] | null; chip: BannerChip | null };
 
-  let { header, history, summary, notes = null, visit, visitAbsenceKnown, birthDate, today, timeZone, menuKey, menuShortcut, showMenu, tabs = null, dateControl = null, onback, onmenu }: Props =
+  let { header, history, summary, notes = null, visit, visitAbsenceKnown, birthDate, today, timeZone, menuKey, menuShortcut, showMenu, tabs = null, onback, onmenu }: Props =
     $props();
 
   const COMPACT_TOOLS = '(max-width: 1439px)';
@@ -151,25 +150,38 @@
   bind:this={bar}
 >
   <div class="top-row">
-    <button type="button" class="key-button" data-testid="chart-back" aria-keyshortcuts="Escape" onclick={onback}>
-      Back<kbd aria-hidden="true">Esc</kbd>
-    </button>
-    {#if header}
-      <div
-        class="who"
-        title={whoTitle}
-        data-testid="patient-identity-banner"
-        data-patient-name={header.patient_name}
-        data-patient-dob={resolvedBirthDate ?? ''}
-        data-patient-chart={header.chart_number ?? ''}
-      >
-        <h1 class="name" data-testid="chart-patient">{header.patient_name}</h1>
-        <p class="identity" data-testid="banner-identity" aria-label={identityLine}>
-          {identityBase.join(' · ')}{#if responsibleLine}<span class="identity-responsible">{` · ${responsibleLine}`}</span>{/if}
-        </p>
-      </div>
-    {/if}
+    <div class="top-lead">
+      <button type="button" class="key-button" data-testid="chart-back" aria-keyshortcuts="Escape" onclick={onback}>
+        Back<kbd aria-hidden="true">Esc</kbd>
+      </button>
+      {#if header}
+        <div
+          class="who"
+          title={whoTitle}
+          data-testid="patient-identity-banner"
+          data-patient-name={header.patient_name}
+          data-patient-dob={resolvedBirthDate ?? ''}
+          data-patient-chart={header.chart_number ?? ''}
+        >
+          <h1 class="name" data-testid="chart-patient">{header.patient_name}</h1>
+          <p class="identity" data-testid="banner-identity" aria-label={identityLine}>
+            {identityBase.join(' · ')}{#if responsibleLine}<span class="identity-responsible">{` · ${responsibleLine}`}</span>{/if}
+          </p>
+        </div>
+      {/if}
+    </div>
+    <div class="chips" class:has-chips={chips.length > 0} data-testid="banner-chips">
+      {@render chipRun(chips, true)}
+    </div>
     <div class="top-actions">
+      {#if hasVisitToday && visitLong !== null}
+        <span
+          class="visit"
+          data-testid="banner-visit"
+          aria-label={visitLong}
+          title={visitTitle}>{visitShown}</span
+        >
+      {/if}
       {#if tabs}
         {@render tabs()}
       {/if}
@@ -188,30 +200,6 @@
       {/if}
     </div>
   </div>
-  {#if chips.length > 0 || hasVisitToday || dateControl !== null}
-    <div class="meta-row">
-      <div class="chips" class:has-chips={chips.length > 0} data-testid="banner-chips">
-        {@render chipRun(chips, true)}
-      </div>
-      {#if hasVisitToday || dateControl !== null}
-        <div class="meta-tools">
-          {#if hasVisitToday && visitLong !== null}
-            <span
-              class="visit"
-              data-testid="banner-visit"
-              aria-label={visitLong}
-              title={visitTitle}>{visitShown}</span
-            >
-          {/if}
-          {#if dateControl}
-            {@render dateControl()}
-          {/if}
-        </div>
-      {/if}
-    </div>
-  {:else}
-    <div class="chips" data-testid="banner-chips"></div>
-  {/if}
 </header>
 
 <style>
@@ -227,14 +215,23 @@
 
   .top-row {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: var(--space-2);
     min-height: 34px;
     min-width: 0;
   }
 
+  .top-lead {
+    flex: 0 1 auto;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+  }
+
   .who {
-    flex: 1 1 0;
+    flex: 0 1 auto;
     min-width: 0;
     display: flex;
     flex-wrap: wrap;
@@ -274,23 +271,21 @@
     gap: 6px;
   }
 
-  .meta-row {
-    display: flex;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: var(--space-2);
-    padding-top: var(--space-2);
-    border-top: 1px solid var(--hairline);
+  .chips {
+    flex: 1 1 240px;
     min-width: 0;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
   }
 
-  .chips {
-    flex: 1 1 auto;
-    min-width: 0;
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 6px;
+  @media (max-width: 1023px) {
+    .chips {
+      order: 3;
+      flex: 1 0 100%;
+    }
   }
 
   .chips:not(.has-chips) {
@@ -301,6 +296,7 @@
     display: flex;
     flex-wrap: wrap;
     align-items: center;
+    justify-content: center;
     gap: 4px;
     min-width: 0;
   }
@@ -323,15 +319,6 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-  }
-
-  .meta-tools {
-    flex: none;
-    margin-left: auto;
-    display: flex;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: var(--space-2);
   }
 
   .visit {

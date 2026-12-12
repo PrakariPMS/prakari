@@ -410,6 +410,10 @@ function regionsOf(state: ChartStatePayload): DrawnRegion[] {
   return drawn;
 }
 
+export function wholeMouthRegions(state: ChartStatePayload): DrawnRegion[] {
+  return regionsOf(state).filter((region) => region.place === 'chip');
+}
+
 export function chartDrawing(
   state: ChartStatePayload,
   selected: readonly string[],

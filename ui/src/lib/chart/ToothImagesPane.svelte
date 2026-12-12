@@ -6,9 +6,10 @@
     teeth: readonly string[];
     images: readonly ToothImageItem[];
     status: 'loading' | 'ready' | 'failed';
+    onclose: () => void;
   };
 
-  let { teeth, images, status }: Props = $props();
+  let { teeth, images, status, onclose }: Props = $props();
   let expanded = $state<ToothImageItem | null>(null);
 
   const heading = $derived(
@@ -39,7 +40,18 @@
 <aside class="pane" aria-label={`Images for ${heading}`} data-testid="tooth-images-pane">
   <header class="pane-head">
     <h2 class="pane-title">{heading}</h2>
-    <span class="pane-count" data-testid="tooth-images-count">{countLabel}</span>
+    <div class="pane-head-end">
+      <span class="pane-count" data-testid="tooth-images-count">{countLabel}</span>
+      <button
+        type="button"
+        class="pane-close"
+        aria-label="Close images"
+        data-testid="tooth-images-close"
+        onclick={onclose}
+      >
+        ×
+      </button>
+    </div>
   </header>
 
   <div class="pane-scroll">
@@ -127,8 +139,9 @@
 
 <style>
   .pane {
-    flex: 0 0 clamp(220px, 26%, 300px);
-    min-width: 0;
+    flex: 1 1 100%;
+    width: 100%;
+    min-width: 220px;
     min-height: 0;
     display: flex;
     flex-direction: column;
@@ -139,11 +152,46 @@
   .pane-head {
     flex: none;
     display: flex;
-    align-items: baseline;
+    align-items: center;
     justify-content: space-between;
     gap: var(--space-2);
     padding: var(--space-2) var(--space-3);
     border-bottom: 1px solid var(--hairline);
+  }
+
+  .pane-head-end {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+  }
+
+  .pane-close {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 24px;
+    height: 24px;
+    padding: 0;
+    border: 1px solid var(--hairline);
+    border-radius: 6px;
+    background: var(--ground);
+    color: var(--secondary);
+    font-size: var(--text-lg);
+    line-height: 1;
+    cursor: pointer;
+  }
+
+  .pane-close:hover {
+    border-color: var(--accent);
+    color: var(--ink);
+  }
+
+  @media (any-pointer: coarse) {
+    .pane-close {
+      width: 28px;
+      height: 28px;
+    }
   }
 
   .pane-title {
@@ -350,9 +398,10 @@
     object-fit: contain;
   }
 
-  @media (max-width: 1199px) {
+  @media (max-width: 767px) {
     .pane {
       flex: none;
+      min-width: 0;
       max-height: 240px;
       border-left: 0;
       border-top: 1px solid var(--hairline);

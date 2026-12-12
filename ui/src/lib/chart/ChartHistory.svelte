@@ -8,35 +8,31 @@
     stops: readonly TimelineStop[];
     current: string;
     today: string;
+    lastUpdated?: string | null;
+    align?: 'left' | 'right';
     onchoose: (date: string) => void;
   };
 
-  let { open = $bindable(false), stops, current, today, onchoose }: Props = $props();
-
-  const COMPACT_TOOLS = '(max-width: 1439px)';
+  let {
+    open = $bindable(false),
+    stops,
+    current,
+    today,
+    lastUpdated = null,
+    align = 'left',
+    onchoose,
+  }: Props = $props();
 
   let index = $state(0);
   let triggerEl = $state<HTMLButtonElement | null>(null);
   let listEl = $state<HTMLDivElement | null>(null);
   let syncedFor = '';
-  let compact = $state(typeof window !== 'undefined' && window.matchMedia(COMPACT_TOOLS).matches);
 
   const newest = $derived(stopsNewestFirst(stops));
   const past = $derived(current !== today);
-  const accessibleLabel = $derived(historyLabel(current, today));
-  const label = $derived(compact ? historyShortLabel(current, today) : accessibleLabel);
+  const accessibleLabel = $derived(historyLabel(current, today, lastUpdated));
+  const label = $derived(historyShortLabel(current, today, lastUpdated));
   const activeId = $derived(newest[index] ? `chart-stop-${newest[index].date}` : undefined);
-
-  $effect(() => {
-    if (typeof window === 'undefined') return;
-    const query = window.matchMedia(COMPACT_TOOLS);
-    const apply = () => {
-      compact = query.matches;
-    };
-    apply();
-    query.addEventListener('change', apply);
-    return () => query.removeEventListener('change', apply);
-  });
 
   function close() {
     open = false;
@@ -142,6 +138,7 @@
       <div
         id="chart-history-menu"
         class="menu"
+        class:align-right={align === 'right'}
         role="listbox"
         tabindex="0"
         aria-label="Chart dates"
@@ -172,16 +169,18 @@
   .back-today {
     display: inline-flex;
     align-items: center;
-    gap: 6px;
-    height: 32px;
-    padding: 0 10px;
+    gap: 5px;
+    height: 24px;
+    padding: 0 var(--space-2);
     border: 1px solid var(--hairline);
-    border-radius: 8px;
+    border-radius: 6px;
     background: var(--surface);
-    color: var(--ink);
-    font-size: 13px;
+    color: var(--secondary);
+    font: inherit;
+    font-size: var(--text-xs);
     font-weight: 600;
     white-space: nowrap;
+    cursor: pointer;
   }
 
   .trigger {
@@ -197,7 +196,8 @@
 
   .trigger:hover,
   .back-today:hover {
-    background: var(--ground);
+    border-color: var(--accent);
+    color: var(--ink);
   }
 
   .trigger.past {
@@ -232,8 +232,9 @@
   .menu {
     position: absolute;
     z-index: 7;
-    top: calc(100% + 4px);
-    right: 0;
+    top: calc(100% + var(--space-1));
+    left: 0;
+    right: auto;
     display: flex;
     flex-direction: column;
     min-width: 196px;
@@ -244,6 +245,11 @@
     border-radius: 8px;
     background: var(--surface);
     box-shadow: var(--shadow);
+  }
+
+  .menu.align-right {
+    left: auto;
+    right: 0;
   }
 
   .menu:focus {
