@@ -3,7 +3,7 @@ import type { Allowance, ContrastException } from './design-rules.ts';
 export const COLOUR_ALLOWANCE: Record<string, Allowance> = {
   'ui/src/lib/Card.svelte': { count: 3 },
   'ui/src/lib/DayBook.svelte': { count: 6 },
-  'ui/src/lib/Grid.svelte': { count: 9 },
+  'ui/src/lib/Grid.svelte': { count: 8 },
   'ui/src/lib/Recall.svelte': { count: 1 },
   'ui/src/lib/SignIn.svelte': { count: 1 },
   'ui/src/lib/WeekView.svelte': { count: 1 },
@@ -26,7 +26,7 @@ export const FONT_SIZE_ALLOWANCE: Record<string, Allowance> = {
   'ui/src/lib/ClaimsCard.svelte': { count: 2 },
   'ui/src/lib/DayBook.svelte': { count: 10 },
   'ui/src/lib/DaySheetCard.svelte': { count: 1 },
-  'ui/src/lib/Grid.svelte': { count: 14 },
+  'ui/src/lib/Grid.svelte': { count: 13 },
   'ui/src/lib/LedgerCard.svelte': { count: 1 },
   'ui/src/lib/PatientCard.svelte': { count: 1 },
   'ui/src/lib/Rail.svelte': { count: 6 },

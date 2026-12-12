@@ -752,7 +752,22 @@
         {/if}
 
         {#if book.open_hours === null}
-          <div class="closed" data-testid="closed-day">Office closed</div>
+          <div class="closed-layer">
+            <div class="closed-viewport">
+              <div class="closed" data-testid="closed-day" role="status">
+                <svg class="closed-hanger" viewBox="0 0 140 42" width="140" height="42" aria-hidden="true">
+                  <line x1="70" y1="7" x2="24" y2="36" />
+                  <line x1="70" y1="7" x2="116" y2="36" />
+                  <circle class="closed-pin" cx="70" cy="7" r="4.5" />
+                  <circle class="closed-eyelet" cx="24" cy="36" r="2.75" />
+                  <circle class="closed-eyelet" cx="116" cy="36" r="2.75" />
+                </svg>
+                <div class="closed-plaque">
+                  <span class="closed-word">Closed</span>
+                </div>
+              </div>
+            </div>
+          </div>
         {/if}
 
         {#if showNow && nowMinutes !== null}
@@ -770,6 +785,7 @@
     position: absolute;
     inset: 0;
     overflow: auto;
+    container-type: size;
     background: var(--surface);
     border: 1px solid var(--hairline);
     border-radius: var(--radius-panel);
@@ -1100,18 +1116,78 @@
     font-size: 11px;
   }
 
-  .closed {
+  .closed-layer {
     position: absolute;
-    top: 12px;
-    left: 50%;
-    transform: translateX(-50%);
-    z-index: 4;
-    padding: 2px 12px;
-    border: 1px solid #dde0e7;
-    border-radius: 999px;
+    inset: 0;
+    z-index: 2;
+    pointer-events: none;
+  }
+
+  .closed-viewport {
+    position: sticky;
+    top: 56px;
+    left: 56px;
+    width: min(100%, calc(100cqw - 56px));
+    height: min(100%, calc(100cqh - 56px));
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .closed {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    transform: rotate(-5deg);
+    transform-origin: 50% 7px;
+  }
+
+  .closed-hanger {
+    display: block;
+    position: relative;
+    z-index: 1;
+    margin-bottom: -18px;
+    overflow: visible;
+  }
+
+  .closed-hanger line {
+    stroke: var(--muted);
+    stroke-width: 1.75;
+    stroke-linecap: round;
+  }
+
+  .closed-pin {
+    fill: var(--surface);
+    stroke: var(--muted);
+    stroke-width: 2;
+  }
+
+  .closed-eyelet {
+    fill: var(--chip-bg);
+    stroke: var(--muted);
+    stroke-width: 1.75;
+  }
+
+  .closed-plaque {
+    padding: 24px 44px 20px;
+    border: 2px solid var(--muted);
+    border-radius: var(--radius-panel);
     background: var(--surface);
-    font-size: 11px;
-    font-weight: 600;
+    box-shadow:
+      inset 0 0 0 4px var(--surface),
+      inset 0 0 0 5px var(--chip-border),
+      0 10px 24px color-mix(in srgb, var(--ink) 10%, transparent),
+      var(--shadow);
+  }
+
+  .closed-word {
+    display: block;
+    font-size: calc(var(--text-fig) * 1.45);
+    font-weight: 700;
+    line-height: 1.1;
+    letter-spacing: 0.14em;
+    text-indent: 0.14em;
+    text-transform: uppercase;
     color: var(--secondary);
   }
 
