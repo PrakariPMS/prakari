@@ -10,7 +10,9 @@ use prakari::second_factor::office_network::{self, Cidr};
 
 pub const DEFAULT_BIND: &str = "127.0.0.1:8080";
 pub const DEFAULT_SNAPSHOT_MINUTES: NonZeroU32 = NonZeroU32::new(60).unwrap();
-pub const DEFAULT_SNAPSHOT_KEEP: NonZeroUsize = NonZeroUsize::new(72).unwrap();
+pub const DEFAULT_SNAPSHOT_KEEP: NonZeroUsize = NonZeroUsize::new(12).unwrap();
+pub const DEFAULT_SNAPSHOT_KEEP_DAILY: usize = 7;
+pub const DEFAULT_SNAPSHOT_KEEP_WEEKLY: usize = 4;
 
 const DEMO_FLAG: &str = "--demo";
 const DEMO_EVERY_DAY_FLAG: &str = "--demo-every-day";
@@ -20,6 +22,8 @@ const SHARE_FLAG: &str = "--share";
 const SNAPSHOT_DIRECTORY_FLAG: &str = "--snapshot-dir";
 const SNAPSHOT_MINUTES_FLAG: &str = "--snapshot-minutes";
 const SNAPSHOT_KEEP_FLAG: &str = "--snapshot-keep";
+const SNAPSHOT_KEEP_DAILY_FLAG: &str = "--snapshot-keep-daily";
+const SNAPSHOT_KEEP_WEEKLY_FLAG: &str = "--snapshot-keep-weekly";
 const TEST_CLOCK_FLAG: &str = "--test-clock";
 const OFFICE_NETWORK_FLAG: &str = "--office-network";
 const NO_REMOTE_SECOND_FACTOR_FLAG: &str = "--no-remote-second-factor";
@@ -50,6 +54,8 @@ pub struct SnapshotSettings {
     pub directory: Option<PathBuf>,
     pub interval_minutes: NonZeroU32,
     pub keep: NonZeroUsize,
+    pub keep_daily: usize,
+    pub keep_weekly: usize,
 }
 
 impl Default for SnapshotSettings {
@@ -58,6 +64,8 @@ impl Default for SnapshotSettings {
             directory: None,
             interval_minutes: DEFAULT_SNAPSHOT_MINUTES,
             keep: DEFAULT_SNAPSHOT_KEEP,
+            keep_daily: DEFAULT_SNAPSHOT_KEEP_DAILY,
+            keep_weekly: DEFAULT_SNAPSHOT_KEEP_WEEKLY,
         }
     }
 }
@@ -89,6 +97,7 @@ pub enum CliError {
     MissingValue(&'static str),
     InvalidBind(String),
     InvalidCount(&'static str, String),
+    InvalidNonNegativeCount(&'static str, String),
     InvalidOfficeNetwork(String),
     SnapshotsNeedDatabase,
     ManagedBackupNeedsDatabase,
@@ -119,6 +128,12 @@ impl fmt::Display for CliError {
                 write!(
                     formatter,
                     "{flag} needs a whole number above zero, not {text}"
+                )
+            }
+            CliError::InvalidNonNegativeCount(flag, text) => {
+                write!(
+                    formatter,
+                    "{flag} needs a whole number (0 or above), not {text}"
                 )
             }
             CliError::InvalidOfficeNetwork(text) => {
@@ -186,6 +201,16 @@ pub fn parse(arguments: impl IntoIterator<Item = String>) -> Result<Config, CliE
             }
             SNAPSHOT_KEEP_FLAG => {
                 snapshots.keep = count(SNAPSHOT_KEEP_FLAG, arguments.next())?;
+                snapshots_configured = true;
+            }
+            SNAPSHOT_KEEP_DAILY_FLAG => {
+                snapshots.keep_daily =
+                    non_negative_count(SNAPSHOT_KEEP_DAILY_FLAG, arguments.next())?;
+                snapshots_configured = true;
+            }
+            SNAPSHOT_KEEP_WEEKLY_FLAG => {
+                snapshots.keep_weekly =
+                    non_negative_count(SNAPSHOT_KEEP_WEEKLY_FLAG, arguments.next())?;
                 snapshots_configured = true;
             }
             TEST_CLOCK_FLAG => test_clock = true,
@@ -266,6 +291,12 @@ pub fn parse(arguments: impl IntoIterator<Item = String>) -> Result<Config, CliE
 fn count<T: FromStr>(flag: &'static str, value: Option<String>) -> Result<T, CliError> {
     let text = value.ok_or(CliError::MissingValue(flag))?;
     text.parse().map_err(|_| CliError::InvalidCount(flag, text))
+}
+
+fn non_negative_count(flag: &'static str, value: Option<String>) -> Result<usize, CliError> {
+    let text = value.ok_or(CliError::MissingValue(flag))?;
+    text.parse()
+        .map_err(|_| CliError::InvalidNonNegativeCount(flag, text))
 }
 
 fn choose(slot: &mut Option<Source>, source: Source) -> Result<(), CliError> {

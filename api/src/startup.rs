@@ -165,5 +165,7 @@ pub fn snapshot_schedule(database: &Path, settings: &SnapshotSettings) -> Snapsh
             u64::from(settings.interval_minutes.get()) * SECONDS_PER_MINUTE,
         ),
         keep: settings.keep,
+        keep_daily: settings.keep_daily,
+        keep_weekly: settings.keep_weekly,
     }
 }

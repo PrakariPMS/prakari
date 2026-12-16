@@ -1025,6 +1025,8 @@ async fn background_snapshot_scheduler_encrypts_and_uploads_to_write_only_bucket
         directory: snap_dir,
         interval: Duration::from_secs(3600),
         keep: NonZeroUsize::new(5).unwrap(),
+        keep_daily: 0,
+        keep_weekly: 0,
     };
     let handle = spawn_with_managed_backup(
         Scheduler::new(db_path.clone(), schedule),
@@ -1118,6 +1120,8 @@ async fn background_snapshot_scheduler_encrypts_and_uploads_to_write_only_bucket
             directory: root.join("bad_snaps"),
             interval: Duration::from_secs(60),
             keep: NonZeroUsize::new(2).unwrap(),
+            keep_daily: 0,
+            keep_weekly: 0,
         },
     );
     let bad_attempt = bad_scheduler.tick(now);

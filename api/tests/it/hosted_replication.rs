@@ -23,7 +23,7 @@ use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use chrono::{DateTime, FixedOffset, NaiveDate, NaiveDateTime};
-use prakari::backup::{self, Scheduler, SnapshotSchedule};
+use prakari::backup::{self, Scheduler, SnapshotAction, SnapshotSchedule};
 use prakari::db::{Clock, Db};
 use prakari::demo::{DEMO_MANAGER_USER_ID, DEMO_OFFICE_ID, DEMO_USER_ID};
 use serde_json::{Value, json};
@@ -248,15 +248,21 @@ fn adding_a_practice_file_updates_litestream_config_with_isolated_kms_paths_and_
             directory: snapshots_dir.clone(),
             interval: Duration::from_secs(3600),
             keep: NonZeroUsize::new(72).unwrap(),
+            keep_daily: 0,
+            keep_weekly: 0,
         },
     );
     let attempt = scheduler
         .tick(fixed_utc(2026, 11, 26, 14, 0, 0))
         .expect("initial built-in snapshot is immediately due");
-    let snapshot_file = attempt.copy.unwrap();
+    let SnapshotAction::Written(snapshot_file) = attempt.copy.unwrap() else {
+        panic!("initial snapshot must be written");
+    };
     assert!(snapshot_file.exists());
     assert!(attempt.retention.is_ok());
-    check_pitr_database(&snapshot_file).unwrap();
+    let plain_snapshot = work.join("snapshot-pitr.sqlite");
+    backup::decompress_to(&snapshot_file, &plain_snapshot).unwrap();
+    check_pitr_database(&plain_snapshot).unwrap();
 
     let after_snapshot = sync_litestream_config(&config, &yaml_path).unwrap();
     assert!(!after_snapshot.changed);

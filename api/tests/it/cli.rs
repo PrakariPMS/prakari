@@ -100,19 +100,22 @@ fn unknown_arguments_are_refused() {
 }
 
 #[test]
-fn snapshots_default_to_hourly_keeping_seventy_two_in_the_default_folder() {
+fn snapshots_default_to_hourly_keeping_twelve_recent_seven_daily_and_four_weekly_in_the_default_folder()
+ {
     assert_eq!(
         SnapshotSettings::default(),
         SnapshotSettings {
             directory: None,
             interval_minutes: 60.try_into().unwrap(),
-            keep: 72.try_into().unwrap(),
+            keep: 12.try_into().unwrap(),
+            keep_daily: 7,
+            keep_weekly: 4,
         }
     );
 }
 
 #[test]
-fn snapshot_flags_set_the_folder_interval_and_count() {
+fn snapshot_flags_set_the_folder_interval_and_counts() {
     let config = parse(arguments(&[
         "--db",
         "office.sqlite",
@@ -122,6 +125,10 @@ fn snapshot_flags_set_the_folder_interval_and_count() {
         "15",
         "--snapshot-keep",
         "10",
+        "--snapshot-keep-daily",
+        "14",
+        "--snapshot-keep-weekly",
+        "0",
     ]))
     .unwrap();
     assert_eq!(
@@ -130,6 +137,8 @@ fn snapshot_flags_set_the_folder_interval_and_count() {
             directory: Some(PathBuf::from("/mnt/backups")),
             interval_minutes: 15.try_into().unwrap(),
             keep: 10.try_into().unwrap(),
+            keep_daily: 14,
+            keep_weekly: 0,
         }
     );
 }
@@ -169,12 +178,44 @@ fn snapshot_interval_and_count_must_be_positive_whole_numbers() {
             "many".to_string()
         ))
     );
+    assert_eq!(
+        parse(arguments(&[
+            "--db",
+            "office.sqlite",
+            "--snapshot-keep-daily",
+            "-1"
+        ])),
+        Err(CliError::InvalidNonNegativeCount(
+            "--snapshot-keep-daily",
+            "-1".to_string()
+        ))
+    );
+    assert_eq!(
+        parse(arguments(&[
+            "--db",
+            "office.sqlite",
+            "--snapshot-keep-weekly",
+            "many"
+        ])),
+        Err(CliError::InvalidNonNegativeCount(
+            "--snapshot-keep-weekly",
+            "many".to_string()
+        ))
+    );
 }
 
 #[test]
 fn snapshot_flags_are_refused_in_demo_mode() {
     assert_eq!(
         parse(arguments(&["--demo", "--snapshot-dir", "copies"])),
+        Err(CliError::SnapshotsNeedDatabase)
+    );
+    assert_eq!(
+        parse(arguments(&["--demo", "--snapshot-keep-daily", "3"])),
+        Err(CliError::SnapshotsNeedDatabase)
+    );
+    assert_eq!(
+        parse(arguments(&["--demo", "--snapshot-keep-weekly", "2"])),
         Err(CliError::SnapshotsNeedDatabase)
     );
 }

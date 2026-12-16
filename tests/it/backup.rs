@@ -7,7 +7,7 @@ use crate::common::TempDir;
 
 use chrono::{DateTime, FixedOffset, TimeDelta};
 use prakari::backup::{
-    self, BackupError, Scheduler, ServerLock, SnapshotAttempt, SnapshotSchedule,
+    self, BackupError, Scheduler, ServerLock, SnapshotAction, SnapshotAttempt, SnapshotSchedule,
 };
 use prakari::db::{Clock, Db};
 use rusqlite::{Connection, OpenFlags};
@@ -90,6 +90,23 @@ fn schedule(directory: &Path, keep: usize) -> SnapshotSchedule {
         directory: directory.join("snapshots"),
         interval: HOURLY,
         keep: NonZeroUsize::new(keep).unwrap(),
+        keep_daily: 0,
+        keep_weekly: 0,
+    }
+}
+
+fn tiered_schedule(
+    directory: &Path,
+    keep: usize,
+    keep_daily: usize,
+    keep_weekly: usize,
+) -> SnapshotSchedule {
+    SnapshotSchedule {
+        directory: directory.join("snapshots"),
+        interval: HOURLY,
+        keep: NonZeroUsize::new(keep).unwrap(),
+        keep_daily,
+        keep_weekly,
     }
 }
 
@@ -104,13 +121,49 @@ fn names_in(directory: &Path) -> Vec<String> {
 
 fn good_copy(outcome: Option<SnapshotAttempt>) -> PathBuf {
     let attempt = outcome.expect("the tick must be due");
-    attempt.retention.expect("retention must succeed");
-    attempt.copy.expect("the copy must pass its check")
+    attempt.retention.as_ref().expect("retention must succeed");
+    match attempt.copy.expect("the copy must pass its check") {
+        SnapshotAction::Written(path) => path,
+        SnapshotAction::SkippedUnchanged => panic!("expected a snapshot to be written"),
+    }
+}
+
+fn assert_skipped(outcome: Option<SnapshotAttempt>) {
+    let attempt = outcome.expect("the tick must be due");
+    attempt.retention.as_ref().expect("retention must succeed");
+    assert_eq!(
+        attempt.copy.as_ref().expect("skip must succeed"),
+        &SnapshotAction::SkippedUnchanged
+    );
+    assert_eq!(
+        attempt.log_lines(),
+        ["snapshot skipped: database unchanged since last snapshot"]
+    );
+}
+
+fn decompress_to_temp(snapshot: &Path, name: &str) -> PathBuf {
+    let temp = snapshot
+        .parent()
+        .unwrap()
+        .join(format!(".check-{name}.sqlite"));
+    backup::decompress_to(snapshot, &temp).unwrap();
+    temp
+}
+
+fn practice_name_from_snapshot(snapshot: &Path, name: &str) -> String {
+    if backup::is_zstd_file(snapshot).unwrap() {
+        let plain = decompress_to_temp(snapshot, name);
+        let value = practice_name(&plain);
+        let _ = fs::remove_file(&plain);
+        value
+    } else {
+        practice_name(snapshot)
+    }
 }
 
 fn failure(outcome: Option<SnapshotAttempt>) -> BackupError {
     let attempt = outcome.expect("the tick must be due");
-    attempt.retention.expect("retention must succeed");
+    attempt.retention.as_ref().expect("retention must succeed");
     attempt.copy.expect_err("the copy must fail its check")
 }
 
@@ -118,15 +171,16 @@ fn failure(outcome: Option<SnapshotAttempt>) -> BackupError {
 fn a_snapshot_is_taken_on_the_first_tick_and_again_only_once_the_interval_has_passed() {
     let directory = directory("interval");
     let source = office_file(&directory);
-    let mut scheduler = Scheduler::new(source, schedule(&directory, 10));
+    let mut scheduler = Scheduler::new(source.clone(), schedule(&directory, 10));
     good_copy(scheduler.tick(start()));
     assert!(scheduler.tick(start() + TimeDelta::minutes(59)).is_none());
+    rename_practice(&source, "Changed");
     good_copy(scheduler.tick(start() + HOUR));
     assert_eq!(
         names_in(&directory.join("snapshots")),
         [
-            "office-20261106T150000Z.sqlite",
-            "office-20261106T160000Z.sqlite"
+            "office-20261106T150000Z.sqlite.zst",
+            "office-20261106T160000Z.sqlite.zst"
         ]
     );
 }
@@ -153,12 +207,14 @@ fn a_snapshot_holds_the_database_as_it_was_when_taken_in_one_rollback_journal_fi
     let first = good_copy(scheduler.tick(start()));
     rename_practice(&source, "After");
     let second = good_copy(scheduler.tick(start() + HOUR));
-    assert_eq!(practice_name(&first), "Before");
-    assert_eq!(practice_name(&second), "After");
-    let journal_mode: String = Connection::open(&first)
+    assert_eq!(practice_name_from_snapshot(&first, "first"), "Before");
+    assert_eq!(practice_name_from_snapshot(&second, "second"), "After");
+    let plain = decompress_to_temp(&first, "mode");
+    let journal_mode: String = Connection::open(&plain)
         .unwrap()
         .query_row("PRAGMA journal_mode", [], |row| row.get(0))
         .unwrap();
+    let _ = fs::remove_file(&plain);
     assert_eq!(journal_mode, "delete");
 }
 
@@ -166,15 +222,16 @@ fn a_snapshot_holds_the_database_as_it_was_when_taken_in_one_rollback_journal_fi
 fn retention_removes_only_the_oldest_good_copies_beyond_the_count() {
     let directory = directory("retention");
     let source = office_file(&directory);
-    let mut scheduler = Scheduler::new(source, schedule(&directory, 2));
+    let mut scheduler = Scheduler::new(source.clone(), schedule(&directory, 2));
     for hour in 0..4 {
+        rename_practice(&source, &format!("Hour {hour}"));
         good_copy(scheduler.tick(start() + HOUR * hour));
     }
     assert_eq!(
         names_in(&directory.join("snapshots")),
         [
-            "office-20261106T170000Z.sqlite",
-            "office-20261106T180000Z.sqlite"
+            "office-20261106T170000Z.sqlite.zst",
+            "office-20261106T180000Z.sqlite.zst"
         ]
     );
 }
@@ -216,6 +273,7 @@ fn failed_copies_never_count_as_good_so_retention_keeps_the_good_ones() {
     let source = office_file(&directory);
     let mut scheduler = Scheduler::new(source.clone(), schedule(&directory, 2));
     good_copy(scheduler.tick(start()));
+    rename_practice(&source, "Second");
     good_copy(scheduler.tick(start() + HOUR));
     unbalance(&source);
     for hour in 2..5 {
@@ -224,13 +282,13 @@ fn failed_copies_never_count_as_good_so_retention_keeps_the_good_ones() {
     let names = names_in(&directory.join("snapshots"));
     let good: Vec<&String> = names
         .iter()
-        .filter(|name| name.ends_with(".sqlite"))
+        .filter(|name| name.ends_with(".sqlite.zst"))
         .collect();
     assert_eq!(
         good,
         [
-            "office-20261106T150000Z.sqlite",
-            "office-20261106T160000Z.sqlite"
+            "office-20261106T150000Z.sqlite.zst",
+            "office-20261106T160000Z.sqlite.zst"
         ]
     );
 }
@@ -271,6 +329,7 @@ fn copies_then_a_restart_a_day_behind(name: &str, keep: usize) -> (TempDir, Path
     let source = office_file(&directory);
     let mut before = Scheduler::new(source.clone(), schedule(&directory, keep));
     for hour in 0..keep {
+        rename_practice(&source, &format!("Hour {hour}"));
         good_copy(before.tick(start() + HOUR * i32::try_from(hour).unwrap()));
     }
     rename_practice(&source, STEPPED_BACK);
@@ -284,30 +343,30 @@ fn copies_then_a_restart_a_day_behind(name: &str, keep: usize) -> (TempDir, Path
 fn a_copy_taken_after_the_clock_steps_back_survives_retention_when_keeping_one() {
     let (_directory, snapshots, copy) =
         copies_then_a_restart_a_day_behind("clock_back_keep_one", 1);
-    assert_eq!(copy, snapshots.join("office-20261105T150000Z.sqlite"));
+    assert_eq!(copy, snapshots.join("office-20261105T150000Z.sqlite.zst"));
     assert!(
         copy.exists(),
         "the copy just written must survive retention"
     );
-    assert_eq!(practice_name(&copy), STEPPED_BACK);
-    assert_eq!(names_in(&snapshots), ["office-20261105T150000Z.sqlite"]);
+    assert_eq!(practice_name_from_snapshot(&copy, "one"), STEPPED_BACK);
+    assert_eq!(names_in(&snapshots), ["office-20261105T150000Z.sqlite.zst"]);
 }
 
 #[test]
 fn a_copy_taken_after_the_clock_steps_back_survives_retention_when_keeping_two() {
     let (_directory, snapshots, copy) =
         copies_then_a_restart_a_day_behind("clock_back_keep_two", 2);
-    assert_eq!(copy, snapshots.join("office-20261105T150000Z.sqlite"));
+    assert_eq!(copy, snapshots.join("office-20261105T150000Z.sqlite.zst"));
     assert!(
         copy.exists(),
         "the copy just written must survive retention"
     );
-    assert_eq!(practice_name(&copy), STEPPED_BACK);
+    assert_eq!(practice_name_from_snapshot(&copy, "two"), STEPPED_BACK);
     assert_eq!(
         names_in(&snapshots),
         [
-            "office-20261105T150000Z.sqlite",
-            "office-20261106T160000Z.sqlite"
+            "office-20261105T150000Z.sqlite.zst",
+            "office-20261106T160000Z.sqlite.zst"
         ]
     );
 }
@@ -343,12 +402,15 @@ fn a_retention_failure_is_reported_apart_from_the_good_copy_it_followed() {
     fs::create_dir_all(&undeletable).unwrap();
     let mut scheduler = Scheduler::new(source, schedule(&directory, 1));
     let attempt = scheduler.tick(start()).expect("the tick must be due");
-    let copy = attempt
+    let SnapshotAction::Written(copy) = attempt
         .copy
         .as_ref()
-        .expect("a good copy must be reported good");
-    assert_eq!(copy, &snapshots.join("office-20261106T150000Z.sqlite"));
-    assert_eq!(practice_name(copy), "Before");
+        .expect("a good copy must be reported good")
+    else {
+        panic!("expected a written snapshot");
+    };
+    assert_eq!(copy, &snapshots.join("office-20261106T150000Z.sqlite.zst"));
+    assert_eq!(practice_name_from_snapshot(copy, "ret"), "Before");
     let retention = attempt
         .retention
         .as_ref()
@@ -694,4 +756,202 @@ fn backup_while_another_connection_writes_takes_the_committed_state() {
         .unwrap();
     let copy = backup::backup(&source, &directory.join("copy.sqlite"), start()).unwrap();
     assert_eq!(practice_name(&copy), ONLY_IN_THE_WAL);
+}
+
+#[test]
+fn unchanged_ticks_are_skipped_and_advance_wait_by_one_interval() {
+    let directory = directory("skip_unchanged");
+    let source = office_file(&directory);
+    let snapshots = directory.join("snapshots");
+    let mut scheduler = Scheduler::new(source, schedule(&directory, 10));
+    good_copy(scheduler.tick(start()));
+    assert_skipped(scheduler.tick(start() + HOUR));
+    assert_eq!(
+        scheduler.wait(start() + HOUR + TimeDelta::minutes(15)),
+        Duration::from_secs(45 * 60)
+    );
+    assert_skipped(scheduler.tick(start() + HOUR * 2));
+    assert_eq!(names_in(&snapshots), ["office-20261106T150000Z.sqlite.zst"]);
+}
+
+#[test]
+fn rollback_and_wal_writes_both_trigger_a_new_snapshot_on_the_next_tick() {
+    let directory = directory("writes_trigger");
+    let source = office_file(&directory);
+    let mut scheduler = Scheduler::new(source.clone(), schedule(&directory, 10));
+    good_copy(scheduler.tick(start()));
+
+    // Rollback-mode write via plain Connection::open
+    rename_practice(&source, "Rollback Edit");
+    let second = good_copy(scheduler.tick(start() + HOUR));
+    assert_eq!(practice_name_from_snapshot(&second, "rb"), "Rollback Edit");
+
+    // WAL-mode write via Db::open (leaves change in WAL)
+    let wal_writer = Db::open(&source, Clock::System).unwrap();
+    wal_writer
+        .conn()
+        .execute("UPDATE practice SET name = ?1", ["WAL Edit"])
+        .unwrap();
+    let third = good_copy(scheduler.tick(start() + HOUR * 2));
+    assert_eq!(practice_name_from_snapshot(&third, "wal"), "WAL Edit");
+
+    // No write afterward -> skipped
+    assert_skipped(scheduler.tick(start() + HOUR * 3));
+}
+
+#[test]
+fn emptying_the_snapshot_directory_heals_on_the_next_tick_without_a_write() {
+    let directory = directory("self_heal_empty_dir");
+    let source = office_file(&directory);
+    let snapshots = directory.join("snapshots");
+    let mut scheduler = Scheduler::new(source, schedule(&directory, 10));
+    let first = good_copy(scheduler.tick(start()));
+    fs::remove_file(&first).unwrap();
+    let healed = good_copy(scheduler.tick(start() + HOUR));
+    assert_eq!(names_in(&snapshots), ["office-20261106T160000Z.sqlite.zst"]);
+    assert_eq!(practice_name_from_snapshot(&healed, "healed"), "Before");
+}
+
+#[test]
+fn failed_snapshots_do_not_suppress_retries_on_the_next_tick() {
+    let directory = directory("failed_retries");
+    let source = office_file(&directory);
+    unbalance(&source);
+    let mut scheduler = Scheduler::new(source, schedule(&directory, 10));
+    failure(scheduler.tick(start()));
+    failure(scheduler.tick(start() + HOUR));
+    assert_eq!(
+        names_in(&directory.join("snapshots")),
+        [
+            "office-20261106T150000Z.sqlite.failed",
+            "office-20261106T160000Z.sqlite.failed"
+        ]
+    );
+}
+
+#[test]
+fn tiered_retention_keeps_recent_end_of_day_and_end_of_week_snapshots() {
+    let directory = directory("tiered_retention");
+    let source = office_file(&directory);
+    let snapshots = directory.join("snapshots");
+    fs::create_dir_all(&snapshots).unwrap();
+
+    // Seed an older legacy uncompressed snapshot that should also participate in tiered pruning.
+    fs::write(
+        snapshots.join("office-20261019T150000Z.sqlite"),
+        b"legacy week 43",
+    )
+    .unwrap();
+
+    // keep_recent = 2, keep_daily = 2, keep_weekly = 2 across 3 ISO weeks:
+    // Week 43: Mon Oct 19 (legacy .sqlite above)
+    // Week 44: Mon Oct 26 (15:00, 16:00), Wed Oct 28 (15:00)
+    // Week 45: Fri Nov 06 (15:00, 16:00, 17:00)
+    let mut scheduler = Scheduler::new(source.clone(), tiered_schedule(&directory, 2, 2, 2));
+    let timestamps = [
+        "2026-10-26T15:00:00Z",
+        "2026-10-26T16:00:00Z",
+        "2026-10-28T15:00:00Z",
+        "2026-11-06T15:00:00Z",
+        "2026-11-06T16:00:00Z",
+        "2026-11-06T17:00:00Z",
+    ];
+    for (idx, ts) in timestamps.iter().enumerate() {
+        rename_practice(&source, &format!("Edit {idx}"));
+        good_copy(scheduler.tick(at(ts)));
+    }
+
+    // Retained:
+    // - Recent (2): Nov 06 17:00, Nov 06 16:00
+    // - Daily (2 newest days): Nov 06 17:00 (already kept), Oct 28 15:00
+    // - Weekly (2 newest ISO weeks): W45 (Nov 06 17:00, already kept), W44 (Oct 28 15:00, already kept)
+    // Pruned: Oct 19 (W43), Oct 26 15:00 & 16:00, Nov 06 15:00
+    assert_eq!(
+        names_in(&snapshots),
+        [
+            "office-20261028T150000Z.sqlite.zst",
+            "office-20261106T160000Z.sqlite.zst",
+            "office-20261106T170000Z.sqlite.zst",
+        ]
+    );
+}
+
+#[test]
+fn tiered_retention_with_clock_step_back_preserves_just_written_snapshot() {
+    let directory = directory("tiered_clock_back");
+    let source = office_file(&directory);
+    let mut before = Scheduler::new(source.clone(), tiered_schedule(&directory, 1, 2, 0));
+    good_copy(before.tick(at("2026-11-05T15:00:00Z")));
+    rename_practice(&source, "Day2");
+    good_copy(before.tick(at("2026-11-06T15:00:00Z")));
+
+    rename_practice(&source, STEPPED_BACK);
+    let mut restarted = Scheduler::new(source, tiered_schedule(&directory, 1, 2, 0));
+    let written = good_copy(restarted.tick(at("2026-11-04T15:00:00Z")));
+    assert!(written.exists());
+    // Recent=1 keeps the just-written Nov 4 snapshot; Daily=2 keeps Nov 6 and Nov 5.
+    assert_eq!(
+        names_in(&directory.join("snapshots")),
+        [
+            "office-20261104T150000Z.sqlite.zst",
+            "office-20261105T150000Z.sqlite.zst",
+            "office-20261106T150000Z.sqlite.zst",
+        ]
+    );
+}
+
+#[test]
+fn zstd_snapshot_is_compressed_and_restorable_and_corrupt_zstd_is_rejected() {
+    let directory = directory("zstd_roundtrip");
+    let source = office_file(&directory);
+    let mut scheduler = Scheduler::new(source.clone(), schedule(&directory, 10));
+    let zst_copy = good_copy(scheduler.tick(start()));
+
+    assert!(backup::is_zstd_file(&zst_copy).unwrap());
+    let raw_size = fs::metadata(&source).unwrap().len();
+    let zst_size = fs::metadata(&zst_copy).unwrap().len();
+    assert!(
+        zst_size < raw_size,
+        "zstd snapshot ({zst_size} bytes) should be smaller than source ({raw_size} bytes)"
+    );
+
+    rename_practice(&source, "After");
+    let replaced = backup::restore(&source, &zst_copy, start() + HOUR)
+        .unwrap()
+        .unwrap();
+    assert_eq!(practice_name(&source), "Before");
+    assert_eq!(practice_name(&replaced), "After");
+    assert!(
+        !directory
+            .join("office.sqlite.restoring.decompressed")
+            .exists()
+    );
+
+    // Corrupted .zst file must be rejected cleanly without touching the live database.
+    let corrupt_zst = directory.join("corrupt.sqlite.zst");
+    fs::write(&corrupt_zst, b"\x28\xB5\x2F\xFDnot-valid-zstd-payload").unwrap();
+    let err = backup::restore(&source, &corrupt_zst, start() + HOUR * 2)
+        .expect_err("corrupted zstd copy must be rejected");
+    assert!(matches!(err, BackupError::CopyRejected { .. }), "{err}");
+    assert_eq!(practice_name(&source), "Before");
+    assert!(
+        !directory
+            .join("office.sqlite.restoring.decompressed")
+            .exists()
+    );
+}
+
+#[test]
+fn backup_to_a_zst_path_writes_compressed_copy_while_plain_path_stays_uncompressed() {
+    let directory = directory("backup_zst_flag");
+    let source = office_file(&directory);
+    let zst_dest = directory.join("manual.sqlite.zst");
+    let plain_dest = directory.join("manual.sqlite");
+
+    let zst_written = backup::backup(&source, &zst_dest, start()).unwrap();
+    let plain_written = backup::backup(&source, &plain_dest, start()).unwrap();
+
+    assert!(backup::is_zstd_file(&zst_written).unwrap());
+    assert!(!backup::is_zstd_file(&plain_written).unwrap());
+    assert_eq!(practice_name(&plain_written), "Before");
 }

@@ -2,7 +2,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use chrono::{DateTime, FixedOffset};
-use prakari::backup::{Scheduler, SnapshotAttempt};
+use prakari::backup::{Scheduler, SnapshotAction, SnapshotAttempt};
 use prakari::db::Clock;
 use tokio::task::{self, JoinHandle};
 use tokio::time;
@@ -66,7 +66,7 @@ pub fn run_managed_backup_after_snapshot(
         return Vec::new();
     };
     let mut lines = Vec::new();
-    if let Ok(copy_path) = &attempt.copy {
+    if let Ok(SnapshotAction::Written(copy_path)) = &attempt.copy {
         match encrypt_and_upload_checked_snapshot(
             copy_path,
             worker.bucket.as_ref(),

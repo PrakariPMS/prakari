@@ -97,8 +97,21 @@ pub fn encrypt_and_upload_checked_snapshot(
     validate_practice_id(&keys.practice_id).map_err(SnapshotError::InvalidPracticeId)?;
     let recipient = keys.db_age_recipient().map_err(SnapshotError::Key)?;
 
-    let plaintext =
-        fs::read(checked_sqlite).map_err(|failure| SnapshotError::Io(failure.to_string()))?;
+    let plaintext = if backup::is_zstd_file(checked_sqlite)
+        .map_err(|failure| SnapshotError::Io(failure.to_string()))?
+    {
+        let scratch =
+            tempfile::tempdir().map_err(|failure| SnapshotError::Io(failure.to_string()))?;
+        let decompressed = scratch.path().join("snapshot.sqlite");
+        backup::decompress_to(checked_sqlite, &decompressed)
+            .map_err(|failure| SnapshotError::Io(failure.to_string()))?;
+        let bytes =
+            fs::read(&decompressed).map_err(|failure| SnapshotError::Io(failure.to_string()))?;
+        let _ = fs::remove_file(&decompressed);
+        bytes
+    } else {
+        fs::read(checked_sqlite).map_err(|failure| SnapshotError::Io(failure.to_string()))?
+    };
     let plaintext_bytes = plaintext.len() as u64;
     let encrypted = encrypt_snapshot(&plaintext, &recipient)?;
 

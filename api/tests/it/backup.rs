@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use api::admin::{self, AdminError};
 use api::cli::SnapshotSettings;
 use api::startup;
+use prakari::backup;
 use prakari::db::{Clock, Db};
 use prakari::migrations::STEPS;
 
@@ -112,8 +113,11 @@ fn good_copies_in(directory: &Path) -> Vec<PathBuf> {
             entries
                 .map(|entry| entry.unwrap().path())
                 .filter(|path| {
-                    path.extension()
-                        .is_some_and(|extension| extension == "sqlite")
+                    path.file_name()
+                        .and_then(|name| name.to_str())
+                        .is_some_and(|name| {
+                            name.ends_with(".sqlite.zst") || name.ends_with(".sqlite")
+                        })
                 })
                 .collect()
         })
@@ -208,7 +212,9 @@ fn snapshots_default_to_a_folder_beside_the_database() {
     );
     assert_eq!(schedule.directory, PathBuf::from("/office/data/snapshots"));
     assert_eq!(schedule.interval, Duration::from_secs(60 * 60));
-    assert_eq!(schedule.keep, NonZeroUsize::new(72).unwrap());
+    assert_eq!(schedule.keep, NonZeroUsize::new(12).unwrap());
+    assert_eq!(schedule.keep_daily, 7);
+    assert_eq!(schedule.keep_weekly, 4);
 }
 
 #[test]
@@ -217,11 +223,15 @@ fn a_configured_snapshot_folder_interval_and_count_are_used() {
         directory: Some(PathBuf::from("/mnt/backups")),
         interval_minutes: 15.try_into().unwrap(),
         keep: 10.try_into().unwrap(),
+        keep_daily: 14,
+        keep_weekly: 2,
     };
     let schedule = startup::snapshot_schedule(Path::new("office.sqlite"), &settings);
     assert_eq!(schedule.directory, PathBuf::from("/mnt/backups"));
     assert_eq!(schedule.interval, Duration::from_secs(15 * 60));
     assert_eq!(schedule.keep, NonZeroUsize::new(10).unwrap());
+    assert_eq!(schedule.keep_daily, 14);
+    assert_eq!(schedule.keep_weekly, 2);
 }
 
 #[test]
@@ -264,13 +274,22 @@ fn the_running_server_writes_a_checked_snapshot_and_blocks_restore() {
     let directory = directory("running_server");
     let path = office_file(&directory);
     let snapshots = directory.join("snapshots");
-    let _server = start_server(&path, &snapshots);
+    let mut server = start_server(&path, &snapshots);
     let snapshot = first_snapshot_in(&snapshots);
-    assert_eq!(practice_name(&snapshot), "Before");
+    assert!(snapshot.to_string_lossy().ends_with(".sqlite.zst"));
+    assert!(backup::is_zstd_file(&snapshot).unwrap());
+    let decompressed = directory.join("checked.sqlite");
+    backup::decompress_to(&snapshot, &decompressed).unwrap();
+    assert_eq!(practice_name(&decompressed), "Before");
     let output = run_admin(&["restore", "--db", text(&path), "--from", text(&snapshot)]);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(!output.status.success(), "{output:?}");
     assert!(stderr.contains("stop it first"), "{stderr}");
+    assert!(server.signal_and_wait("-TERM").success());
+    rename_practice(&path, "After");
+    let restored = run_admin(&["restore", "--db", text(&path), "--from", text(&snapshot)]);
+    assert!(restored.status.success(), "{restored:?}");
+    assert_eq!(practice_name(&path), "Before");
 }
 
 #[test]

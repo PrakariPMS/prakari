@@ -4,41 +4,49 @@ This page covers [ADR 0004](adr/0004-backup-and-replication.md) decisions 1 to 7
 
 ## Built-in snapshots
 
-`prakari-server --db <file>` copies the database on a schedule, in the background. It never copies on a request. Each copy uses the SQLite online backup API, the same copy the server makes before a migration (ADR 0003). The copy is one rollback-journal file, with no `-wal` or `-shm` beside it.
+`prakari-server --db <file>` copies the database on a schedule, in the background. It never copies on a request. Before taking a scheduled copy, it checks SQLite's `PRAGMA data_version` from a read-only connection: if nothing has changed since the last successful snapshot (and at least one good snapshot exists in the snapshot folder), the tick is skipped and logged as `snapshot skipped: database unchanged since last snapshot`.
 
-After writing a copy, the server opens it read-only and checks it: `PRAGMA integrity_check` must report `ok`, and the balanced-journal check must find no unbalanced entry. Only a copy that passes both checks is a good copy.
+When a snapshot is due and changes occurred (or no good snapshot exists yet), the server copies the database with the SQLite online backup API, the same copy it makes before a migration (ADR 0003). The copy is one rollback-journal file, with no `-wal` or `-shm` beside it. After writing the copy, the server opens it read-only and checks it: `PRAGMA integrity_check` must report `ok`, and the balanced-journal check must find no unbalanced entry. Only a copy that passes both checks is a good copy; the checked file is then Zstandard-compressed (`zstd`, level 3) into `<name>.sqlite.zst`.
 
 | Flag | Default | Meaning |
 |---|---|---|
 | `--snapshot-dir <folder>` | `snapshots`, beside the database file | Where copies go. A local disk or a network path. Created if missing. |
-| `--snapshot-minutes <n>` | `60` | Minutes between copies. The first copy is taken when the server starts. |
-| `--snapshot-keep <n>` | `72` | How many good copies to keep. |
+| `--snapshot-minutes <n>` | `60` | Minutes between checks. The first snapshot is taken when the server starts. |
+| `--snapshot-keep <n>` | `12` | How many most recent good copies to keep. |
+| `--snapshot-keep-daily <n>` | `7` | How many active UTC days to keep the latest snapshot for (`0` disables). |
+| `--snapshot-keep-weekly <n>` | `4` | How many active ISO weeks to keep the latest snapshot for (`0` disables). |
 
 Why these defaults:
 
-- Hourly copies mean a practice loses at most one hour of work. A front desk can re-enter one hour from paper. For managed-backup practices this interval is also the offsite loss window (decision 4).
-- 72 hourly copies cover three days. A problem made after Friday's close and found on Monday morning (about 62 hours later) still has a good copy from before it.
+- Hourly checks keep at most one hour of work at risk during active hours, while skipping idle nights and weekends so quiet hours do not burn disk space or retention slots. For managed-backup practices this interval is also the offsite loss window (decision 4).
+- Tiered retention (`12` recent + `7` active days + `4` active weeks) keeps ~12–21 compressed snapshots instead of 72 flat copies while expanding recovery history from 3 days to up to 4 active weeks.
+- Zstandard compression shrinks typical SQLite copies by 3×–6× while preserving standard offline inspectability (`zstd -d` or `prakari-admin restore`).
 - The default folder is beside the database so that every install has snapshots with no setup. A folder on the same disk does not survive a disk failure. Point `--snapshot-dir` at another disk or a network path, or sync the folder offsite (see the checklist).
 
 Snapshot flags require a persistent office database. Both demo modes seed a temporary database at startup.
 
 ### File names
 
-A good copy is `<database stem>-<UTC time>.sqlite`, for example `office-20261106T150000Z.sqlite` for `office.sqlite`. The time is UTC, so names sort by time and do not repeat when daylight saving time ends.
+A good scheduled copy is `<database stem>-<UTC time>.sqlite.zst`, for example `office-20261106T150000Z.sqlite.zst` for `office.sqlite` (older uncompressed `<database stem>-<UTC time>.sqlite` files in the folder are also recognized by retention). The time is UTC, so names sort by time and do not repeat when daylight saving time ends.
 
-While a copy is being written it is `<name>.sqlite.partial`. A copy that fails its check is renamed `<name>.sqlite.failed`. Neither name ends in `.sqlite`, so neither is ever mistaken for a good copy.
+While a copy is being written or compressed, temporary `.partial` files (`<name>.sqlite.partial` and `<name>.sqlite.zst.partial`) are used. A copy that fails its check is left uncompressed as `<name>.sqlite.failed` for direct inspection. Neither `.partial` nor `.failed` ends in `.sqlite` or `.sqlite.zst`, so neither is ever mistaken for a good copy.
 
 ### Failed copies
 
-A failed copy is reported in the server log as `snapshot FAILED:` with the reason (the integrity problems, or the unbalanced entry ids). It is kept as `.failed` for inspection and never counts as a good copy.
+A failed copy is reported in the server log as `snapshot FAILED:` with the reason (the integrity problems, or the unbalanced entry ids). It is kept uncompressed as `.failed` for inspection and never counts as a good copy or advances the unchanged-skip marker, so the next tick retries.
 
 ### Retention
 
-After every attempt the server deletes good copies beyond `--snapshot-keep`, oldest name first. It counts only good copies, so failed copies never push a good copy out. The copy written in that attempt counts toward the keep count but is never deleted, even when its name sorts first because the computer's clock was set back. The keep count is at least 1, so the copy just written always survives. While the clock is behind, copies named with the later time are kept ahead of copies made since, until the clock passes them.
+After every attempt the server keeps the union of three tiers and deletes older good copies beyond them, oldest first:
+1. **Recent tier:** the newest `--snapshot-keep` good copies (at least 1).
+2. **Daily tier:** the latest good copy from each of the newest `--snapshot-keep-daily` active UTC dates (`0` disables).
+3. **Weekly tier:** the latest good copy from each of the newest `--snapshot-keep-weekly` active ISO weeks (`0` disables).
+
+It counts only good copies, so failed copies never push a good copy out. The copy written in that attempt counts toward the recent keep count and is never deleted, even when its name sorts first because the computer's clock was set back. The keep count is at least 1, so the copy just written always survives. While the clock is behind, copies named with the later time are kept ahead of copies made since, until the clock passes them.
 
 If a delete fails, the server logs `snapshot retention FAILED:` with the reason, on its own line after the line for the copy. The copy is still reported as written and checked; a retention failure never marks a good copy failed.
 
-Failed copies are capped separately at the same count: the oldest `.failed` copies beyond `--snapshot-keep` are deleted, except a failed copy written in that attempt, which is always kept. A database that keeps failing its check therefore cannot fill the disk. `.partial` files are left alone; one remains only if the server stopped in the middle of a copy, and it can be deleted.
+Failed copies are capped separately at `--snapshot-keep`: the oldest `.failed` copies beyond `--snapshot-keep` are deleted, except a failed copy written in that attempt, which is always kept. A database that keeps failing its check therefore cannot fill the disk. `.partial` files are left alone; one remains only if the server stopped in the middle of a copy, and it can be deleted.
 
 A copy that `prakari-admin backup` writes into the snapshot folder follows the same naming, so it counts toward retention like any other good copy.
 
@@ -48,7 +56,7 @@ A copy that `prakari-admin backup` writes into the snapshot folder follows the s
 prakari-admin backup --db <file> --to <folder or file>
 ```
 
-Makes a copy now, checked the same way. If `--to` is an existing folder, the copy gets the snapshot name inside it. Otherwise `--to` is the copy's file name. It never overwrites an existing file.
+Makes a copy now, checked the same way. If `--to` is an existing folder, the copy gets the uncompressed `<stem>-<UTC>.sqlite` name inside it. Otherwise `--to` is the copy's file name; ending the filename in `.zst` writes a Zstandard-compressed copy, while other filenames write plain SQLite. It never overwrites an existing file.
 
 It exits 0 when the copy passes its check. It exits non-zero when the copy fails its check (the copy is kept as `<file>.failed`) or cannot be made.
 
@@ -89,7 +97,7 @@ prakari-admin restore --db <file> --from <copy>
 **Stop everything before you restore.** Stop the server, and make sure no other Prakari command, such as `prakari-admin import`, is running. Restore checks only the server lock (step 1). `prakari-admin` write commands hold that lock while they run, so restore refuses during one, but a command that does not take the lock cannot be detected. On Windows, a file another program has open makes restore fail safely. On macOS and Linux, a command still running could write into the replaced file.
 
 1. **It refuses while the server is running.** The server holds an operating-system lock on `<file>.lock` for as long as it has the database open, and restore takes the same lock. The operating system drops the lock when the process ends, even after a crash, so a stale lock file never blocks a restore. The empty `.lock` file stays on disk; leave it. The same lock stops a second server from opening the database.
-2. **It checks the copy before it replaces anything.** It copies `--from` to `<file>.restoring` with the online backup API, then runs the integrity and balanced-journal checks on that file. If either fails, it deletes `<file>.restoring` and changes nothing.
+2. **It checks the copy before it replaces anything.** If `--from` is Zstandard-compressed (`.sqlite.zst`), it decompresses it into a temporary file first, then copies to `<file>.restoring` with the online backup API and runs the integrity and balanced-journal checks on that file. If decompression or either check fails, it deletes the temporary files and changes nothing.
 3. **It keeps the replaced file.** The current database is renamed `<file>.replaced-<UTC time>`. Any `-wal` and `-shm` beside it are renamed the same way (`<file>.replaced-<UTC time>-wal`), each on its own, even when `<file>` itself is missing (for example, after a crashed database was moved away by hand). So changes left in a write-ahead log stay with the replaced file and are never applied to the restored one. The renames are all or nothing: if one fails, restore renames back the files it already moved and stops with an error, leaving the database, `-wal` and `-shm` where they were. If a file cannot be renamed back, the error names it. When `<file>` was missing and a `-wal` or `-shm` was set aside, the message names those files. When nothing was set aside, restore reports that there was no file to replace.
 4. It renames `<file>.restoring` to `<file>`. Start the server again. If the copy is from an older release, the server migrates it at startup as usual.
 
